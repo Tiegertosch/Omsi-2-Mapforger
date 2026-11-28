@@ -187,10 +187,15 @@ namespace OmsiMapEditor.Tests
             Assert.AreEqual(1.0 + 50 * (0 + 2) / 200.0, spline.HeightAt(50), 1e-12);
             Assert.AreEqual(3.0, spline.HeightAt(100), 1e-12);
             Assert.AreEqual(4.0, spline.GradientAtPercent(100), 1e-12);
-            // A [spline_h] whose stated end height differs: corrected evenly along the spline.
-            var stated = new OmsiSplineRecord { Height = 1, LengthMeters = 100, GradientStartPercent = 0, GradientEndPercent = 4, EndHeight = 4 };
+            // A [spline_h] runs as openOMSI's cubic: it leaves and arrives with its gradients and reaches the stated end height.
+            var stated = new OmsiSplineRecord { Height = 1, LengthMeters = 100, GradientStartPercent = 0, GradientEndPercent = 4, EndHeight = 4, IsSplineH = true };
             Assert.AreEqual(4.0, stated.HeightAt(100), 1e-12);
-            Assert.AreEqual(5.0, stated.GradientAtPercent(100), 1e-12);
+            Assert.AreEqual(2.0, stated.HeightAt(50), 1e-12);
+            Assert.AreEqual(0.0, stated.GradientAtPercent(0), 1e-12);
+            Assert.AreEqual(4.0, stated.GradientAtPercent(100), 1e-12);
+            // A plain [spline] follows its gradients alone, as openOMSI draws it, whatever end height a record states.
+            var plain = new OmsiSplineRecord { Height = 1, LengthMeters = 100, GradientStartPercent = 0, GradientEndPercent = 4, EndHeight = 4 };
+            Assert.AreEqual(3.0, plain.HeightAt(100), 1e-12);
         }
 
         [Test]
@@ -1226,6 +1231,8 @@ namespace OmsiMapEditor.Tests
             var onId = on.SplineIds.Single();
             var length = Spline(curveId).LengthMeters;
             var endHeading = new OmsiSplineEnd(summary.Tiles[0], Spline(curveId), true).OutwardHeadingDegrees;
+            var stations = new[] { 0.0, 5.0, 15.0, length * 0.5, length };
+            var heightsBefore = stations.Select(station => Spline(curveId).HeightAt(station)).ToArray();
 
             var result = session.SplitSpline(summary, summary.Tiles[0], Spline(curveId), 15);
 
@@ -1250,6 +1257,14 @@ namespace OmsiMapEditor.Tests
             Assert.AreEqual(0.0, Distance(endPosition, new OmsiSplineEnd(summary.Tiles[0], second, true).Position(300)), 1e-4);
             Assert.AreEqual(0.0, OmsiRoadPlanner.Normalize(endHeading - new OmsiSplineEnd(summary.Tiles[0], second, true).OutwardHeadingDegrees), 1e-4);
             Assert.AreEqual(5.0, second.EndHeight, 1e-4);
+            // Both parts draw the heights the whole spline drew, and meet at the same height at the cut.
+            Assert.AreEqual(first.HeightAt(first.LengthMeters), second.HeightAt(0.0), 1e-4);
+            for (var index = 0; index < stations.Length; index++)
+            {
+                var station = stations[index];
+                var height = station <= 15.0 ? first.HeightAt(station) : second.HeightAt(station - 15.0);
+                Assert.AreEqual(heightsBefore[index], height, 1e-4, "station " + station);
+            }
 
             // Undo puts the one spline back, redo splits it again.
             session.Undo(summary, result.Change);

@@ -2396,3 +2396,270 @@ M7 abgeschlossen (22. November 2026): Schritte 0–7 vom Projektinhaber getestet
 - **Heute:** MapWorks liest und schreibt die Dateien nicht, erhält sie aber. Der Export kopiert den ganzen Kartenordner, die Arbeitskopie überlagert nur geänderte Dateien, `transport/` bleibt byte-gleich. Lücke, bewusst offen: Das Löschen eines Weichen- oder Signalobjekts prüft keine Verweise aus `transport/*.cfg`.
 - **Wieder öffnen**, sobald Karten die Dateien nutzen oder ein Kartenbauer sie anfragt. Dann in dieser Reihenfolge: (A) verlustfrei lesen (unbekannte Zeilen bleiben), Kartenprüfung P9 (`object` ohne Weichen- oder Signalobjekt auf der Karte, `locked_by` und `block` ohne Ziel, `diverging_path` über der Pfadzahl, fehlendes `modes`), die Werte der gewählten Weiche im Inspector nur lesend, Warnung beim Löschen eines Verweises. Erst danach (B) Bearbeiten, mit Anlegen der Datei in der Arbeitskopie und dateibasiertem Rückgängig. Signale und Blöcke mit Koordinaten bleiben auch dann außerhalb des Umfangs.
 - **Unverändert offen:** P8 (Höhen- und Winkelsprung zwischen Weiche und Spline) ist nicht umgesetzt.
+
+## ADR 106: Kreuzungsbaukasten (Straßenstück mit Einmündungen, Spurplan, komplexe Kreuzungen)
+
+**Datum:** 27. November 2026 · **Status:** Entwurf, vom Projektinhaber im Grundsatz freigegeben 27.11.2026; M0 abgeschlossen (Machbarkeit belegt), M1-Entwurf freigegeben 27.11.2026, Schritt 1 (M1.1), Schritt 2 (M1.2), Schritt 3 (M1.3) und Schritt 4 (M1.4) und Schritt 5 (M1.5) umgesetzt, Prüfung durch den Projektinhaber offen (Nachtrag M1 Schritt 5, Nachtrag M1 Schritt 4, Nachtrag M1 Schritt 1, Nachtrag M1 Schritt 2, Nachtrag M1 Schritt 3, Nachtrag „Review-Korrekturen M1 Schritt 2 und 3“, Nachtrag M1 Schritt 4, Nachtrag M1-Entwurf)
+
+**Anlass:** Die dynamischen Kreuzungen (ADR 028 und Nachträge) sind ein Sternmodell: gerade Arme aus einem gemeinsamen Mittelpunkt, Eckradius fest 6 m, Armüberstand fest 2 m, flach, Armwinkel 35–145° (T) bzw. ab 30° (X), Linksabbiegespur nur mit Mittelstreifen ≥ 3 m, keine Rechtsabbiegespur, kein Kreisverkehr, Arm nur mit Fahrbahn und Gehweg, Anschlussstücke mit 5 m Schnitt. Die Bestandsaufnahme mit Fundstellen steht in `.omc/handoffs/junctions/junctions-inventory.md`. Der Projektinhaber hat in seinem Bremerhaven-Projekt Straßen mit dem Straßenbauer gebaut, die in Breite, Randstreifen (Grünstreifen, Radweg, Gehweg) und Belag abweichen. Dafür passt das Sternmodell nicht: Die Ecken werden grau aufgefüllt, Radwege enden am Arm, Nebenstraßen knicken, Gehwege springen. Fälle und Satellitenbilder: `.omc/handoffs/junctions/cases/` (nur lokal, Bilder Dritter).
+
+**Fälle (Prüfstein je Meilenstein):**
+- A1–A3 (`3.jpg` bis `8.jpg`, Satellit `9.png` bis `11.png`): Hauptstraße mit Gehweg und Grünstreifen mit Radweg, schmale Nebenstraße ohne Gehweg im spitzen Winkel (A1); spitze, breitere Nebenstraße mit grauen Gehwegen (A2); Hauptstraße in der Kurve, deren Gehweg über die Einmündung läuft; die Nebenstraße ist die gemeinsame befestigte Fläche (A3).
+- B1–B2 (`12.png`, `13.png`): zwei versetzte T-Einmündungen dicht hintereinander; Y-Abzweig mit Rechtsabbiegespur und dreieckiger Grünfläche; breiter Trichter, der in eine schmale Straße übergeht.
+- C1–C4 (`14.png` bis `17.png`): Kreuzung mit Bushaltestelle und Busbuchten beidseitig; T, dann T mit großer Insel; T mit getrennten Richtungen und Mittelinsel (Brunnen); großes Viererkreuz mit Mittelstreifen, mehreren Abbiegespuren und versetzten Spuren.
+- H1–H2 (Härtetest, `18.png`, `19.png`): Elbinger Platz Bremerhaven (Knotenhäufung, langer Mittelstreifen, Busspur durch den Knoten, Bushaltestelle auf dem Mittelstreifen); Stresemannstraße/Grimsbystraße (zwei getrennte Fahrbahnen kreuzen sich, freie Rechtsabbieger mit dreieckigen Inseln, rote Radfahrerfurten, teils überführt).
+
+**Entscheidung:** Statt eines Sterns baut MapWorks aus Bausteinen:
+1. **Straßenstück mit Einmündungen:** Ein Stück repliziert Querschnitt und Krümmung der Hauptstraße über beliebige Länge und nimmt beliebig viele Einmündungen links und rechts auf. Je Einmündung: Winkel bis herab zu etwa 20°; je Ecke eigener Radius und Aufweitung (Länge des Trichters) und Art (Bordstein, flach, Verjüngung). Je Seite und Schicht festes Verhalten an der Einmündung: endet an der Ecke, läuft über die Einmündung (Überweg, Gehweg über die Mündung, optional zurückgesetzt), oder folgt der Ecke. Voreinstellung: Grünstreifen und Hecke enden, Radweg läuft als Überweg durch, Gehweg folgt der Ecke. Material und Textur kommen von den Straßen. Unklare Lagen warnen, statt still zu knicken.
+2. **Spurplan entlang jeder Straße** (auch ohne Einmündung): Stationen mit Querschnitten und Übergängen (Verbreiterung und Verengung, Abbiegespuren, Busbuchten, Beginn und Ende von Mittelstreifen, seitlicher Versatz). Spurarten: Busspur, Radspur, schraffierte Fläche.
+3. **Geteilte Einmündungen:** zwei Einbahnäste mit Insel dazwischen.
+4. **Flächen** (Grün, Pflaster, Schraffur) für Inseln.
+5. **Abbiegebeziehungen je Spur:** erzeugen KI-Pfade, Pfeile und Signalgruppen.
+6. **Knotencluster** mit gemeinsamem Signalprogramm; **Höhenbewusstsein:** keine automatische Kreuzung, wo sich Straßen in deutlich verschiedener Höhe kreuzen.
+
+Die alten Sternkreuzungen bleiben als schnelle Vorlage bestehen. Ihre Umwandlung in Bausteine ist frühestens nach M2 zu entscheiden.
+
+**Technische Annahme zu prüfen (M0):** In OMSI verbinden sich KI-Pfade nur an den Enden eines Objekts. Deshalb ist das Straßenstück ein eigenes Objekt, das die Hauptstraße nachbildet; die Straße davor und danach läuft als Spline weiter. Ob das in OMSI und openOMSI so trägt, ist in M0 zu klären. Ergebnis: bestätigt, siehe Nachtrag M0.
+
+**Meilensteine:**
+- M0 Machbarkeit: Pfadanschlüsse in OMSI und openOMSI (Quelltext, Befund zu `crates/omsi-world`), Grenzen für Objektgröße und Länge, Vorfahrt und Signale mit mehreren Einmündungen in einem Objekt, nur Bus-Pfade.
+- M1 Straßenstück mit einer Einmündung: Verhalten an der Mündung je Schicht, Eckform, freier Winkel → A1–A3.
+- M2 Mehrere Einmündungen gegenüber oder hintereinander → B1, C2.
+- M3 Spurplan mit Spurarten → B2, C1.
+- M4 Komplexe Kreuzungen: geteilte Einmündungen mit Insel, Kreuzung zweier Spurplan-Straßen, Abbiegebeziehungen, Flächen, Signale, Haltestellen auf Spuren → C3, C4.
+- M5 Knotencluster mit gemeinsamem Signalprogramm, Höhenbewusstsein → H1, H2.
+- M6 Kreisverkehr.
+
+**Abnahme:** Jeder Meilenstein nennt die Fälle, die danach funktionieren. Die Endprüfung ist der Nachbau der Härtetests H1 und H2 im Bremerhaven-Projekt des Projektinhabers.
+
+**Grenzen und offene Fragen:** Anschlusslogik von KI-Pfaden in OMSI (M0); Obergrenze für Länge und Größe eines Objekts (M0); Signalprogramm über mehrere Einmündungen in einem Objekt (M0, M5); Höhe und Steigung je Stück, die das Sternmodell nicht kennt (M5); Kreisverkehr mit Ringpfaden und Einfädeln (M6). Die Satellitenbilder sind Dritter (Google, LGLN, Apple) und bleiben außerhalb des Repositorys (nur `.omc/`).
+
+**Nachtrag M0 (27. November 2026): Machbarkeit**
+
+Befund der Machbarkeitsprüfung, Details in `.omc/handoffs/junctions/M0-feasibility.md`. **[V]** = im Quelltext belegt (openOMSI-Klon, Commit 7bbeb88, Pfade relativ zu `crates/`; MapWorks relativ zu `Assets/_Project/Scripts/`), **[A]** = Annahme. Die Omsi.exe wurde nicht disassembliert.
+
+- **Pfadanschlüsse [V]:** openOMSI verbindet nur das Ende einer Spur mit dem Anfang einer anderen: `Network::can_link` (`omsi-sim/src/traffic/network.rs`, um Z. 640–660), gleiche Art, ≤ 1,5 m (`LINK_TOLERANCE`, `omsi-sim/src/traffic/extend.rs:10`), Kursunterschied < 40°, Höhenunterschied < 3 m. Ein Einmünden mitten in eine Spline-Spur gibt es nicht. **Folge:** Das Straßenstück mit Mündungen ersetzt die Hauptstraße als eigenes Objekt, die Spline wird davor und dahinter geschnitten (Annahme bestätigt). MapWorks: `OmsiMapPaths.LinkMeters` und `LinkDegrees` (`OMSI/OmsiMapPaths.cs:73-74`), `OmsiPathNetwork` (`OMSI/OmsiPathNetwork.cs:157`). Abweichungen: keine Höhen- und keine Artprüfung; `OmsiMapPaths.cs:303` ignoriert bei Gehwegen den Kurs.
+- **Objektgröße [V]:** Vorbild `Sceneryobjects/Kreuz_MC/Kreuz_falkenseerPl.sco` (Spandau) mit 304 `[path]`, 8 Ampeln, rund 280 × 225 m. openOMSI verwirft Objekte über die Begrenzungskugel je Instanz (`omsi-render/src/passes/cull.rs:162`, `batch.rs:150`), nicht über die Kachel. **[A]** Ein Objekt erscheint erst, wenn seine Kachel geladen ist (`omsi-scene/src/tiles.rs:83-93`); ragt es über die Kachelgrenze, kann es am Rand kurz fehlen. Eine harte Obergrenze für Pfade wurde nicht gefunden; OMSI 2 ist nicht geprüft.
+- **Wiederverwendung [V]:** `OmsiSplineSurface.Build` (`OMSI/OmsiSplineProfile.cs:423`) und `OmsiJunctionLayout.BuildThrough` (`OMSI/OmsiJunctionLayout.cs:641-668`) bauen ein gerades Profilstück samt Pfaden; für ein gebogenes Stück genügt `RadiusMeters` im Datensatz, Pfade werden als Bögen mit Versatz gesetzt. **[A]** Ob `Build` Steigung und Querneigung (`CantStart/CantEnd`, `OmsiTileRecordViews.cs:222`) im Objekt berücksichtigt, ist ungeprüft.
+- **Regeln und Ampeln [V]:** `[rule]` gilt je Pfadindex hinter dem Objekt (`omsi-scene/src/lanes.rs:70-103`). openOMSI legt je Objekt genau einen Regler an (`omsi-app/src/traffic/setup.rs:106`, `controller_of_object`), `[use_traffic_light]` wirkt nur aus dem eigenen Objekt (`lanes.rs:312-318`). **Folge:** Ein Knotencluster mit gemeinsamem Programm muss ein einziges Objekt sein (M5). Mehrere Objekte über ein Programm zu koppeln geht nicht; **[A]** Behelf wäre gleiche Umlaufzeit mit Versatz, ob die Regler synchron starten, ist ungeprüft. Die Schlüssel (Anker, Signale) müssen Knoten, Arm und Pfadindex enthalten.
+- **Busspuren [V]:** `no_cars` plus `bus` am Pfad lässt nur KI-Busse, Fahrplanbusse und Taxis (mit `bus`) zu (`omsi-sim/src/traffic/lane.rs:145-153`). MapWorks schreibt das bereits für Straßentypen (`OmsiRoadTypes.BusPaths`, `OMSI/OmsiRoadTypes.cs:550-560`). **[A]** Taxis fahren mit; eine eigene Busspur-Pfadart gibt es nicht.
+- **Höhe [V]:** Die Kreuzungssuche rechnet nur in x/y (`OmsiRoadJunctions.Crossings`, `OMSI/OmsiJunctionInsertion.cs:476-530`); `OmsiRoadCrossing` (`:410-420`) hat keine Höhe. Die Daten sind vorhanden (Spline-Höhe, `EndHeight` in `OmsiTileRecordViews.cs:267`, Querneigung `:222-223`). **Vorschlag:** Keine Kreuzung über etwa 3 m Höhenunterschied, Warnung zwischen 0,5 und 3 m; zusätzlich Höhen- und Artprüfung in `OmsiPathNetwork`.
+- **Spurplan [V]:** Profile mit Pfaden schreibt `OmsiRoadTypeWriter` (`OMSI/OmsiRoadTypes.cs:892`). Das S-Übergangsstück `OmsiJunctionLayout.BuildTransition` (`OMSI/OmsiJunctionLayout.cs:695`) gibt es, bisher nur gerade und ohne Gleise. **Empfehlung:** Abschnitte mit festem Querschnitt als Splines mit erzeugtem `.sli`, Übergänge (Aufweitung, Abbiegespur, Busbucht) als erzeugte Objekte.
+- **Risiken:** stabile Pfadindizes beim Neuerzeugen (Abbildung alt → neu, weil Regeln, Ampeln, `.ttr` und Schlüssel daran hängen); Kachelzuordnung großer Objekte; Steigung bei flachen Kreuzungen; Größe und Erzeugungszeit des Clusters; Pfadprüfung von MapWorks weicht von openOMSI ab (Brücken); OMSI-2-Grenzen ungeprüft.
+- **Empfehlung für M1:** Ein Objekt je Knoten oder Cluster. Die Hauptstraße läuft als gebogenes Profilstück durch das Objekt, Pfade werden an Mündungen und Objektenden geteilt, die Splines davor und danach werden geschnitten. Arme erhalten Ursprungsversatz entlang der Hauptachse, Schlüssel `Knoten.Arm.Spur`, Pfadreihenfolge deterministisch mit Rückabbildung. **Offen vor M1:** Behandelt `OmsiSplineSurface.Build` Steigung und Querneigung?
+
+**Nachtrag M1-Entwurf (27. November 2026)**
+
+**Status:** M0 abgeschlossen, M1-Entwurf freigegeben 27.11.2026, Umsetzung Schritt 1 läuft. Quellen: `.omc/handoffs/junctions/M1-technical-design.md` (Technik, Abschnitte 1 bis 6) und `.omc/handoffs/junctions/M1-ux/M1-ux.md` (Oberfläche, Mockups 1 bis 4 in `M1-ux/`). Die Mockups zeigen Vorschläge, keinen Code. Der Projektinhaber hat alle Empfehlungen angenommen; die Entscheidungen gelten als Vorgabe für M1.
+
+**Entscheidungen des Projektinhabers (27.11.2026):**
+1. **Höhenrechnung global umgestellt.** Eine gemeinsame Funktion `SurfaceHeight` (Steigung über die Länge, Querneigung über die Breite, wie openOMSI) wird von `OmsiSplineSurface.Build`, der Geländeanpassung (`OmsiTerrainShaping`) und der Editorzeichnung genutzt. Folge: Die Editoransicht aller Straßen mit Steigung ändert sich (bisher lineare Höhe zwischen den Enden, ohne Querneigung).
+2. **Mündungsfläche** trägt den Belag der Hauptfahrbahn.
+3. **Ampeln an Straßenstücken erst in M2.** In M1 bleibt die alte Sternkreuzung für ampelgeregelte T-Kreuzungen wählbar.
+4. **Ursprung des Objekts** liegt am Mündungspunkt.
+5. **Spiegelecken** sind standardmäßig an und schalten unter etwa 70° automatisch ab.
+6. **Winkel unter 30°:** Die spitze Ecke beginnt als Verjüngung (`Taper`) mit langer Aufweitung (etwa 3 × Armbreite) und einer Warnung.
+7. **Schichtverhalten je Mündung und Seite.** Kopieren von einer anderen Mündung ist erst in M2.
+8. **Höhenregel:** Ein Höhenunterschied von 3,0 m oder mehr verhindert den Bau (rot, keine Kreuzung). 0,5 bis 3 m bauen mit gelber Warnung. Alles andere baut mit gelben Warnungen. Nichts wird still verschoben; Abhilfen sind Ein-Klick-Vorschläge.
+9. **Parameter als Freitext in der erzeugten `.sco`** (wie bei Sternkreuzungen, wandern mit dem Export), keine Sidecar-Datei.
+10. **Korrektur zu Mockup 4:** Der Hinweis „Hold Alt for free angle“ ist falsch. Der Winkel ist standardmäßig frei (20 bis 160°). Die Bedeutung der Alt-Taste wird in der Umsetzung festgelegt (Vorschlag [A]: Alt rastet auf 5° ein). Die Angaben „5°-Schritte, Alt frei“ in `M1-ux.md` sind entsprechend zu korrigieren.
+
+**Befunde aus dem technischen Entwurf [V/A]:** Die Höhe entsteht heute nur in `AddVertex` (`OMSI/OmsiSplineProfile.cs:711-723`) als lineare Interpolation zwischen `Height` und `EndHeight`; die Querneigung liest `Build` nicht. `OmsiSplineRecord.HeightAt` und `GradientAtPercent` (`OMSI/OmsiMapSummary.cs:249, 257`) liefern die openOMSI-Rechnung und werden beim Teilen von Splines schon genutzt. Die Querneigung in `OmsiTerrainShaping.cs:335-339` ist bereits nachgebaut. Der Editor zeichnet Splines über `World/MapGroundRenderer.cs:1080` mit demselben `Build`.
+
+**Schichtklassifikation (Reihenfolge):**
+1. Stammt das Profil aus dem MapWorks-Straßenbauer (`MapWorks road type:`), übernehmen die Schichten die Spurarten direkt (Quelle „RoadType“, exakt).
+2. Fremde `.sli` werden abgeleitet (Quelle „Inferred“) mit Vertrauen hoch, mittel oder niedrig: Fahrbahn über Kfz-Spuren und Bordstein-Anstieg, Bordstein als senkrechter Streifen, Gehweg über Fußgänger-Pfad oder Texturname, Radweg über Texturname (ohne Namen `Other`), Grünstreifen, Hecke/Zaun/Mauer, Mittelstreifen, Schiene. Niedriges Vertrauen erzeugt eine Warnung und das sicherste Verhalten (`EndsAtCorner`).
+3. Der Nutzer übersteuert die Art im Inspector (Quelle „User“), gespeichert in `MapWorks piece layer kinds:`.
+
+**Stabile Pfadschlüssel und Umschlüsseln:** Schlüssel `Knoten.Arm.Spur[.Teil]`, Abbieger `Knoten.Arm.Spur>Knoten.Arm.Spur`, Fußwege mit Präfix `f`. In M1 ist der Knoten 0; Arme sind 0 (Anfang), 1 (Ende), 2 (Mündung `m0`; spätere Mündungen `m1` usw.). Die Pfadreihenfolge bleibt erhalten: bekannte Schlüssel behalten ihre Position, neue werden angehängt, wegfallende hinterlassen keine Lücke, und die Abbildung alt → neu wird explizit geführt. Beim Neuerzeugen werden `[rule]`-Pfadindizes über die Abbildung umgeschrieben; ein wegfallender Schlüssel entfernt die Regel mit Warnung. `.ttr`-Einträge (`PathIndex`) werden ebenso umgeschrieben. **Blocker:** Würde ein Pfad, den ein Fahrplan benutzt, wegfallen, wird die Änderung nicht ausgeführt (wie bei `CutOut`-Verweisen).
+
+**Werkzeuge in M1:**
+- Vorfahrt und Verkehrsregeln (`OmsiJunctionPriorities`, ADR 047/099): bleiben, arbeiten geometrisch.
+- Spuren (`OmsiLaneConnections`): bleiben; eine Weiche wählt Sternlayout oder Straßenstück.
+- Ampeln/Signale (`OmsiJunctionSignals`, ADR 085): brauchen ebenfalls eine Weiche; an Straßenstücken erst in M2.
+- Markierungen (`OmsiJunctionMarkings`) und Überwege (`OmsiCrossing`): an Straßenstücken in M1 gesperrt, mit Hinweis.
+- Arm drehen (`OmsiJunctionRebuild.PlanTurn`): ersetzt durch Winkel und Position im Stück-Inspector.
+
+**Umsetzungsschritte M1 (Abnahme je Schritt):**
+
+| # | Schritt | Abnahme | Aufwand [A] |
+|---|---|---|---|
+| 1 | Höhenfunktion `SurfaceHeight`, `Build` darauf umstellen (global), synthetische Teilspline, Schrittweite | Vertexhöhen = `HeightAt` und Querneigung an s0/s1 auf 1 mm; v an s0 = v der Spline; `OmsiTerrainShaping` im Ergebnis unverändert; Screenshot Grundorf und Berlin-Spandau: nur Hänge ändern sich | 1 bis 1,5 T |
+| 2 | `OmsiCrossSectionLayers`: Straßentyp, Ableitung, Übersteuerung | Straßenbauer-Profil liefert exakte Arten; nachgebautes Basisspiel-`.sli` liefert Fahrbahn, Bordstein, Gehweg, Grün; Spandau-Probe über alle `.sli`: Anteil `low` gemeldet | 1 T |
+| 3 | `OmsiRoadPieceDefinition`, Freitext lesen und schreiben, `KindOf`-Weiche | Rundlauf bytegleich; fehlende Zeilen = Voreinstellung; Sternkreuzung bleibt Stern; höhere Version nur lesen | 0,5 T |
+| 4 | Mündungsgeometrie in (s,t): Ecken (Radius, Aufweitung, Art), Schichtverhalten, Polygone, Warnungen | Tangentenstetigkeit der Ecken; Winkel 20°, 45°, 90°, 135°; links und rechts; Armende = Seitenquerschnitt exakt; Seite ohne Gehweg → Warnung und Rückfall; Überschneidung → Fehler | 3 bis 4 T |
+| 5 | Meshes, UV, Bordsteine, Höhe im Arm, Generator (`.sco`/`.x`, `[splinehelper]` mit Höhe), Geländeloch klären | Porthöhen und -kurse = Spline ±5 cm/1°; keine Lücken an Schnitten; Determinismus | 2 T |
+| 6 | Pfade, Schlüssel, Abbildung, Regeln und `.ttr`, Höhen- und Artprüfung in `OmsiPathNetwork` | Pfadnetz verbindet Haupt–Stück–Haupt und Arm in beide Richtungen; Neuerzeugen mit geänderter Ecke behält Indizes; `.ttr` umgeschrieben oder Blocker | 2 bis 3 T |
+| 7 | Einsetzen: Plan, exakter Schnitt, Höhenfilter (T und X), Seitenstraße, ein Undo, Chrono | Session-Test auf Beispielkarte: Undo stellt Dateien bytegleich her; Δh 3,5 m → keine Kreuzung; 1 m → Warnung; Chrono → keine Stücke | 2 T |
+| 8 | UI: Schalter im Straßenwerkzeug, Stück-Inspector, Warnungen, Werkzeugweichen, `locales`, Argumente in `CommandLine.md` | Screenshots A1–A3-Nachbau, Grundorf, Spandau (Neuzeichnen unter 50 ms); Sprach- und Tooltip-Tests | 3 T |
+| 9 | Prüfung: Player-Build, Bremerhaven A1–A3 beim Projektinhaber, openOMSI-Fahrt (KI, Fußgänger, Bus), Doku | Nutzertest | 1 T und Nutzer |
+
+Gesamt etwa 16 bis 19 Arbeitstage [A]. Die Logik kommt zuerst mit EditMode-Tests, dann die Oberfläche.
+
+**Risiken (aus dem technischen Entwurf):**
+1. Die globale Höhenumstellung ändert die Editoransicht aller Steigungsstrecken; ohne sie entsteht an den Schnitten eine Stufe.
+2. Querneigung bei Objekten: Ob openOMSI Objektpfade zusätzlich neigt, ist offen (Fahrtest).
+3. Eingebackene Randlinien der Haupttextur laufen über die Mündung; deshalb hat die Mündungsfläche einen eigenen Belag.
+4. Gelände unter geneigtem Stück ohne `[terrainhole]`; vor Schritt 5 im openOMSI-Quelltext prüfen (`omsi-scenery/src/sco.rs`).
+5. `[splinehelper]`-Felder 6 und 7 sind ungeklärt; die Anschlusserkennung mit Höhe ungleich 0 ist bisher ungenutzt.
+6. Stück über Spline- und Kachelgrenzen (höchstens zwei Abschnitte in M1).
+7. Schlüsselabbildung für `.ttr` und `[rule]`: Fehler zerstören Fahrpläne still; Tests mit Fahrplanbeispiel sind Pflicht.
+8. Klassifikation fremder `.sli` ist unsicher (Radweg ohne sprechenden Texturnamen); Übersteuerung nötig.
+9. Werkzeuge, die das Sternlayout voraussetzen, müssen gesperrt sein (`UI/EditorShellLanes.cs`, `EditorShellMarkings.cs`, `EditorShellSignals.cs`, `EditorShellLaneCrossings.cs`).
+10. Spitze Winkel erzeugen lange Stücke (über 70 m) und viele Dreiecke; die Länge der Kette begrenzt.
+
+**Offen (vor oder in der Umsetzung klären):** Bedeutung der Alt-Taste am Winkel (Punkt 10); `[splinehelper]`-Felder 6 und 7; Geländeloch in openOMSI; Screenshot-Vergleich nach der globalen Höhenumstellung (Schritt 1).
+
+**Nachtrag M1 Schritt 1: Höhenfunktion der Straßenfläche (27. November 2026)**
+
+**Status:** M1.1 umgesetzt im Zweig `feature/junction-builder` (nicht committet). Die Prüfung durch den Projektinhaber steht aus. Entscheidung 1 des Nachtrags M1-Entwurf ist damit im Code.
+
+**Umsetzung:**
+- `OmsiSplineRecord.CantAtPercent` (Querneigung in Prozent, linear von Anfang bis Ende, wie openOMSI `cant_at`) und `OmsiSplineRecord.SurfaceHeightAt(distance, across, halfCantWidth)`: Mittelhöhe minus Querneigung mal Versatz, der Versatz auf die halbe Querneigungsbreite begrenzt (openOMSI `SplineCurve::offset_point`). Der Name weicht vom Entwurf (`SurfaceHeight`) ab, weil die Funktion am Datensatz hängt.
+- `OmsiSplineRecord.HeightAt` (`OMSI/OmsiMapSummary.cs`) folgt openOMSI `height_at`: Ein einfaches `[spline]` steigt mit einem Gefälle, das sich gleichmäßig von Anfang bis Ende ändert; eine angegebene Endhöhe wird ignoriert, der Leser leitet sie genauso ab, daher ändern sich gelesene Karten nicht. Ein `[spline_h]` ist eine kubische Hermite-Kurve.
+- `OmsiSplineSurface.Build` (`OMSI/OmsiSplineProfile.cs`) setzt jeden Querschnittspunkt über `SurfaceHeightAt` (`AddVertex`). Zusätzliche Stationen alle 10 m und je 0,5° vertikaler Krümmung, nur wenn die Abweichung der Sehne mindestens 1 cm beträgt; höchstens 512 je Abschnitt. Die halbe Querneigungsbreite kommt aus dem Profil (`.sli`), sonst gilt 10 m.
+- `OmsiTerrainShaping` (`OMSI/OmsiTerrainShaping.cs`) nutzt dieselbe Funktion für die Geländeanpassung.
+- Reihen und Anhängungen (`OmsiSplineAttachmentLayout`) folgen der Fläche wie openOMSI `place_upto`: Höhe aus `offset_point` mit Querneigung, bei umgekehrter Kette wird die Seite gespiegelt. Neigung und Wank nur bei Gefälle bzw. Querneigung, der Wank nur bei |Seite| kleiner als die Halbbreite. Die Renderer-Seite liest die Halbbreite aus dem Profil; die Aufrufe der Oberfläche rechnen mit dem Standard 10 m.
+- Die 3D-Zeigerauswahl (`OmsiSplineRayPicker`) rechnet mit den Höhen je Punkt; die Querneigung quer zur Fahrtrichtung wirkt dort nicht.
+- Kosmetische Anker nutzen `HeightAt` ohne Querneigung.
+
+**Auswirkung und Messung:**
+- Die Editoransicht ändert sich nur bei Straßen mit Gefälle oder Querneigung. Grundorf (`0 -1 150 150 0.25`): Die Rampe läuft gekrümmt in den Platz; flache Flächen zeigen im Vergleich vor und nach der Änderung 0 px Unterschied. Berlin-Spandau (`2402 11279 200 200 0.4`): Nur geneigte oder quergeneigte Splines ändern sich.
+- Aufbau der Spandau-Oberfläche beim Laden: 69 auf 96 ms; Vertices +17 %. Das Neuzeichnen bleibt unverändert.
+- Unity EditMode 1602 von 1602 grün, Player-Build erfolgreich.
+
+**Offen:** Handtest des Projektinhabers im Editor (Grundorf, Spandau). Der Fahrtest in openOMSI zur Querneigung von Objekten (Risiko 2) bleibt offen. Die Bedeutung der Alt-Taste am Winkel ist unverändert offen. `[terrainhole]` ist nicht Teil dieses Schritts (Schritt 5).
+
+**Nachtrag M1 Schritt 2: Schichtklassifikation (27. November 2026, Zweig `feature/junction-builder`, nicht committet, Prüfung durch den Projektinhaber offen):**
+
+**Status:** M1.2 umgesetzt. Die Klassifikation ist reine Logik in `Editor.OMSI` (`OmsiCrossSectionLayers.cs`, ohne Unity); eine Oberfläche gibt es noch nicht, die Übersteuerung ist in Schritt 3 an das Straßenstück zu binden. Entscheidung 2 der Schichtklassifikation (Reihenfolge: Straßentyp, Ableitung, Nutzer) ist damit im Code.
+
+**Umsetzung:**
+- `OmsiCrossSectionLayers.Classify` zerlegt ein Profil in Schichten von links nach rechts, mit Seite (`Left`, `Centre`, `Right`), Art (`OmsiLayerKind`: Fahrbahn, Bordstein, Gehweg, Radweg, Grünstreifen, Hecke, Mittelstreifen, Seitenstreifen, Parkstreifen, Schiene, Aufrecht, Sonstiges), Ausdehnung in Metern, Höhe, Textur, den Streifen des Profils, Quelle (`OmsiLayerSource`: RoadType, Inferred, User), Vertrauen (`OmsiLayerConfidence`: Low, Medium, High) und Verhalten an der Mündung (`OmsiLayerBehaviour`: `EndsAtCorner`, `ContinuesAcross` mit Rücksprung `Setback`, `FollowsCorner`).
+- **Quelle 1, Straßentyp:** Trägt die `.sli` die Zeile `MapWorks road type:` und stimmt die Breite des Profils mit der des Typs auf 0,1 m überein, übernehmen die Schichten die Spurarten des Typs exakt. Bei Abweichung ein Hinweis und Ableitung.
+- **Quelle 2, Ableitung** (fremde Profile): Die Fahrbahn sind die Bänder unter den Kfz-Spuren (ohne Kfz-Spuren unter den Schienenspuren, sonst das Band durch den Spline); Nachbarbänder gleicher Höhe und ohne Radweg-, Gras-, Schienen-, Hecken- oder Alpha-Textur gehören dazu. Ein Bordstein entsteht nur bei einem Höhensprung über 3 cm, als senkrechter Streifen; kleinere Stufen (Rinne, Querneigung) bleiben auf gleicher Höhe. Schmale Details unter 0,3 m (Schienenkopf, Bordsteinkante) gehören zum Nachbarn. Überlagerungen wie Markierungen und Alpha-Streifen werden beim Bilden der Bänder übergangen, solange ein deckender Streifen oben liegt. Gehweg über Fußgänger-Pfad oder Texturname (`geh`, `pflaster`, `trottoir` u. a.), Radweg über Texturname (`radweg`, `bike` u. a.; ohne Namen `Other`), Grünstreifen (`gras`, `rasen`, `wiese` u. a.), Hecke, Zaun oder Mauer (aufrecht, über 0,3 m hoch), Mittelstreifen (erhöhtes Band zwischen den Fahrbahnen), Schiene (Gleispfad oder Schienentextur). Ohne Hinweis auf die Art bleibt ein Band auf Fahrbahnhöhe als Seitenstreifen (niedriges Vertrauen).
+- **Quelle 3, Nutzer:** `OmsiLayerOverrides` liest Zeichen wie `3=cycle 4=follow 5=across:1.5` (Art oder Verhalten je Schicht, Art und Verhalten mit demselben Index möglich; Rücksprung nur bei `across`). Die Zahl ist der Index der Schicht im Profil, wie es geschrieben steht, vor einer Spiegelung. Eine Übersteuerung ohne Schicht ergibt eine Warnung.
+- **Verhalten an der Mündung (Voreinstellung je Art, Entscheidung des Projektinhabers vom 27.11.2026):** Grünstreifen, Hecke, Parkstreifen, Sonstiges und Aufrechte enden an der Ecke; Radweg, Fahrbahn und Schiene laufen über die Mündung; Gehweg und Bordstein folgen der Ecke. Mittelstreifen enden an der Ecke, mit Warnung „wird von der Mündung geschnitten“. Seitenstreifen, Parkstreifen und Aufrechte an einer Seite und Schienen seitlich der Fahrbahn bekommen eine Warnung. Eine Schicht mit niedrigem Vertrauen endet immer an der Ecke, mit Warnung.
+- **Gespiegelte Profile:** Erst klassifiziert, dann gespiegelt (Index bleibt der des ungespiegelten Profils, Seiten und Grenzen werden getauscht).
+- Die Zeilen `MapWorks piece layer kinds:` und `MapWorks piece layers` gibt es noch nicht; sie gehören zu Schritt 3 (`OmsiRoadPieceDefinition`), dort ist die Übersteuerung je Straßenstück zu speichern.
+
+**Probe (`Editor.OMSI` über die `.sli` der Karten):**
+- Grundorf: 8 Profile. Berlin-Spandau: 135 Profile, keines mit Straßentyp des Straßenbauers (0 `MapWorks road type:`-Profile; alle abgeleitet).
+- Niedriges Vertrauen: Grundorf 3,1 %, Spandau 1,4 % der Schichten. In den Profilen mit Straßentyp gibt es keine Schicht niedrigen Vertrauens.
+- Zweifelhafte Beispiele (von der Probe gefunden, nicht nachgebessert): Der Mittelstreifen der Ruhlebener Straße wird halb als Grünstreifen gelesen; ein Streifen aus Kopfsteinpflaster wird als Gehweg gelesen; das DDR-Profil mit erhöhter Mitte wird nicht als Mittelstreifen erkannt; ein schmaler Gehweg bei einem Falkenseer Profil; ein Profil mit Mauer.
+- **Offen:** Die Übersteuerung speichert den Index. Ändert sich die Klassifikation (Schritt 3 oder später), verschieben sich Indizes stillschweigend. Ein Fingerabdruck je Übersteuerung (Art und linke Kante) ist nötig; umgesetzt in Schritt 3 (siehe Nachtrag M1 Schritt 3).
+
+**Tests:** 8 neue EditMode-Tests in `OmsiCrossSectionLayersTests.cs`; Unity EditMode **1610 von 1610** grün.
+
+**Offen:** Handtest der Klassifikation durch den Projektinhaber (noch keine Oberfläche); Fingerabdruck der Übersteuerung (Schritt 3); Handtest von M1.1 (Grundorf, Spandau) bleibt offen.
+
+**Nachtrag M1 Schritt 3: Stückdefinition als Freitext in der `.sco` (27. November 2026, Zweig `feature/junction-builder`, nicht committet, Prüfung durch den Projektinhaber offen):**
+
+**Status:** M1.3 umgesetzt. Ein Straßenstück mit Einmündungen speichert alles, was es zum Neubauen braucht, als Freitext in der generierten `.sco`: Hauptstraße, Einmündungen mit Ecken und Schichtverhalten, die Schichtarten des Nutzers und die Pfadschlüssel. Die Logik liegt in `Editor.OMSI` (`OmsiRoadPiece.cs`, ohne Unity). Die Weiche `OmsiGeneratedObjects.KindOf` unterscheidet Fremdobjekt, Sternkreuzung und Straßenstück; ein Straßenstück gewinnt, damit Werkzeuge es nie als Stern lesen. Die Oberfläche folgt in M1.8, der Aufbau des Objekts in M1.5 und M1.7.
+
+**Umsetzung:**
+- `OmsiGeneratedObjects.KindOf(string)` und `KindOf(byte[])`: `MapWorks road piece:` gewinnt vor `MapWorks arms:` und der Beschreibung „: a junction of “ der Sternkreuzung.
+- `OmsiRoadPieceDefinition` mit `Parse`, `Write`, `WriteInto` und `Validate`. Im Format sind die Zeilen `MapWorks road piece: 1`, `MapWorks piece main:` (Profil, Spline-ID, Stationen s0 und s1, Spiegelung, Radius, Höhen h0 und h1, Gefälle g0 und g1, Querneigung c0 und c1, Schiefe skew0 und skew1, Kettenabstand chain), `MapWorks piece mouth N:` (at, side left oder right, angle, profile, mirrored, length), `MapWorks piece corner N.up` bzw. `N.down` (radius, flare, kind), `MapWorks piece layers N.up` bzw. `N.down` (Übersteuerungen mit `|` und Fingerabdrücken), `MapWorks piece layer kinds:` (`main.4=cycle side.2=sidewalk`) und `MapWorks path keys:` (Schlüssel `node.arm.lane.part`, etwa `0.0.1.0`). Zahlen schreibt `OmsiNumberFormat`, Zeilen enden mit CRLF.
+- Ecken und Mündungen: `OmsiRoadPieceCorner` (Radius, Trichterlänge `flare`, Art `OmsiRoadPieceCornerKind`: Kerb, Flat, Taper; `kind=curb` wird ebenfalls gelesen), `OmsiRoadPieceMouth` (Station, Seite `OmsiRoadPieceSide`, Winkel, Profil, Spiegelung, Armlänge oder `auto`).
+- Verhalten je Schicht wird je Mündung und je Ecke (oberhalb und unterhalb) gespeichert. `OmsiRoadPieceLayerSettings` hält je Schichtindex den Fingerabdruck `Art@linke Kante` (auf den Zentimeter). `Stale()` meldet Übersteuerungen, deren Schicht fehlt oder deren Art bzw. Kante sich geändert hat. Eine Übersteuerung ohne Fingerabdruck gilt als passend. Damit ist der offene Punkt aus Nachtrag M1 Schritt 2 erledigt.
+- Ausgleich beim Lesen: Eine fehlende Zeile oder ein fehlender Schlüssel behält den Standard (Ecke Radius 8 m, Winkel 90°, Armlänge auto). Unbekannte Schlüssel bleiben am Ende ihrer Zeile erhalten, unbekannte `MapWorks piece …`-Zeilen am Ende des Blocks. Ein Wert, der nicht lesbar ist, wirft eine `FormatException`, die Zeile und Schlüssel nennt.
+- Neuere Version (größer als 1): `IsReadOnly` ist gesetzt, `Write` gibt die ursprünglichen Zeilen unverändert zurück, nichts wird neu gebaut.
+- `WriteInto` ersetzt nur die eigenen Zeilen an der Stelle der ersten, sonst am Ende; alle anderen Zeilen bleiben. Ein Lesen und Schreiben ab der ersten Normalform ist byte-identisch.
+- Prüfung `Validate` (Sätze für die Oberfläche, Beispiel: „Mouth 0: the angle of 15° lies outside 20° to 160°.“): Winkel 20 bis 160°, Radius nicht negativ, ein Bordstein braucht Radius über 0 m, Trichter nicht negativ, Mündung innerhalb des Stücks, `s1` größer als `s0`, Profile vorhanden, Armlänge über 0 m.
+
+**Tests:** 9 neue EditMode-Tests in `OmsiRoadPieceTests.cs`; Unity EditMode **1619 von 1619** grün.
+
+**Offen:**
+- `OmsiGeneratedJunction.Parse` (`OmsiJunctionRebuild.cs`) darf ein Straßenstück nicht als Sternkreuzung lesen; das ist Schritt 5 und noch nicht umgesetzt. Bis dahin prüft nur `KindOf` die Art.
+- Handtest der Klassifikation und der Speicherung (noch keine Oberfläche); Handtest von M1.1 (Grundorf, Spandau) bleibt offen.
+
+**Nachtrag „Review-Korrekturen M1 Schritt 2 und 3“ (27. November 2026, Zweig `feature/junction-builder`, nicht committet, Prüfung durch den Projektinhaber offen):** Ein Review der Schritte 2 und 3 hat folgende Lücken geschlossen:
+
+- `OmsiGeneratedJunction.Parse` übergeht Straßenstücke; die Weiche `KindOf` allein reicht nicht mehr. Damit ist der offene Punkt aus Nachtrag M1 Schritt 3 erledigt.
+- `KindOf` erkennt die Art nur am getrimmten Zeilenanfang: `MapWorks arms:` bzw. eine Beschreibung, die mit „Made by OMSI MapWorks: a junction of“ oder „Made by OMSI Map Editor (Mapforge): a junction of“ beginnt. Fremder Text mit „a junction of“ bleibt Fremdobjekt.
+- Unbekannte und schreibgeschützte Zeilen bleiben wörtlich erhalten.
+- `WriteInto` sammelt die eigenen Zeilen an der Stelle der ersten; neue Zeilen erhalten CRLF, wenn die Datei irgendwelche CRLF-Zeilen hat.
+- Schichtarten in einer `layers`-Zeile werden abgelehnt, wenn sie nicht zur Schicht passen.
+- Das Limit für den Schichtindex ist überall 64.
+- Mündungsnummern laufen ohne Lücken; Ecken- und Schichtzeilen brauchen die zugehörige Mündungszeile.
+- `Validate`: Die Mündung liegt strikt im Stück und hat Platz für die Reichweite der Ecke (Radius plus Trichter); auf einer Seite überlappen sich keine Mündungen; die Zurücksetzung ist mindestens 0.
+- Straßenbauer-Schultern mit einer Mauer- oder Zaunreihe werden als aufrecht (`Upright`) eingestuft, mit Warnung.
+
+**Tests:** Unity EditMode **1631 von 1631** grün.
+
+**Nachtrag M1 Schritt 4: Mündungsgeometrie (27. November 2026, Zweig `feature/junction-builder`, nicht committet, Prüfung durch den Projektinhaber offen):**
+
+**Status:** M1.4 umgesetzt. `OmsiRoadPieceLayout.Build` (`OmsiRoadPieceLayout.cs`, `Editor.OMSI`, ohne Unity) berechnet die Geometrie einer Einmündung aus Stückdefinition, Schichtlisten, Hauptspline, optionalem Nebenspline und den halben Querneigungsbreiten. Ergebnis: `Frame`, `Shapes` (Schichtflächen mit Rolle und Teil), `Corners`, `Arm`, `MouthSurface`, `MouthTriangles`, `Warnings`, `Errors`. Die Oberfläche (Vorschau, Griffe) folgt in M1.8, der Aufbau des Objekts in M1.5 und M1.7.
+
+- **Koordinaten und Höhen:** Alles in Kurvenkoordinaten (s, t) des Hauptsplines; der Kreisbogen wird exakt abgebildet (kein Polygonzug). Höhen über `SurfaceHeightAt` (Nachtrag M1 Schritt 1).
+- **Ursprung der Mündung:** Auf dem Fahrbahnrand. Liegen Schichten an der Mündung auf der Fahrbahn und laufen dort direkt weiter, liegt der Ursprung auf der Grundlinie hinter ihnen; der Bordstein wird an dieser Stelle abgesenkt.
+- **Ecken:** Tangential an die (gekrümmte) Hauptkante und an die Fahrbahnkante der Nebenstraße. Die Ausladung ist ein Korbbogen ab dem früheren Eckenbeginn; der zweite Radius wird gelöst (Test „Ausladung ohne Knick“).
+- **Spitze Winkel:** Unter 30° wird die Ecke automatisch zu einem Trichter, Ausladung 3-fache Fahrbahnbreite der Nebenstraße, mit Warnung. (Überholt: Schwelle jetzt 45°, Trichter gerade schräg, siehe Entscheidung des Projektinhabers unten.)
+- **Bordstein:** Hat die Nebenstraße keinen, wird die Ecke „flach“ (Warnung).
+- **Schichtverhalten je Schicht:**
+  - `EndsAtCorner`: endet an der Ecke.
+  - `ContinuesAcross`: läuft in drei Teilen über die Mündung; ein Radweg liegt auf Fahrbahnhöhe; die Zurücksetzung ist eine S-Verschiebung über `max(4 × Versatz, 5 m)`.
+  - `FollowsCorner`: blendet in die passende Schicht der Nebenstraße; gibt es keine, endet die Schicht mit Warnung; Schleifen werden abgeschnitten.
+- **Arm:** Gerade. Länge `Armbeginn + max(1 m, Δh / 10 %)`. Die Höhe blendet auf den Nebenspline und ist am Anschluss exakt.
+- **Höhenregel:** Δh ab 3 m ist ein Fehler (keine Mündung), ab 0,5 m eine Warnung; eine Rampe steiler als 1:10 warnt.
+- **Mündungsfläche:** Polygon, zerlegt per Ear-Clipping in `MouthTriangles`.
+- **Fehler:** mehr als eine Mündung; Ecke außerhalb des Stücks; kein Platz zwischen den Straßen (die Hauptstraße biegt zur Nebenstraße, Fehlermeldung nennt „Wählen Sie einen größeren Winkel“); zu kurzer Arm; sich selbst schneidender Umriss.
+
+**Tests:** 20 Fälle in `OmsiRoadPieceLayoutTests` (A1, A2, A3 links und rechts, Winkel 20, 45, 90, 135, 160°, Kurven ±150 m, gemeinsame Fläche ohne Nebenspline, Höhen, Trichter, Zurücksetzung). Unity EditMode **1651 von 1651** grün. Bilder: `.omc/handoffs/junctions/M1-step4/`.
+
+**Fragen an den Projektinhaber (beantwortet am 27. November 2026, siehe unten):** Eckenform des Trichters unter 30°, Schwelle für den automatischen Trichter.
+
+**Offen für M1.5 und später:**
+- Die grobe Reichweitenprüfung in `OmsiRoadPieceDefinition.Validate` (`OmsiRoadPiece.cs`) entfällt; `Build` prüft die Reichweite exakt. (Erledigt, siehe Entscheidung unten.)
+- Der Radweg aus `ContinuesAcross` überschneidet sich an der Mündung mit der Mündungsfläche, und an der Zurücksetzung entsteht eine Lücke. Beides in M1.5.
+- Nebenschichten ohne Partner in der Nebenstraße beginnen am Armbeginn abrupt; eine Warnung fehlt noch.
+
+**Entscheidung des Projektinhabers (27. November 2026) und Anpassung:** Der Projektinhaber hat die beiden offenen Fragen aus diesem Nachtrag beantwortet. Die Ecken werden entsprechend angepasst.
+
+- **Schwelle:** Der automatische Trichter greift unter 45° Innenwinkel (`TaperBelowDegrees`), bisher 30°. Die Warnung nennt den Winkel und die Ausladung.
+- **Ausladung:** 3-fache Fahrbahnbreite der Nebenstraße (`TaperFlareWidths`). Ist die Ecke bereits größer eingestellt, gilt die größere Ausladung.
+- **Form des Trichters:** Kein Korbbogen mehr, sondern eine gerade, schräge Aufweitung. Der Knickwinkel ist κ = atan(0,5 · Fahrbahnbreite der Nebenstraße / Ausladung) (`TaperWideningWidths` = 0,5; bei der automatischen Ausladung 9,46°). Auf die gerade Strecke folgt der Eckradius als Bogen in die Kante der Nebenstraße; bei Radius 0 geht die Strecke gerade in die Kante über. Die gerade Strecke ist entlang der Hauptstraße so lang wie die Ausladung. Der Knickwinkel steht als `OmsiRoadPieceCornerLayout.KinkDegrees` im Ergebnis.
+- **Bordstein und flache Ecken:** Bleiben tangential stetige Korbbögen wie bisher.
+- **Reichweitenprüfung:** Die grobe Prüfung in `OmsiRoadPieceDefinition.Validate` (`OmsiRoadPiece.cs`) entfällt; `Build` prüft die Reichweite exakt. Die Überlappungsprüfung zweier Mündungen auf einer Seite nutzt weiter Radius plus Ausladung.
+- **Prüfung:** Unity EditMode **1654 von 1654** grün. Bilder: `.omc/handoffs/junctions/M1-step4/` (A2 bei 25°, 35° und 40° als Trichter, A2 bei 50° mit Bordstein).
+- **Offen:** Der Handtest des Eckenverlaufs durch den Projektinhaber. Die Punkte für M1.5 bleiben wie oben.
+
+**Nachtrag „M1 Schritt 5: Generator und Meshes“ (27. November 2026, Zweig `feature/junction-builder`, nicht committet, Prüfung durch den Projektinhaber offen; M1.5):** Der Generator baut aus einer Stückdefinition ein fertiges Objekt: Meshes, Anschlüsse, `.sco` und Schreiben. Die Logik liegt in `OmsiRoadPieceGenerator.cs` (`Editor.OMSI`, ohne Unity), das Ergebnis `OmsiRoadPieceModel` (Layout, `MainSection`, `Meshes` je Textur, `Connections` für Start, Ende und Port, `MouthTriangles`, `Generated`, `Warnings`, `Errors`, `IsBuilt`). Die Platte berührt nur `OmsiGeneratedObjectStore.Write`, wie bei Sternkreuzungen.
+
+- **Profile:** `Build(definition, mainSli, sideSli, mainSpline, sideSpline, friendlyName, paths)` klassifiziert die Profile selbst (`OmsiCrossSectionLayers`). Das Hauptprofil wird wie sein Spline gespiegelt, das Nebenprofil nach `mouth.Mirrored`; die Arten stehen in `MainKinds` und `SideKinds`.
+- **Hauptstück:** `Section(spline, from, to)` schneidet den Hauptspline exakt zu (Position, Richtung, Höhe, Steigung einschließlich `[spline_h]`, Querneigung, Schräglage; der Kettenversatz wird verschoben). Die Schichten ab der Mündung und die Markierungsstreifen entstehen mit `OmsiSplineSurface.Build` über dem Teilspline, so dass Schnitte an Position, Höhe und UV passen. Schichten mit Mündungsverhalten laufen als Spline, bis ihre Form aus M1.4 ihr Band verlässt; der Rest ist als Dreiecke mit der Schichttextur gelegt (u wird zu t, v wird zu s).
+- **Mündungsfläche:** Ear-Clipping mit Halbierung der längsten Kante, bis höchstens 2 m (`MaximumEdge`). Höhen aus `layout.HeightAt`, Textur der Fahrbahn, planare UV. Die Fläche wird an den `ContinuesAcross`-Bändern geschnitten, ohne Überlappung. Zurücksetzungen werden geschlossen (neuer Formteil `SetbackGap` mit der inneren Nachbarschicht).
+- **Bordsteine:** Die Stirnseiten der Bordsteine folgen den Kanten. Ein abgesenkter Bordstein liegt 3 cm tiefer; angehobene Formen bekommen Stirnflächen.
+- **Arm:** Alle Nebenschichten laufen vom Armbeginn bis zum Port, mit den Rampenhöhen. Die V-Koordinate am Port ist der Kettenversatz des Nebenspline.
+- **Schichten ohne Partner:** Warnung, und die Schicht bekommt eine geschlossene Stirnfläche.
+- **`.sco`:** Beschreibung, `definition.Write()`, die Abschnitte, drei `[splinehelper]` (Start um 180° gedreht, Ende, Port) mit echten Höhen relativ zum Ursprung, Felder 6 und 7 = 0, `[matl_alpha] 1` bei Alpha-Texturen, `[collision_mesh]`. Der Pfad-Hook `paths` ist für M1.6 vorbereitet.
+- **Änderungen an Vorstufen:** `OmsiRoadPieceLayout` bekommt öffentliche `HeightAt`, `BaseHeight`, `MainRoadHeight`, `SideRoadHeight` und den Formteil `SetbackGap`; `OmsiSplineProfile.WithStrips` filtert Streifen.
+- **Befund:** `OmsiCrossSectionLayer.Strips` ist bei Straßenbauer-Profilen nicht eindeutig. Der Generator ordnet die Streifen deshalb geometrisch zu.
+- **Prüfung:** 11 neue Tests; Unity EditMode **1665 von 1665** grün; Player-Build erfolgreich.
+- **Sichtprüfung:** Grundorf-Testprojekt, Stück aus `str_2spur_11m_SeeburgerStr1.sli` und `str_2spur_8m_borkumer1.sli` unter 75°, auf einer Wiese ohne Spline-Schnitt. Bilder in `.omc/handoffs/junctions/M1-step5/` (`piece2d.png`, `piece3d.png`, `piece3d_b.png`): Gehwege laufen um beide Ecken, Bordsteinstirnflächen sind sichtbar, die Mündung ist geschlossen. Im 3D-Bild schneidet das Gelände durch das ebene Objekt auf dem Hang; die Geländeanpassung folgt in M1.7. Die Testdateien sind aus der Installation entfernt.
+- **Offen:**
+  - Die Mitten- und Randmarkierungen der Hauptstraßentextur wiederholen sich in der Mündung (Frage an den Projektinhaber).
+  - Das Geländeloch in openOMSI ist unklar.
+  - Mosaik- und `ScaleByLength`-Texturen sowie die UV am schrägen Port.
+  - Eine Nebenschicht mit mehreren Streifen bekommt den breitesten Streifen auf konstanter Höhe; Rinnen gehen verloren.
+  - Die Höhen in `RoundCorner`-Formen verlaufen linear.
+  - Markierungen enden mit ihrem Spline-Teil.
+  - Gleichnamige Texturen aus verschiedenen Ordnern.
+  - Die Vereinfachung der Umrisse auf 5 mm.
+- **Handtest:** Der Projektinhaber prüft M1.5 offen; Schritt 6 (Pfade) wartet darauf.
+
+**Nachtrag M1 Schritt 5, Ergänzungen (28. November 2026, Zweig `feature/junction-builder`, nicht committet, Prüfung durch den Projektinhaber offen):** Der Schritt 5 bekommt die Mündungstextur, Korrekturen aus dem Review und eine Nahtkorrektur. Formate bleiben unverändert.
+
+- **Mündungsfläche (Entscheidung des Projektinhabers vom 27. November 2026, Option 2):** Die Mündung nutzt die Textur der Hauptfahrbahn, aber nur deren breitesten markierungsfreien u-Bereich. `OmsiMarkingFreeRange.cs` (`Editor.OMSI`, ohne Unity) analysiert die Spalten der Textur: Eine Spalte zählt als Markierung, wenn mindestens 4 % ihrer Pixel mehr als 45 Helligkeitsstufen über dem Median liegen. Die Markierungsspalten werden um `max(1, Breite/128)` verbreitert, der Bereich ist mindestens 0,1 u breit. Das Ergebnis wird je Textur (Pfad, Länge, FNV-1a-Hash) gecacht. Die Mündung wird im Originalmaßstab gekachelt, indem die Streifen an den Bereichsgrenzen geschnitten werden. Fehlt die Textur, greift `OmsiRoadTypeWriter.AsphaltTexture` (`str_asphdrk.bmp`) mit Warnung. `OmsiRoadPieceGenerator.Build` nimmt den optionalen Parameter `readTexture` an; der Aufrufer in der Oberfläche muss ihn übergeben (M1.7 und M1.8). Die Frage zu den Markierungen in der Mündung ist damit beantwortet.
+- **Review-Korrekturen Schritt 4 und 5:**
+  - Gleichnamige Texturen aus verschiedenen Ordnern bekommen eindeutige Namen (`name_2.ext`, auch für `.dds`, `.cfg` und `.surf`; `OmsiGeneratedObject.TextureNames`, `OmsiGeneratedObjectStore.Write`).
+  - `Validate` verlangt endliche Werte, begrenzt die Stücklänge auf 500 m (`MaximumSize`), verlangt eine Ausladung von höchstens der Stücklänge und einen Radius der Hauptstraße von 0 oder mindestens 1 m.
+  - Die Anzahl der Schritte im Layout ist auf 20000 begrenzt (`MaximumSteps`); eine `ArithmeticException` wird als Fehler gemeldet und nicht verschluckt.
+  - `ScaleByLength`: `OmsiSplineRecord` erhält die internen Felder `ScaleLengthMeters`, `ScaleStartMeters` und `LengthShare`, damit Abschnitte den v-Maßstab des ganzen Splines behalten.
+  - Die Seite (Hauptprofil oder Nebenprofil) wird explizit mitgegeben, nicht mehr aus der Lage abgeleitet.
+  - `ProfileHeight` interpoliert die Querneigung an den Schnitten; der 4 cm breite Riss ist behoben.
+  - Leistung: ein Stück mit sechs Spuren in Spandau-Größe braucht 146 ms.
+- **Nahtkorrektur (Hinweis des Projektinhabers vom 28. November 2026):** Eckschichten mit `FollowsCorner` werden streifenweise aufgebaut (`CornerStrips`). Jedes Band hat eigene Textur, eigenes u und eigene Höhe und endet genau am Streifen des Seitenprofils (`OmsiRoadPieceShape.PartnerLayerIndex`, `Parallel`, `OmsiRoadPieceParallelLine`). Andere Mündungsformen mit Schichtbezug werden an den Streifengrenzen geteilt (`StripParts`). Am Armbeginn entsteht keine Seitenwand mehr. Eine Kerbe im Umriss zwischen Ecke und Arm ist durch einen Test ausgeschlossen.
+- **Offen aus Schritt 5 (Stand 28. November 2026):** Erledigt sind die Markierungen in der Mündung und die gleichnamigen Texturen; der v-Maßstab bei `ScaleByLength` ist korrigiert. Offen bleiben: Mosaik-Texturen und UV am schrägen Port; Geländeloch in openOMSI unklar; Rinnen bei mehrstreifiger Nebenschicht; lineare Höhen in `RoundCorner`-Formen; Markierungen enden mit ihrem Spline-Teil; Vereinfachung der Umrisse auf 5 mm. Neu: `OmsiFootprintTracer` (Auswahlumriss, Raster 0,2 m) zeigt an der unteren Eckenbogen-Kante eine Treppe von 0,2 bis 0,4 m. Der Tracer wird von allen Objekten geteilt; die Entscheidung (Tracer verfeinern oder nur dieses Stück ausnehmen) steht aus.
+- **Prüfung:** Unity EditMode **1686 von 1686** grün; Player-Build erfolgreich. Bilder in `.omc/handoffs/junctions/M1-step5/` (`piece2d.png`, `piece3d.png`, `piece2d-corners.png`); `piece3d_b.png` ist veraltet.
+- **Handtest:** Der Projektinhaber prüft das Straßenstück im Player noch. Schritt 6 (Pfade) wartet darauf.

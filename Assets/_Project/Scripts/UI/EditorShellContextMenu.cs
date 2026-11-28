@@ -753,7 +753,7 @@ namespace OmsiMapEditor.UI
                     return false;
                 var map = OmsiMapGeometry.TileLocalToWorld(expected.Tile.X, expected.Tile.Y, expected.LocalX, expected.LocalY, currentSummary.TileSizeMeters);
                 var height = expected.Spline != null
-                    ? expected.Spline.Height + (expected.Spline.EndHeight - expected.Spline.Height) / 2.0 + 0.1
+                    ? expected.Spline.HeightAt(expected.Spline.LengthMeters / 2.0) + 0.1
                     : (double)mapCanvas.GroundAtWorld(map) +(expected.Object != null ? expected.Object.Height : 0.0);
                 if (!mapCanvas.TryScreenPosition3D(expected.Tile, expected.LocalX, expected.LocalY, height, out screen))
                 {

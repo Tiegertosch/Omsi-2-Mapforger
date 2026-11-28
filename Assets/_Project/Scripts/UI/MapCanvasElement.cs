@@ -240,6 +240,9 @@ namespace OmsiMapEditor.UI
             /// <summary>Heights at both ends, for markers in the 3D view.</summary>
             public float StartHeight;
             public float EndHeight;
+
+            /// <summary>The centre line's height at each of <see cref="Points"/>, along the spline's height curve.</summary>
+            public float[] Heights;
             public Vector2[] Points;
             public Rect Bounds;
 
@@ -1607,10 +1610,12 @@ namespace OmsiMapEditor.UI
             if (world.Length < 2)
                 return;
             var points = new Vector2[world.Length];
+            var heights = new float[world.Length];
             var bounds = new Rect((float)(world[0].X - originX), (float)(world[0].Y - originY), 0f, 0f);
             for (var index = 0; index < world.Length; index++)
             {
                 points[index] = new Vector2((float)(world[index].X - originX), (float)(world[index].Y - originY));
+                heights[index] = (float)spline.HeightAt(spline.LengthMeters * index / (world.Length - 1));
                 bounds.xMin = Mathf.Min(bounds.xMin, points[index].x);
                 bounds.yMin = Mathf.Min(bounds.yMin, points[index].y);
                 bounds.xMax = Mathf.Max(bounds.xMax, points[index].x);
@@ -1620,7 +1625,7 @@ namespace OmsiMapEditor.UI
             var path = new SplinePath
             {
                 Tile = tile, Record = spline, AssetPath = spline.AssetPath, Points = points, Bounds = bounds, LineKind = lineKind,
-                StartHeight = (float)spline.Height, EndHeight = (float)spline.EndHeight
+                StartHeight = (float)spline.Height, EndHeight = (float)spline.EndHeight, Heights = heights
             };
             splines.Add(path);
             splineByRecord[spline] = path;
@@ -3271,14 +3276,16 @@ namespace OmsiMapEditor.UI
                     {
                         var x = new double[path.Points.Length];
                         var y = new double[path.Points.Length];
+                        var heights = new double[path.Points.Length];
                         for (var index = 0; index < x.Length; index++)
                         {
                             x[index] = path.Points[index].x;
                             y[index] = path.Points[index].y;
+                            heights[index] = path.Heights[index];
                         }
                         // A mirrored spline shows its cross-section turned over.
                         var mirrored = path.Record.IsMirrored;
-                        path.Ribbon = new OmsiSplineRibbon(path, x, y, path.StartHeight, path.EndHeight, mirrored ? -extent.Value.y : extent.Value.x,
+                        path.Ribbon = new OmsiSplineRibbon(path, x, y, heights, mirrored ? -extent.Value.y : extent.Value.x,
                             mirrored ? -extent.Value.x : extent.Value.y, extent.Value.z);
                     }
                 }
@@ -3947,7 +3954,7 @@ namespace OmsiMapEditor.UI
                 var last = path.Points.Length - 1;
                 var heights = new List<Vector3>(path.Points.Length);
                 for (var index = 0; index <= last; index++)
-                    heights.Add(new Vector3(path.Points[index].x, Mathf.Lerp(path.StartHeight, path.EndHeight, (float)index / last) + lift + 0.15f,
+                    heights.Add(new Vector3(path.Points[index].x, path.Heights[index] + lift + 0.15f,
                         path.Points[index].y));
                 StrokeWorldLine(painter, camera, heights, true);
             }
@@ -4535,7 +4542,7 @@ namespace OmsiMapEditor.UI
                 Vector2? previous = null;
                 for (var index = 0; index < count; index++)
                 {
-                    var height = Mathf.Lerp(spline.StartHeight, spline.EndHeight, count > 1 ? index / (float)(count - 1) : 0f);
+                    var height = spline.Heights[index];
                     var point = spline.Points[index];
                     Vector2? current = camera.TryProject(new Vector3(point.x, height, point.y), out var screen) ? screen : (Vector2?)null;
                     var touches = current.HasValue && (previous.HasValue

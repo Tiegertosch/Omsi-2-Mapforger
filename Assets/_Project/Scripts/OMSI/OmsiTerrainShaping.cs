@@ -332,12 +332,7 @@ namespace OmsiMapEditor.OMSI
             // The cant tilts the cross-section: the height at a place across the road is the centre's less cant × the place's offset, within the
             // half cant width (openOMSI, offset_point); outside the road the terrain starts from the height of the edge.
             if (!beyondEnd)
-            {
-                var spline = road.Spline;
-                var cant = spline.CantStartPercent + (spline.CantEndPercent - spline.CantStartPercent) * (spline.LengthMeters > 0.0 ? along / spline.LengthMeters : 0.0);
-                var across = Math.Max(road.Left, Math.Min(road.Right, lateral));
-                roadHeight -= Math.Max(-road.HalfCantWidth, Math.Min(road.HalfCantWidth, across)) * cant / 100.0;
-            }
+                roadHeight = road.Spline.SurfaceHeightAt(along, Math.Max(road.Left, Math.Min(road.Right, lateral)), road.HalfCantWidth);
             // Past the ends the road edge is the end itself, so the slopes round off around it.
             var edge = beyondEnd ? 0.0 : lateral >= 0 ? road.Right : -road.Left;
             var outside = Math.Abs(lateral) - edge;

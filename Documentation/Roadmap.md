@@ -124,6 +124,28 @@ Grundorf wurde als erste Beispielkarte untersucht. Ein schreibgeschützter Impor
   - [x] Oberfläche umgesetzt (27. November 2026): Zweige und Stellungsschilder bei gewählter Weiche (2D und 3D, in 3D am Objektrahmen), Ring und Schild „switch → n“ an passierten Weichen der gewählten Route (2D Schild, 3D Ring), Zeile „Switch: n positions“ im Inspector (ADR 105, Nachtrag M5-Oberfläche)
 - [ ] M6 (optional) – openOMSIs `switches.cfg`/`signals.cfg` (bis dahin nur erhalten): **zurückgestellt** am 27. November 2026 (Entscheidung des Projektinhabers, ADR 105, Nachtrag „M6 zurückgestellt“); wieder öffnen, sobald Karten die Dateien nutzen. Block G ist damit abgeschlossen.
 
+## Kreuzungsbaukasten (ADR 106, Entwurf vom 27. November 2026)
+
+Ersetzt das Sternmodell der Kreuzungen durch Bausteine. Fälle A1–A3, B1–B2, C1–C4, H1–H2 (Bilder in `.omc/handoffs/junctions/cases/`). Freigegeben im Grundsatz vom Projektinhaber am 27. November 2026.
+
+- [x] M0 – Machbarkeit: Pfadanschlüsse in OMSI und openOMSI, Grenzen für Objektgröße und Länge, Vorfahrt und Signale mit mehreren Einmündungen in einem Objekt, Bus-Pfade (Befund: ADR 106, Nachtrag M0; M1 in Planung)
+- [ ] M1 – Straßenstück mit einer Einmündung: Verhalten an der Mündung je Schicht, Eckform, freier Winkel (Fälle A1–A3); Entwurf freigegeben 27. November 2026, Umsetzung läuft (ADR 106, Nachtrag M1-Entwurf)
+  - [ ] M1.1 – Höhenfunktion `SurfaceHeightAt` (Steigung und Querneigung), `Build` darauf umgestellt, synthetische Teilspline (umgesetzt, Prüfung offen; 27. November 2026; ADR 106, Nachtrag M1 Schritt 1)
+  - [ ] M1.2 – Schichtklassifikation: Straßentyp, Ableitung fremder Profile, Übersteuerung (umgesetzt, Prüfung offen; 27. November 2026; `OmsiCrossSectionLayers`, ADR 106, Nachtrag M1 Schritt 2)
+  - [ ] M1.3 – Stückdefinition als Freitext in der `.sco`, Weiche `KindOf` (umgesetzt, Prüfung offen; 27. November 2026; `OmsiRoadPiece.cs`, ADR 106, Nachtrag M1 Schritt 3)
+  - [ ] M1.4 – Mündungsgeometrie: Ecken, Schichtverhalten, Flächen, Warnungen (umgesetzt, Prüfung offen; 27. November 2026; `OmsiRoadPieceLayout.cs`, ADR 106, Nachtrag M1 Schritt 4 und dessen Entscheidung des Projektinhabers)
+  - [ ] M1.5 – Meshes, UV, Bordsteine, Höhe im Arm, Generator, Geländeloch (umgesetzt, Prüfung offen; 27. November 2026; `OmsiRoadPieceGenerator.cs`, ADR 106, Nachtrag M1 Schritt 5; Ergänzungen 28. November 2026: Mündungstextur `OmsiMarkingFreeRange`, Review-Korrekturen, Nahtkorrektur; Geländeloch in openOMSI unklar, Geländeanpassung in M1.7; Offen-Liste im Nachtrag)
+  - [ ] M1.6 – Pfade, stabile Schlüssel, Abbildung für Regeln und `.ttr`, Höhen- und Artprüfung
+  - [ ] M1.7 – Einsetzen: Plan, Schnitt, Höhenfilter (3 m und 0,5 m), ein Undo, Chrono
+  - [ ] M1.8 – Oberfläche: Schalter, Stück-Inspector, Griffe, Warnungen, Werkzeugweichen, Sprachen, `CommandLine.md`
+  - [ ] M1.9 – Prüfung: Player-Build, Bremerhaven A1–A3 beim Projektinhaber, openOMSI-Fahrt, Doku
+- [ ] M2 – Mehrere Einmündungen gegenüber oder hintereinander (Fälle B1, C2)
+- [ ] M3 – Spurplan entlang jeder Straße mit Spurarten: Verbreiterung, Abbiegespuren, Busbuchten, Mittelstreifen, Versatz (Fälle B2, C1)
+- [ ] M4 – Komplexe Kreuzungen: geteilte Einmündungen mit Insel, Kreuzung zweier Spurplan-Straßen, Abbiegebeziehungen, Flächen, Signale, Haltestellen auf Spuren (Fälle C3, C4)
+- [ ] M5 – Knotencluster mit gemeinsamem Signalprogramm, Höhenbewusstsein (Fälle H1, H2)
+- [ ] M6 – Kreisverkehr
+- [ ] Abnahme: Härtetest H1 und H2 im Bremerhaven-Projekt des Projektinhabers nachgebaut
+
 ## Später
 
 - [x] Versioniertes Projektformat anlegen und externe OMSI-Karte aus einer gespeicherten Projektdatei wieder öffnen

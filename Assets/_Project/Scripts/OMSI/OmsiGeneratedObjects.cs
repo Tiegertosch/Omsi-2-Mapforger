@@ -153,6 +153,13 @@ namespace OmsiMapEditor.OMSI
         /// <summary>Texture files to copy next to the object, as paths relative to the installation.</summary>
         public List<string> Textures { get; } = new List<string>();
 
+        /// <summary>
+        /// The file name a texture of <see cref="Textures"/> gets in the object's folder when it differs from its own, because another
+        /// texture of the same name comes from another folder (such as <c>road_2.bmp</c>); the model's materials name it so. Its
+        /// companion .dds, .cfg and .surf files take the same name.
+        /// </summary>
+        public Dictionary<string, string> TextureNames { get; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
         /// <summary>Files the editor makes for the object, such as the plain textures of road markings, by their path in its folder.</summary>
         public Dictionary<string, byte[]> Files { get; } = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
 
@@ -360,10 +367,13 @@ namespace OmsiMapEditor.OMSI
             foreach (var texture in generated.Textures)
             {
                 // OMSI prefers a .dds of the same name; a .cfg sets wetness and puddles, a .surf the kind of surface.
-                foreach (var source in new[] { texture, Path.ChangeExtension(texture, ".dds"), texture + ".cfg", texture + ".surf" })
+                var target = generated.TextureNames.TryGetValue(texture, out var own) ? own : Path.GetFileName(texture);
+                var sources = new[] { texture, Path.ChangeExtension(texture, ".dds"), texture + ".cfg", texture + ".surf" };
+                var targets = new[] { target, Path.ChangeExtension(target, ".dds"), target + ".cfg", target + ".surf" };
+                for (var index = 0; index < sources.Length; index++)
                 {
-                    var from = OmsiRelativePath.Resolve(installationRoot, source);
-                    var to = Path.Combine(folder, "texture", Path.GetFileName(from));
+                    var from = OmsiRelativePath.Resolve(installationRoot, sources[index]);
+                    var to = Path.Combine(folder, "texture", Path.GetFileName(targets[index]));
                     if (File.Exists(from) && !File.Exists(to))
                         File.Copy(from, to);
                 }

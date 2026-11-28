@@ -1,0 +1,525 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using NUnit.Framework;
+using OmsiMapEditor.OMSI;
+
+namespace OmsiMapEditor.Tests
+{
+    /// <summary>
+    /// The geometry of a road piece with one mouth (ADR 106, M1 step 4) on synthetic profiles modelled on the owner's cases A1 to A3:
+    /// corners, the main layers' behaviour at the corners, the arm ending in the side road's cross-section, the mouth's outline and
+    /// the frame matching the main spline at the piece's ends.
+    /// </summary>
+    public sealed class OmsiRoadPieceLayoutTests
+    {
+        private const string Hedge = "row=\"Sceneryobjects\\Test\\Hedge_long.sco\"";
+
+        /// <summary>A1 main road: sidewalk, carriageway, then verge, cycle path and a hedge on the right.</summary>
+        internal const string A1Main = "walk 2.5 | drive 3.25 back | drive 3.25 | shoulder 1.5 | bike 2 | shoulder 1 " + Hedge;
+
+        /// <summary>A narrow side road without sidewalks.</summary>
+        internal const string NarrowSide = "drive 2.75 back | drive 2.75";
+
+        /// <summary>A street with sidewalks on both sides.</summary>
+        internal const string Street = "walk 2.5 | drive 3.25 back | drive 3.25 | walk 2.5";
+
+        /// <summary>A2 side road: wider, with sidewalks.</summary>
+        internal const string WideSide = "walk 2 | drive 3.5 back | drive 3.5 | walk 2";
+
+        /// <summary>A shared surface: no kerbs, no sidewalks.</summary>
+        internal const string SharedSurface = "drive 3 back | drive 3";
+
+        internal static OmsiCrossSectionLayers Layers(string description, bool mirrored = false)
+        {
+            var sli = OmsiTextFile.Encode(OmsiRoadTypeWriter.Write(OmsiRoadType.Parse(description)).Sli, OmsiTextEncoding.Windows1252);
+            return OmsiCrossSectionLayers.Classify(sli, @"Splines\Test\Road.sli", mirrored);
+        }
+
+        internal static OmsiSplineRecord Spline(double length, double radius = 0.0, double gradientStart = 0.0, double gradientEnd = 0.0, double cantStart = 0.0,
+            double cantEnd = 0.0)
+        {
+            return new OmsiSplineRecord
+            {
+                LocalX = 120, LocalY = 80, HeadingDegrees = 30, Height = 10, EndHeight = 10, LengthMeters = length, RadiusMeters = radius,
+                GradientStartPercent = gradientStart, GradientEndPercent = gradientEnd, CantStartPercent = cantStart, CantEndPercent = cantEnd
+            };
+        }
+
+        internal static OmsiRoadPieceDefinition Piece(double start, double end, double station, OmsiRoadPieceSide side, double angle)
+        {
+            var definition = new OmsiRoadPieceDefinition { ProfilePath = @"Splines\Test\Main.sli", StartStation = start, EndStation = end };
+            definition.Mouths.Add(new OmsiRoadPieceMouth { Station = station, Side = side, AngleDegrees = angle, ProfilePath = @"Splines\Test\Side.sli" });
+            return definition;
+        }
+
+        internal static OmsiRoadPieceLayout A1(OmsiRoadPieceSide side = OmsiRoadPieceSide.Right)
+        {
+            return OmsiRoadPieceLayout.Build(Piece(10, 90, 40, side, 60), Layers(A1Main), Layers(NarrowSide), Spline(100));
+        }
+
+        internal static OmsiRoadPieceLayout A2(double angle = 35)
+        {
+            return OmsiRoadPieceLayout.Build(Piece(0, 160, 60, OmsiRoadPieceSide.Right, angle), Layers(Street), Layers(WideSide), Spline(200));
+        }
+
+        /// <summary>A3: the main road in a 150 m curve with gradient and cant, its sidewalk running across a shared-surface side road.</summary>
+        internal static OmsiRoadPieceLayout A3(OmsiRoadPieceSide side, out OmsiSplineRecord spline, out OmsiCrossSectionLayers main)
+        {
+            spline = Spline(120, 150, 3, 5, 2.5, 1.5);
+            main = Layers(Street);
+            var definition = Piece(20, 80, 30, side, 80);
+            var mouthSide = side == OmsiRoadPieceSide.Right ? main.RightSide : main.LeftSide;
+            var sidewalk = mouthSide.Single(layer => layer.Kind == OmsiLayerKind.Sidewalk);
+            definition.Mouths[0].UpstreamLayers.Set(sidewalk, OmsiLayerBehaviour.ContinuesAcross);
+            definition.Mouths[0].DownstreamLayers.Set(sidewalk, OmsiLayerBehaviour.ContinuesAcross);
+            return OmsiRoadPieceLayout.Build(definition, main, Layers(SharedSurface), spline);
+        }
+
+        private static void AssertBuilt(OmsiRoadPieceLayout layout)
+        {
+            Assert.IsTrue(layout.IsBuilt, string.Join(Environment.NewLine, layout.Errors));
+        }
+
+        private static IEnumerable<OmsiRoadPieceShape> Main(OmsiRoadPieceLayout layout, OmsiLayerKind kind)
+        {
+            return layout.Shapes.Where(shape => shape.Role == OmsiRoadPieceShapeRole.MainLayer && shape.Kind == kind);
+        }
+
+        private static double TriangleArea(OmsiPiecePoint a, OmsiPiecePoint b, OmsiPiecePoint c)
+        {
+            return 0.5 * ((b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X));
+        }
+
+        /// <summary>Every ring is simple and counter-clockwise, and its ear clipping covers exactly its area.</summary>
+        private static void AssertValidPolygons(OmsiRoadPieceLayout layout)
+        {
+            foreach (var shape in layout.Shapes.Where(shape => !shape.IsLine))
+            {
+                Assert.IsTrue(OmsiRoadPieceLayout.IsSimple(shape.Points), shape + " crosses itself");
+                var area = OmsiRoadPieceLayout.SignedArea(shape.Points);
+                Assert.Greater(area, 0.0, shape + " is not counter-clockwise");
+                var triangles = OmsiRoadPieceLayout.Triangulate(shape.Points);
+                Assert.AreEqual(shape.Points.Count - 2, triangles.Count, shape + ": ear clipping stopped early");
+                var sum = triangles.Sum(triangle => Math.Abs(TriangleArea(shape.Points[triangle[0]], shape.Points[triangle[1]], shape.Points[triangle[2]])));
+                Assert.AreEqual(area, sum, Math.Max(1e-6, area * 1e-9), shape + ": triangles do not cover the area");
+            }
+            var mouth = layout.MouthSurface;
+            Assert.IsNotNull(mouth);
+            Assert.AreEqual(mouth.Points.Count - 2, layout.MouthTriangles.Count);
+            foreach (var triangle in layout.MouthTriangles)
+                Assert.Greater(TriangleArea(mouth.Points[triangle[0]], mouth.Points[triangle[1]], mouth.Points[triangle[2]]), -1e-12);
+        }
+
+        /// <summary>The corners leave the main edge along it (a taper: see <see cref="AssertTaper"/>), turn without a kink and meet the side carriageway's edge along the arm.</summary>
+        private static void AssertSmoothCorners(OmsiRoadPieceLayout layout)
+        {
+            var frame = layout.Frame;
+            foreach (var corner in layout.Corners)
+            {
+                if (corner.Kind == OmsiRoadPieceCornerKind.Taper)
+                {
+                    AssertTaper(layout, corner);
+                    continue;
+                }
+                var first = corner.Curve[0];
+                frame.ToLocal(first.S - 0.001, first.T, out var x0, out var y0);
+                frame.ToLocal(first.S + 0.001, first.T, out var x1, out var y1);
+                var along = Math.Atan2(y1 - y0, x1 - x0);
+                var expected = corner.Upstream ? along : along + Math.PI;
+                Assert.AreEqual(0.0, Angle(corner.Headings[0] - expected), 1e-4, "corner leaves the main edge along it");
+                var armHeading = Math.Atan2(layout.Arm.DirectionY, layout.Arm.DirectionX);
+                Assert.AreEqual(0.0, Angle(corner.Headings[corner.Headings.Count - 1] - armHeading), 1e-9, "corner ends along the arm");
+                var smallest = Math.Max(Math.Min(corner.Radius, corner.FlareRadius), 0.01);
+                for (var index = 1; index < corner.Curve.Count; index++)
+                {
+                    var a = corner.Curve[index - 1];
+                    var b = corner.Curve[index];
+                    var step = Math.Sqrt((b.X - a.X) * (b.X - a.X) + (b.Y - a.Y) * (b.Y - a.Y));
+                    var chord = Math.Atan2(b.Y - a.Y, b.X - a.X);
+                    Assert.LessOrEqual(Math.Abs(Angle(corner.Headings[index] - corner.Headings[index - 1])), step / smallest * 1.001 + 1e-9, "no kink in the corner");
+                    Assert.LessOrEqual(Math.Abs(Angle(chord - corner.Headings[index - 1])), step / smallest + 1e-6, "the curve follows its headings");
+                }
+            }
+        }
+
+        private static double Angle(double value)
+        {
+            while (value > Math.PI)
+                value -= 2.0 * Math.PI;
+            while (value < -Math.PI)
+                value += 2.0 * Math.PI;
+            return value;
+        }
+
+        /// <summary>The port section and the arm's layers at the port lie exactly in the side spline's cross-section.</summary>
+        private static void AssertArmEndsInSideProfile(OmsiRoadPieceLayout layout, OmsiCrossSectionLayers side, OmsiSplineRecord sideSpline)
+        {
+            var arm = layout.Arm;
+            var frame = layout.Frame;
+            var start = new OmsiSplineRecord
+            {
+                LocalX = arm.PortTileX, LocalY = arm.PortTileY, HeadingDegrees = arm.PortHeadingRadians * 180.0 / Math.PI, LengthMeters = 50,
+                Height = sideSpline?.Height ?? arm.PortHeight, EndHeight = sideSpline?.EndHeight ?? arm.PortHeight,
+                GradientStartPercent = sideSpline?.GradientStartPercent ?? arm.PortGradientPercent, GradientEndPercent = sideSpline?.GradientEndPercent ?? arm.PortGradientPercent,
+                CantStartPercent = sideSpline?.CantStartPercent ?? arm.PortCantPercent, CantEndPercent = sideSpline?.CantEndPercent ?? arm.PortCantPercent
+            };
+            OmsiMapGeometry.GetLocalFrameAt(start, 0.0, out var centre, out var heading);
+            var edges = side.Layers.SelectMany(layer => new[] { layer.Left, layer.Right }).Distinct().OrderBy(t => t).ToList();
+            Assert.AreEqual(edges.Count, arm.PortSection.Count);
+            for (var index = 0; index < edges.Count; index++)
+            {
+                var t = edges[index];
+                var point = arm.PortSection[index];
+                frame.ToTile(point.X, point.Y, out var tileX, out var tileY);
+                Assert.AreEqual(centre.X + Math.Cos(heading) * t, tileX, 1e-6, "port section x at t " + t);
+                Assert.AreEqual(centre.Y - Math.Sin(heading) * t, tileY, 1e-6, "port section y at t " + t);
+                var profileHeight = side.Layers.Where(layer => t >= layer.Left - 1e-9 && t <= layer.Right + 1e-9).Max(layer => layer.Height);
+                Assert.AreEqual(start.SurfaceHeightAt(0.0, t, OmsiSplineRecord.DefaultHalfCantWidth) + profileHeight, point.H + frame.OriginHeight, 1e-6,
+                    "port section height at t " + t);
+            }
+            // The side road's layers along the arm end on the port's line at their own heights.
+            foreach (var shape in layout.Shapes.Where(shape => shape.Role == OmsiRoadPieceShapeRole.ArmLayer))
+            {
+                var layer = side.ByIndex(shape.LayerIndex);
+                var atPort = shape.Points.Where(point => Math.Abs((point.X - arm.Port.X) * arm.DirectionX + (point.Y - arm.Port.Y) * arm.DirectionY) < 1e-6).ToList();
+                Assert.AreEqual(shape.IsLine ? 1 : 2, atPort.Count, shape + " ends on the port's line");
+                foreach (var point in atPort)
+                {
+                    frame.ToTile(point.X, point.Y, out var tileX, out var tileY);
+                    var t = (tileX - centre.X) * Math.Cos(heading) - (tileY - centre.Y) * Math.Sin(heading);
+                    Assert.IsTrue(Math.Abs(t - layer.Left) < 1e-6 || Math.Abs(t - layer.Right) < 1e-6, shape + " ends at its own edges");
+                    Assert.AreEqual(start.SurfaceHeightAt(0.0, t, OmsiSplineRecord.DefaultHalfCantWidth) + layer.Height, point.H + frame.OriginHeight, 1e-6);
+                }
+            }
+        }
+
+        [Test]
+        public void A1VergeAndHedgeEndAtTheCornersAndTheCyclePathCrossesTheMouth()
+        {
+            var layout = A1();
+            AssertBuilt(layout);
+            Assert.IsFalse(layout.Warnings.Any(warning => warning.Contains("cannot follow")), string.Join("\n", layout.Warnings));
+
+            var verge = Main(layout, OmsiLayerKind.Verge).ToList();
+            Assert.AreEqual(2, verge.Count);
+            Assert.IsTrue(verge.All(shape => shape.Behaviour == OmsiLayerBehaviour.EndsAtCorner));
+            Assert.AreEqual(1, verge.Count(shape => shape.Upstream == true && shape.Part == OmsiRoadPieceShapePart.BeforeMouth));
+            Assert.AreEqual(1, verge.Count(shape => shape.Upstream == false && shape.Part == OmsiRoadPieceShapePart.AfterMouth));
+            Assert.IsTrue(Main(layout, OmsiLayerKind.Hedge).All(shape => shape.Behaviour == OmsiLayerBehaviour.EndsAtCorner));
+            Assert.AreEqual(2, Main(layout, OmsiLayerKind.Hedge).Count());
+
+            var cycle = Main(layout, OmsiLayerKind.CyclePath).ToList();
+            Assert.AreEqual(new[] { OmsiRoadPieceShapePart.BeforeMouth, OmsiRoadPieceShapePart.AcrossMouth, OmsiRoadPieceShapePart.AfterMouth },
+                cycle.Select(shape => shape.Part).ToArray());
+            var crossing = cycle[1];
+            Assert.IsFalse(crossing.Raised, "the cycle path crosses at the carriageway's height");
+            // The verge's upstream part ends on the corner's kerb line: its inner corner is where the corner leaves the main edge.
+            var upCorner = layout.Corners.Single(corner => corner.Upstream);
+            var edge = Layers(A1Main).Layers.Single(layer => layer.Kind == OmsiLayerKind.Carriageway).Right;
+            Assert.IsTrue(verge[0].Points.Any(point => Math.Abs(point.S - upCorner.MainStation) < 1e-6 && Math.Abs(point.T - edge) < 1e-6));
+
+            // The side road has no sidewalk: nothing turns round a corner, and the corners are flat.
+            Assert.IsFalse(layout.Shapes.Any(shape => shape.Part == OmsiRoadPieceShapePart.RoundCorner));
+            Assert.IsTrue(layout.Corners.All(corner => corner.Kind == OmsiRoadPieceCornerKind.Flat));
+            Assert.AreEqual(120.0, layout.Corners.Single(corner => corner.Upstream).InteriorAngleDegrees, 1e-9);
+            Assert.AreEqual(60.0, layout.Corners.Single(corner => !corner.Upstream).InteriorAngleDegrees, 1e-9);
+
+            AssertArmEndsInSideProfile(layout, Layers(NarrowSide), null);
+            AssertValidPolygons(layout);
+            AssertSmoothCorners(layout);
+        }
+
+        [Test]
+        public void A2AnAcuteWiderSideRoadGetsDifferentCornersAndItsSidewalksFollowThem()
+        {
+            var layout = A2(50);
+            AssertBuilt(layout);
+            var up = layout.Corners.Single(corner => corner.Upstream);
+            var down = layout.Corners.Single(corner => !corner.Upstream);
+            Assert.AreEqual(OmsiRoadPieceCornerKind.Kerb, up.Kind);
+            Assert.AreEqual(OmsiRoadPieceCornerKind.Kerb, down.Kind);
+            var mouthStation = layout.Frame.MouthStation;
+            var upReach = mouthStation - up.MainStation;
+            var downReach = down.MainStation - mouthStation;
+            Assert.Greater(downReach, 2.0 * upReach, "the acute corner reaches much further along the main road");
+            Assert.Greater(down.ArmDistance, up.ArmDistance);
+
+            // Both sidewalks of the main road's right side turn round the corners and end exactly in the side road's sidewalks.
+            var round = layout.Shapes.Where(shape => shape.Part == OmsiRoadPieceShapePart.RoundCorner && shape.Kind == OmsiLayerKind.Sidewalk).ToList();
+            Assert.AreEqual(2, round.Count);
+            var armSidewalks = layout.Shapes.Where(shape => shape.Role == OmsiRoadPieceShapeRole.ArmLayer && shape.Kind == OmsiLayerKind.Sidewalk).ToList();
+            Assert.AreEqual(2, armSidewalks.Count);
+            foreach (var shape in round)
+            {
+                var meeting = shape.Points.Count(point => armSidewalks.Any(arm => arm.Points.Any(other =>
+                    Math.Abs(other.X - point.X) < 1e-6 && Math.Abs(other.Y - point.Y) < 1e-6 && Math.Abs(other.H - point.H) < 1e-6)));
+                Assert.AreEqual(2, meeting, shape + " ends on both edges of the side road's sidewalk");
+            }
+            Assert.IsTrue(layout.Shapes.Any(shape => shape.Kind == OmsiLayerKind.Kerb && shape.Part == OmsiRoadPieceShapePart.RoundCorner && shape.IsLine));
+
+            AssertArmEndsInSideProfile(layout, Layers(WideSide), null);
+            AssertValidPolygons(layout);
+            AssertSmoothCorners(layout);
+            Assert.AreEqual(Math.Sin(50 * Math.PI / 180), layout.Arm.DirectionX, 1e-12, "the side road keeps its angle without a kink");
+        }
+
+        [TestCase(25)]
+        [TestCase(35)]
+        [TestCase(40)]
+        public void ACornerUnderFortyFiveDegreesBecomesATaperWithALongFlareAndAWarning(int angle)
+        {
+            var layout = A2(angle);
+            AssertBuilt(layout);
+            var down = layout.Corners.Single(corner => !corner.Upstream);
+            Assert.AreEqual(OmsiRoadPieceCornerKind.Taper, down.Kind);
+            Assert.AreEqual(3.0 * 7.0, down.Flare, 1e-9, "flare of three widths of the side carriageway");
+            Assert.AreEqual(down.Radius, down.FlareRadius, "a taper has no basket arc");
+            Assert.IsTrue(layout.Warnings.Any(warning => warning.Contains("acute at " + angle + "°") && warning.Contains("taper")), string.Join("\n", layout.Warnings));
+            Assert.IsFalse(layout.Shapes.Any(shape => shape.Kind == OmsiLayerKind.Kerb && shape.Upstream == false && shape.Part == OmsiRoadPieceShapePart.RoundCorner),
+                "no kerb round a taper");
+            AssertTaper(layout, down);
+            var up = layout.Corners.Single(corner => corner.Upstream);
+            Assert.AreEqual(OmsiRoadPieceCornerKind.Kerb, up.Kind, "the obtuse corner stays kerbed");
+            AssertValidPolygons(layout);
+        }
+
+        [Test]
+        public void ACornerOfFiftyDegreesStaysKerbed()
+        {
+            var layout = A2(50);
+            AssertBuilt(layout);
+            Assert.IsTrue(layout.Corners.All(corner => corner.Kind == OmsiRoadPieceCornerKind.Kerb && corner.KinkDegrees == 0.0));
+            Assert.IsFalse(layout.Warnings.Any(warning => warning.Contains("taper")), string.Join("\n", layout.Warnings));
+            AssertSmoothCorners(layout);
+        }
+
+        /// <summary>
+        /// A taper kinks a little off the main edge, widens straight over its flare measured along the (straight) main road, then turns
+        /// smoothly into the side carriageway's edge.
+        /// </summary>
+        private static void AssertTaper(OmsiRoadPieceLayout layout, OmsiRoadPieceCornerLayout corner)
+        {
+            var frame = layout.Frame;
+            var first = corner.Curve[0];
+            frame.ToLocal(first.S - 0.001, first.T, out var x0, out var y0);
+            frame.ToLocal(first.S + 0.001, first.T, out var x1, out var y1);
+            var along = Math.Atan2(y1 - y0, x1 - x0);
+            var main = corner.Upstream ? along : along + Math.PI;
+            var kink = Math.Abs(Angle(corner.Headings[0] - main)) * 180.0 / Math.PI;
+            Assert.AreEqual(corner.KinkDegrees, kink, 1e-6);
+            Assert.Greater(kink, 1.0, "the taper kinks off the main edge");
+            Assert.Less(kink, 15.0, "the kink is small");
+            var last = 0;
+            while (last + 1 < corner.Curve.Count && Math.Abs(Angle(corner.Headings[last + 1] - corner.Headings[0])) < 1e-9)
+                last++;
+            var end = corner.Curve[last];
+            var projected = (end.X - first.X) * Math.Cos(main) + (end.Y - first.Y) * Math.Sin(main);
+            Assert.AreEqual(corner.Flare, projected, 1e-6, "the straight widening runs the flare along the main road");
+            for (var index = last + 1; index < corner.Curve.Count; index++)
+            {
+                var a = corner.Curve[index - 1];
+                var b = corner.Curve[index];
+                var step = Math.Sqrt((b.X - a.X) * (b.X - a.X) + (b.Y - a.Y) * (b.Y - a.Y));
+                Assert.LessOrEqual(Math.Abs(Angle(corner.Headings[index] - corner.Headings[index - 1])), step / Math.Max(corner.Radius, 0.01) * 1.001 + 1e-9,
+                    "no further kink after the widening");
+            }
+            var armHeading = Math.Atan2(layout.Arm.DirectionY, layout.Arm.DirectionX);
+            Assert.AreEqual(0.0, Angle(corner.Headings[corner.Headings.Count - 1] - armHeading), 1e-9, "the taper ends along the arm");
+            Assert.Greater(OmsiRoadPieceLayout.SignedArea(layout.MouthSurface.Points), 0.0);
+        }
+
+        [TestCase(OmsiRoadPieceSide.Right)]
+        [TestCase(OmsiRoadPieceSide.Left)]
+        public void A3TheEdgesOfACurvedSlopedCantedPieceMatchTheSplineAtBothEnds(OmsiRoadPieceSide side)
+        {
+            var layout = A3(side, out var spline, out var main);
+            AssertBuilt(layout);
+            var frame = layout.Frame;
+            var length = frame.Length;
+            var checkedPoints = 0;
+            foreach (var shape in layout.Shapes.Where(shape => shape.Role == OmsiRoadPieceShapeRole.MainLayer))
+            {
+                var layer = main.ByIndex(shape.LayerIndex);
+                foreach (var point in shape.Points.Where(point => Math.Abs(point.S) < 1e-9 || Math.Abs(point.S - length) < 1e-9))
+                {
+                    var distance = frame.StartDistance + point.S;
+                    OmsiMapGeometry.GetLocalFrameAt(spline, distance, out var centre, out var heading);
+                    frame.ToTile(point.X, point.Y, out var tileX, out var tileY);
+                    Assert.AreEqual(centre.X + Math.Cos(heading) * point.T, tileX, 1e-3, shape + " x at " + point);
+                    Assert.AreEqual(centre.Y - Math.Sin(heading) * point.T, tileY, 1e-3, shape + " y at " + point);
+                    Assert.AreEqual(spline.SurfaceHeightAt(distance, point.T, OmsiSplineRecord.DefaultHalfCantWidth) + layer.Height, point.H + frame.OriginHeight, 1e-3,
+                        shape + " height at " + point);
+                    checkedPoints++;
+                }
+            }
+            Assert.GreaterOrEqual(checkedPoints, 2 * main.Layers.Count);
+            // Both piece ends cover the whole cross-section.
+            foreach (var end in new[] { 0.0, length })
+            {
+                var ts = layout.Shapes.Where(shape => shape.Role == OmsiRoadPieceShapeRole.MainLayer).SelectMany(shape => shape.Points)
+                    .Where(point => Math.Abs(point.S - end) < 1e-9).Select(point => point.T).ToList();
+                Assert.AreEqual(main.Layers.Min(layer => layer.Left), ts.Min(), 1e-9);
+                Assert.AreEqual(main.Layers.Max(layer => layer.Right), ts.Max(), 1e-9);
+            }
+            // The sidewalk continues across raised, its kerb with it lowered; the corners start behind the sidewalk and are flat.
+            var across = layout.Shapes.Single(shape => shape.Part == OmsiRoadPieceShapePart.AcrossMouth && !shape.IsLine);
+            Assert.AreEqual(OmsiLayerKind.Sidewalk, across.Kind);
+            Assert.IsTrue(across.Raised);
+            var kerb = layout.Shapes.Single(shape => shape.Part == OmsiRoadPieceShapePart.AcrossMouth && shape.IsLine);
+            Assert.AreEqual(OmsiLayerKind.Kerb, kerb.Kind);
+            Assert.IsTrue(kerb.Lowered);
+            Assert.IsTrue(layout.Corners.All(corner => corner.Kind == OmsiRoadPieceCornerKind.Flat));
+            Assert.IsFalse(layout.Warnings.Any(warning => warning.Contains("no kerb")), "the kerb runs across, no kerb is lost: " + string.Join("\n", layout.Warnings));
+            var mouthSide = side == OmsiRoadPieceSide.Right ? main.RightSide : main.LeftSide;
+            var sidewalk = mouthSide.Single(layer => layer.Kind == OmsiLayerKind.Sidewalk);
+            var outerEdge = side == OmsiRoadPieceSide.Right ? sidewalk.Right : sidewalk.Left;
+            Assert.AreEqual(outerEdge, frame.OriginT, 1e-9, "the mouth point lies on the sidewalk's outer edge");
+            Assert.IsTrue(layout.Corners.All(corner => Math.Abs(corner.Curve[0].T - outerEdge) < 1e-6));
+            // The mouth's surface meets the sidewalk's outer edge at the sidewalk's height, and does not overlap it.
+            var onEdge = layout.MouthSurface.Points.Where(point => Math.Abs(point.T - outerEdge) < 1e-9).ToList();
+            Assert.Greater(onEdge.Count, 2);
+            foreach (var point in onEdge)
+                Assert.AreEqual(spline.SurfaceHeightAt(frame.StartDistance + point.S, point.T, OmsiSplineRecord.DefaultHalfCantWidth) + sidewalk.Height,
+                    point.H + frame.OriginHeight, 1e-6);
+            Assert.IsTrue(layout.MouthSurface.Points.All(point => side == OmsiRoadPieceSide.Right ? point.T >= outerEdge - 1e-6 : point.T <= outerEdge + 1e-6));
+            AssertArmEndsInSideProfile(layout, Layers(SharedSurface), null);
+            AssertValidPolygons(layout);
+            AssertSmoothCorners(layout);
+        }
+
+        [TestCase(20.0, OmsiRoadPieceSide.Right)]
+        [TestCase(45.0, OmsiRoadPieceSide.Right)]
+        [TestCase(90.0, OmsiRoadPieceSide.Right)]
+        [TestCase(135.0, OmsiRoadPieceSide.Right)]
+        [TestCase(20.0, OmsiRoadPieceSide.Left)]
+        [TestCase(45.0, OmsiRoadPieceSide.Left)]
+        [TestCase(90.0, OmsiRoadPieceSide.Left)]
+        [TestCase(135.0, OmsiRoadPieceSide.Left)]
+        [TestCase(160.0, OmsiRoadPieceSide.Left)]
+        public void EveryAngleAndSideGivesSmoothCornersAndValidOutlines(double angle, OmsiRoadPieceSide side)
+        {
+            foreach (var radius in new[] { 0.0, 150.0, -150.0 })
+            {
+                var spline = Spline(260, radius, 2, -1, 2, 2);
+                var layout = OmsiRoadPieceLayout.Build(Piece(0, 240, 120, side, angle), Layers(Street), Layers(WideSide), spline);
+                var inside = radius != 0.0 && (radius > 0.0) == (side == OmsiRoadPieceSide.Right);
+                if (inside && (angle < 30.0 || angle > 150.0))
+                {
+                    // On the inside of a 150 m curve the main edge turns more than 20° within the corner's reach and meets the side road again.
+                    Assert.IsFalse(layout.IsBuilt);
+                    Assert.IsTrue(layout.Errors.Any(error => error.Contains("turns towards the side road")), string.Join("\n", layout.Errors));
+                    continue;
+                }
+                AssertBuilt(layout);
+                AssertValidPolygons(layout);
+                AssertSmoothCorners(layout);
+                AssertArmEndsInSideProfile(layout, Layers(WideSide), null);
+                foreach (var corner in layout.Corners)
+                {
+                    // The corner ends on the side carriageway's edge.
+                    var last = corner.Curve[corner.Curve.Count - 1];
+                    var across = (last.X - 0.0) * layout.Arm.DirectionY - (last.Y - 0.0) * layout.Arm.DirectionX;
+                    Assert.AreEqual(3.5, Math.Abs(across), 1e-6, "angle " + angle + " radius " + radius);
+                }
+            }
+        }
+
+        [Test]
+        public void ASidewalkWithoutPartnerInTheSideRoadEndsAtTheCornerWithAWarning()
+        {
+            var layout = OmsiRoadPieceLayout.Build(Piece(0, 80, 40, OmsiRoadPieceSide.Right, 90), Layers(Street), Layers(NarrowSide), Spline(100));
+            AssertBuilt(layout);
+            Assert.AreEqual(2, layout.Warnings.Count(warning => warning.Contains("cannot follow") && warning.Contains("sidewalk")), string.Join("\n", layout.Warnings));
+            var right = Layers(Street).RightSide.Single(layer => layer.Kind == OmsiLayerKind.Sidewalk);
+            var sidewalk = layout.Shapes.Where(shape => shape.LayerIndex == right.Index && shape.Role == OmsiRoadPieceShapeRole.MainLayer).ToList();
+            Assert.AreEqual(2, sidewalk.Count);
+            Assert.IsTrue(sidewalk.All(shape => shape.Behaviour == OmsiLayerBehaviour.EndsAtCorner));
+            AssertValidPolygons(layout);
+        }
+
+        [Test]
+        public void ASharedSurfaceSideRoadMakesFlatCorners()
+        {
+            var layout = OmsiRoadPieceLayout.Build(Piece(0, 80, 40, OmsiRoadPieceSide.Left, 100), Layers(Street), Layers(SharedSurface), Spline(100));
+            AssertBuilt(layout);
+            Assert.IsTrue(layout.Corners.All(corner => corner.Kind == OmsiRoadPieceCornerKind.Flat));
+            Assert.AreEqual(2, layout.Warnings.Count(warning => warning.Contains("no kerb")));
+        }
+
+        [Test]
+        public void AHeightDifferenceOfThreeMetresPreventsTheMouthAndLessRampsWithAWarning()
+        {
+            var main = Spline(100);
+            var refused = OmsiRoadPieceLayout.Build(Piece(0, 80, 40, OmsiRoadPieceSide.Right, 90), Layers(Street), Layers(WideSide), main,
+                new OmsiSplineRecord { Height = 13.0, EndHeight = 13.0, LengthMeters = 40 });
+            Assert.IsFalse(refused.IsBuilt);
+            Assert.IsTrue(refused.Errors.Any(error => error.Contains("3 m above")), string.Join("\n", refused.Errors));
+
+            var side = new OmsiSplineRecord { Height = 11.2, EndHeight = 12.0, GradientStartPercent = 2, GradientEndPercent = 2, CantStartPercent = 1, CantEndPercent = 1, LengthMeters = 40 };
+            var ramp = OmsiRoadPieceLayout.Build(Piece(0, 80, 40, OmsiRoadPieceSide.Right, 90), Layers(Street), Layers(WideSide), main, side);
+            AssertBuilt(ramp);
+            Assert.IsTrue(ramp.Warnings.Any(warning => warning.Contains("1.2 m above")), string.Join("\n", ramp.Warnings));
+            Assert.AreEqual(1.2, ramp.Arm.HeightDifference, 1e-9);
+            Assert.LessOrEqual(Math.Abs(ramp.Arm.RampGradientPercent), 10.0 + 1e-9, "the arm grows to keep the ramp at 1 in 10");
+            Assert.AreEqual(11.2, ramp.Arm.PortHeight, 1e-9);
+            AssertArmEndsInSideProfile(ramp, Layers(WideSide), side);
+            AssertValidPolygons(ramp);
+
+            var steep = Piece(0, 80, 40, OmsiRoadPieceSide.Right, 90);
+            steep.Mouths[0].ArmLength = 12;
+            var steepArm = OmsiRoadPieceLayout.Build(steep, Layers(Street), Layers(WideSide), main, side);
+            AssertBuilt(steepArm);
+            Assert.IsTrue(steepArm.Warnings.Any(warning => warning.Contains("steeper than 1 in 10")), string.Join("\n", steepArm.Warnings));
+            AssertArmEndsInSideProfile(steepArm, Layers(WideSide), side);
+        }
+
+        [Test]
+        public void ACornerReachingOutsideThePieceOrAShortArmIsRefused()
+        {
+            var outside = OmsiRoadPieceLayout.Build(Piece(0, 60, 50, OmsiRoadPieceSide.Right, 40), Layers(Street), Layers(WideSide), Spline(100));
+            Assert.IsFalse(outside.IsBuilt);
+            Assert.IsTrue(outside.Errors.Any(error => error.Contains("downstream corner reaches") && error.Contains("past the piece's end")), string.Join("\n", outside.Errors));
+
+            var definition = Piece(0, 80, 40, OmsiRoadPieceSide.Right, 90);
+            definition.Mouths[0].ArmLength = 3;
+            var shortArm = OmsiRoadPieceLayout.Build(definition, Layers(Street), Layers(WideSide), Spline(100));
+            Assert.IsFalse(shortArm.IsBuilt);
+            Assert.IsTrue(shortArm.Errors.Any(error => error.Contains("shorter than its corners reach")), string.Join("\n", shortArm.Errors));
+        }
+
+        [Test]
+        public void AFlareStartsTheCornerThatMuchEarlierWithoutAKink()
+        {
+            var definition = Piece(0, 120, 60, OmsiRoadPieceSide.Right, 90);
+            var plain = OmsiRoadPieceLayout.Build(definition, Layers(Street), Layers(WideSide), Spline(150));
+            definition.Mouths[0].Upstream.Flare = 6;
+            var flared = OmsiRoadPieceLayout.Build(definition, Layers(Street), Layers(WideSide), Spline(150));
+            AssertBuilt(flared);
+            var before = plain.Corners.Single(corner => corner.Upstream).MainStation;
+            var after = flared.Corners.Single(corner => corner.Upstream);
+            Assert.AreEqual(before - 6.0, after.MainStation, 1e-3);
+            Assert.Greater(after.FlareRadius, after.Radius);
+            AssertSmoothCorners(flared);
+            AssertValidPolygons(flared);
+        }
+
+        [Test]
+        public void ASetbackShiftsTheCrossingLayerOutwardsInAnS()
+        {
+            var main = Layers(A1Main);
+            var definition = Piece(0, 100, 50, OmsiRoadPieceSide.Right, 90);
+            var cycle = main.RightSide.Single(layer => layer.Kind == OmsiLayerKind.CyclePath);
+            definition.Mouths[0].UpstreamLayers.Set(cycle, OmsiLayerBehaviour.ContinuesAcross, 2.0);
+            definition.Mouths[0].DownstreamLayers.Set(cycle, OmsiLayerBehaviour.ContinuesAcross, 2.0);
+            var layout = OmsiRoadPieceLayout.Build(definition, main, Layers(NarrowSide), Spline(120));
+            AssertBuilt(layout);
+            var across = Main(layout, OmsiLayerKind.CyclePath).Single(shape => shape.Part == OmsiRoadPieceShapePart.AcrossMouth);
+            Assert.AreEqual(cycle.Left + 2.0, across.Points.Min(point => point.T), 1e-6);
+            var before = Main(layout, OmsiLayerKind.CyclePath).Single(shape => shape.Part == OmsiRoadPieceShapePart.BeforeMouth);
+            Assert.AreEqual(cycle.Left, before.Points.Where(point => point.S < 1e-9).Min(point => point.T), 1e-9, "unshifted at the piece's end");
+            Assert.IsTrue(layout.Warnings.Any(warning => warning.Contains("overlaps layer 5 (hedge)")), string.Join("\n", layout.Warnings));
+            AssertValidPolygons(layout);
+        }
+    }
+}

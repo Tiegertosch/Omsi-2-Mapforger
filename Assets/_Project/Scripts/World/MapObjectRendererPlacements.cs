@@ -354,6 +354,9 @@ namespace OmsiMapEditor.World
         }
 
         /// <summary>Lays out the rows along splines when splines or rows changed; true when it did.</summary>
+        private OmsiSplineProfileCatalog rowProfiles;
+        private string rowProfilesRoot;
+
         private bool LayRows()
         {
             if (rowsByTile != null)
@@ -365,7 +368,16 @@ namespace OmsiMapEditor.World
             }
             rowsByTile = new Dictionary<OmsiTileSummary, List<KeyValuePair<string, OmsiPlacedAttachment>>>();
             rowFirsts = new Dictionary<OmsiTileSummary, List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>>>();
-            var layout = new OmsiSplineAttachmentLayout(summary);
+            // Rows stand on the road's surface, lifted by the cant within each spline type's half cant width.
+            OmsiSplineProfileCatalog profiles = null;
+            if (!string.IsNullOrEmpty(installationRoot))
+            {
+                rowProfiles = rowProfiles != null && rowProfilesRoot == installationRoot ? rowProfiles : new OmsiSplineProfileCatalog(installationRoot);
+                rowProfilesRoot = installationRoot;
+                profiles = rowProfiles;
+            }
+            var layout = new OmsiSplineAttachmentLayout(summary, profiles == null ? (Func<OmsiSplineRecord, double?>)null
+                : spline => profiles.Get(spline.AssetPath)?.HalfCantWidth);
             foreach (var tile in summary.Tiles)
                 foreach (var row in tile.SplineAttachments)
                 {

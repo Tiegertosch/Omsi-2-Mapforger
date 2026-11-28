@@ -78,6 +78,9 @@ namespace OmsiMapEditor.OMSI
             var text = OmsiTextFile.Decode(bytes);
             if (text.IndexOf(JunctionMark, StringComparison.Ordinal) < 0)
                 return null;
+            // A road piece with mouths (ADR 106) is no star junction, whatever its description says.
+            if (OmsiGeneratedObjects.KindOf(text) == OmsiGeneratedObjectKind.RoadPiece)
+                return null;
             var helpers = OmsiSceneryObject.Parse(bytes).SplineHelpers;
             if (helpers.Count < 2)
                 return null;
