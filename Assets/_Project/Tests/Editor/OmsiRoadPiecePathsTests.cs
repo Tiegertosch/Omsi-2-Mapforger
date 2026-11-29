@@ -420,7 +420,10 @@ namespace OmsiMapEditor.Tests
             var again = OmsiRoadPieceGenerator.Build(definition, Sli(OmsiRoadPieceLayoutTests.Street), Sli(OmsiRoadPieceLayoutTests.WideSide), spline, plain.Side,
                 "Test piece");
             Assert.IsTrue(again.IsBuilt, string.Join(Environment.NewLine, again.Errors));
-            CollectionAssert.AreEquivalent(parts, again.Paths.Mapping.Removed);
+            // Without setback the sidewalk is a crossing (M1.9) and the turns over it are cut at its lines; with setback it is not, so the
+            // turns' extra pieces go as well.
+            CollectionAssert.AreEquivalent(parts, again.Paths.Mapping.Removed.Where(key => !key.Contains(">")));
+            Assert.IsTrue(again.Paths.Mapping.Removed.Where(key => key.Contains(">")).All(key => plain.Model.Paths.Keys.Contains(key)));
         }
 
         // ---- Keys and remapping ----

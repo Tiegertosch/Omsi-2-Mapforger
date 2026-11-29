@@ -2860,6 +2860,36 @@ Gesamt etwa 16 bis 19 Arbeitstage [A]. Die Logik kommt zuerst mit EditMode-Tests
   - „Record Reviewed Player Assets“ für `MapObjectSurface.shader`, `EditorShell.uss` und `EditorShell.uxml` vor dem Release.
 - **Validierung:** Unity EditMode **1774 von 1774** grün (nach der Arm-/Layout-Korrektur). Nach den Review-Korrekturen schneller Lauf 148 von 148 und Unity EditMode **1777 von 1777** grün; Löschen eines Stücks per Kommandozeile schließt die Straße sauber, Berlin-Spandau öffnet ohne Fehler. Player-Build erfolgreich. Screenshots `seam3` und `seam5` geprüft. Projektinhaber in openOMSI: Lücken weg; die Funktionen aus M1.8b sind von ihm getestet (Stücke über Stöße, Löschen, Reihen).
 
+**Nachtrag M1.9 – Befunde und Gehwegüberfahrt (29. November 2026, Zweig `feature/junction-builder`, nicht committet; M1.9):**
+
+- **Handtest des Projektinhabers in Bremerhaven:** Die Grundfunktion des Straßenstücks funktioniert. Zum Vergleich hat der Projektinhaber die Mündungen in Google Maps angesehen; daraus folgen die Befunde unten.
+  - Driftweg: Gehweg- und Radwegpflaster laufen über die Mündung durch.
+  - Ohldorpsweg: roter Radstreifen auf der Fahrbahn läuft über die Mündung weiter, mit gestrichelten Randlinien.
+  - Holzackerweg: gestrichelte Radfurt über die Seitenstraße, Grünstreifen, Seitenstraße nur einseitig ohne Gehweg.
+  - Beuthener Straße: rote Radfurt quer über die Seitenstraße, kleine Eckradien.
+- **Plan (Entscheidung noch nicht ausdrücklich bestätigt; der Projektinhaber hat nicht widersprochen):** Eigener Schritt „Mündungsdetails“ nach M1: zuerst Markierungen (Radfurt, Wartelinie/Haifischzähne, durchgezogene Randlinien), dann asymmetrische Profile der Seitenstraße. Der Radstreifen auf der Fahrbahn gehört zum Spurplan (M3).
+- **Befund „läuft durch“ (`ContinuesAcross`):** Der Projektinhaber fand die Variante schlecht: Der Bordstein endete als hohe Wand, die Gehwegtextur war gestreckt, der Bordstein endete abrupt. Ursachen:
+  - Eine Parkspur oder ein Grünstreifen zwischen Fahrbahn und Bordstein hielt den Bordstein aus `kerbsAcross` heraus, die Mündung blieb also ohne Bordsteinlinie.
+  - Seit den schrägen Bordsteinen (ADR 107, `60b388d`) ordnet `Owners()` den schmalen Bordstreifen dem Gehweg zu. Dadurch entstand keine `KerbFace` und die Schürzen zogen die Gehwegtextur in die Länge.
+- **Umsetzung Gehwegüberfahrt (`OmsiRoadPieceCrossing`):**
+  - Der Gehweg bleibt auf seiner Höhe. Der Bordstein läuft über die Mündung, abgesenkt auf 3 cm (`LoweredRise` = `OmsiCrossSectionLayers.KerbRise`), mit 1 m Übergang auf beiden Seiten (`TransitionLength`).
+  - Die Bordsteinstirn nutzt die Bordsteintextur, die u-Koordinate richtet sich nach der echten Höhe.
+  - Hinter dem Bordstein liegt im Gehweg eine Rampe über `min(0,8 m; 0,4 × Breite)` (`MaximumRampWidth`, `RampShare`). Sie führt von der abgesenkten Bordsteinkante auf das Gehwegniveau: bei 15 cm Gehwegkante also 12 cm auf 0,8 m, das sind 15 %. Die Länge ist noch offen und liegt beim Projektinhaber.
+  - Zur Seitenstraße fällt die Mündungsfläche mit 1:10 ab (`OuterRampWidth`).
+  - Der Fall A3 bekommt Absenkung und innere Rampe.
+  - Bedingungen: erhöhte Nicht-Radwegschicht, Überfahrt an beiden Ecken, kein Rücksprung, Bordsteinlinie an ihrer inneren Kante, keine erhöhte Schicht zwischen ihr und der Fahrbahn.
+  - Anschlüsse, Arm, Verbindungen und Kettenabstände bleiben unverändert.
+- **Pfade (`OmsiRoadPiecePaths`):** Die Wendehöhe folgt der Überfahrt. Abbiegepfade werden an den Bruchlinien der Überfahrt geteilt (`SplitAtCrossing`); dafür kommen zusätzliche Pfadschlüssel am Ende hinzu, die alten Indizes bleiben erhalten.
+- **Bordsteine (`Owners()`):** Schräge Bordsteinstreifen, die schmaler als `OmsiSplineSurface.MinimumWidth` sind, gehören jetzt zum Bordstein. Das betrifft alle Profile mit schrägen Bordsteinen, nicht nur die Überfahrt.
+- **Dateien:** `OmsiRoadPieceLayout.cs` (`OmsiRoadPieceCrossing`, `layout.Crossing`, `SurfaceAt`), `OmsiRoadPieceGenerator.cs` (`CrossingShape`, `KerbFace` mit variabler Höhe, `Split`, `StripParts`), `OmsiRoadPiecePaths.cs` (`SplitAtCrossing`). Tests: `OmsiRoadPieceGeneratorTests.cs` (`ASidewalkAcrossTheMouthKeepsItsKerbLoweredWithTransitions`, `TurnsOverACrossingFollowItsSurface`, links und rechts), `OmsiRoadPiecePathsTests.cs` (angepasst).
+- **Validierung:** Schneller Lauf 145 von 145 (Straßenstück und Kreuzung). Probe mit echten Profilen Debstedter Str_ und Holzhackerweg: Überfahrt erkannt, Bordsteinstirn 15 → 3 → 15 cm, Abbiegepfade innerhalb 2 mm. Player-Build erfolgreich. Screenshots `cross1` (seitlich, Hauptansicht, diagonal, von oben) geprüft: durchgehendes Pflaster, keine Wand, Bordsteine laufen aus.
+- **Offen:**
+  - Unity EditMode-Lauf der Projektkopie, Review, Fahrt in openOMSI durch den Projektinhaber.
+  - Die Übergänge sind nicht aus der Nähe gesehen.
+  - Sehr spitze Winkel sind nicht geprüft.
+  - Das bestehende Stück #926 in Bremerhaven muss neu erzeugt werden („Rewrite road types“ bzw. Neuerzeugen), damit die Überfahrt greift.
+  - Länge der Gehwegrampe (0,8 m oder anders) entscheidet der Projektinhaber.
+
 ## ADR 107: Gelände unter Straßen für openOMSI – anpassen statt ausschneiden
 
 **Datum:** 29. November 2026 · **Status:** Angenommen vom Projektinhaber (29. November 2026), auch die Abweichung von ADR 022/040. Nicht committet, Spieltest in openOMSI offen.

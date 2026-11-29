@@ -701,5 +701,147 @@ namespace OmsiMapEditor.Tests
             Assert.AreEqual(1, alone.Count, Describe(alone));
             Assert.AreEqual(0.2, alone[0].OffsetMeters, 1e-6);
         }
+
+        // ---- Crossing (Gehwegüberfahrt, M1.9) ----
+
+        /// <summary>A street with a parking verge between carriageway and kerb, as the Debstedter Straße in Bremenhaven.</summary>
+        internal const string VergeStreet = "walk 2 | drive 3.5 back | drive 3.5 | parking 2.5 | walk 2";
+
+        /// <summary>The verge street with its sidewalk on the mouth's side running across a shared-surface side road (Driftweg).</summary>
+        private static Case Driveway(OmsiRoadPieceSide side)
+        {
+            var spline = Chained(OmsiRoadPieceLayoutTests.Spline(120, 0, 2, 2), 3.25);
+            var main = OmsiRoadPieceLayoutTests.Layers(VergeStreet);
+            var definition = OmsiRoadPieceLayoutTests.Piece(20, 80, 40, side, 90);
+            var sidewalk = (side == OmsiRoadPieceSide.Right ? main.RightSide : main.LeftSide).Single(layer => layer.Kind == OmsiLayerKind.Sidewalk);
+            definition.Mouths[0].UpstreamLayers.Set(sidewalk, OmsiLayerBehaviour.ContinuesAcross);
+            definition.Mouths[0].DownstreamLayers.Set(sidewalk, OmsiLayerBehaviour.ContinuesAcross);
+            return Make(VergeStreet, OmsiRoadPieceLayoutTests.SharedSurface, definition, spline);
+        }
+
+        /// <summary>A vertical face: two vertices of a triangle at one plan position; its station, t, height and texture.</summary>
+        private struct Face
+        {
+            public double S, T, Height;
+            public string Texture;
+        }
+
+        private static List<Face> VerticalFaces(OmsiRoadPieceModel model)
+        {
+            var frame = model.Layout.Frame;
+            var faces = new List<Face>();
+            foreach (var mesh in model.Meshes)
+            {
+                var p = mesh.Positions;
+                for (var index = 0; index < mesh.Triangles.Count; index += 3)
+                    for (var corner = 0; corner < 3; corner++)
+                    {
+                        var a = mesh.Triangles[index + corner];
+                        var b = mesh.Triangles[index + (corner + 1) % 3];
+                        if (Math.Abs(p[a * 3] - p[b * 3]) > 1e-6 || Math.Abs(p[a * 3 + 2] - p[b * 3 + 2]) > 1e-6)
+                            continue;
+                        var height = Math.Abs(p[a * 3 + 1] - p[b * 3 + 1]);
+                        if (height < 1e-4)
+                            continue;
+                        frame.ToCurve(p[a * 3], p[a * 3 + 2], out var s, out var t);
+                        faces.Add(new Face { S = s, T = t, Height = height, Texture = mesh.Texture });
+                    }
+            }
+            return faces;
+        }
+
+        [TestCase(OmsiRoadPieceSide.Right)]
+        [TestCase(OmsiRoadPieceSide.Left)]
+        public void ASidewalkAcrossTheMouthKeepsItsKerbLoweredWithTransitions(OmsiRoadPieceSide side)
+        {
+            var piece = Driveway(side);
+            var layout = piece.Model.Layout;
+            var frame = layout.Frame;
+            var main = OmsiRoadPieceLayoutTests.Layers(VergeStreet);
+            var mouthSide = side == OmsiRoadPieceSide.Right ? main.RightSide : main.LeftSide;
+            var kerb = mouthSide.Single(layer => layer.Kind == OmsiLayerKind.Kerb);
+            var sidewalk = mouthSide.Single(layer => layer.Kind == OmsiLayerKind.Sidewalk);
+            var crossing = layout.Crossing;
+            Assert.IsNotNull(crossing, "the sidewalk behind the verge is a crossing");
+            Assert.AreEqual(sidewalk.Index, crossing.LayerIndex);
+            Assert.AreEqual(kerb.Index, crossing.KerbIndex);
+            Assert.IsFalse(piece.Model.Warnings.Any(warning => warning.Contains("kerb ends")), string.Join("\n", piece.Model.Warnings));
+            Assert.Greater(crossing.LoweredTo - crossing.LoweredFrom, 3.0);
+            Assert.AreEqual(OmsiRoadPieceCrossing.TransitionLength, crossing.LoweredFrom - crossing.TransitionFrom, 1e-6);
+            Assert.AreEqual(OmsiRoadPieceCrossing.TransitionLength, crossing.TransitionTo - crossing.LoweredTo, 1e-6);
+            // The layout's kerb runs on unbroken: before, across and after the mouth, at full height outside the transitions and lowered
+            // to 3 cm over the carriageway between the corners.
+            var kerbShapes = layout.Shapes.Where(shape => shape.Role == OmsiRoadPieceShapeRole.MainLayer && shape.LayerIndex == kerb.Index).ToList();
+            CollectionAssert.AreEquivalent(new[] { OmsiRoadPieceShapePart.BeforeMouth, OmsiRoadPieceShapePart.AcrossMouth, OmsiRoadPieceShapePart.AfterMouth },
+                kerbShapes.Select(shape => shape.Part));
+            foreach (var point in kerbShapes.SelectMany(shape => shape.Points))
+            {
+                var road = frame.SurfaceHeight(point.S, point.T) + layout.MainRoadHeight;
+                if (point.S >= crossing.LoweredFrom - 1e-6 && point.S <= crossing.LoweredTo + 1e-6)
+                    Assert.AreEqual(road + OmsiRoadPieceCrossing.LoweredRise, point.H, 1e-6, "lowered at s " + point.S);
+                else if (point.S <= crossing.TransitionFrom || point.S >= crossing.TransitionTo)
+                    Assert.AreEqual(road + kerb.Height - layout.MainRoadHeight, point.H, 1e-6, "full height at s " + point.S);
+            }
+            // The model's kerb face runs from the start of one transition to the end of the other without a gap, in the kerb's texture,
+            // as tall as the kerb at the transitions' outer ends and 3 cm between the corners.
+            var faces = VerticalFaces(piece.Model);
+            var kerbFaces = faces.Where(face => Math.Abs(face.T - kerb.Left) < 1e-3).OrderBy(face => face.S).ToList();
+            Assert.IsNotEmpty(kerbFaces);
+            Assert.AreEqual(1, kerbFaces.Select(face => face.Texture).Distinct().Count());
+            Assert.AreEqual(crossing.TransitionFrom, kerbFaces.First().S, 1e-3);
+            Assert.AreEqual(crossing.TransitionTo, kerbFaces.Last().S, 1e-3);
+            for (var index = 1; index < kerbFaces.Count; index++)
+                Assert.Less(kerbFaces[index].S - kerbFaces[index - 1].S, 1.5, "a gap in the kerb at s " + kerbFaces[index - 1].S);
+            Assert.AreEqual(kerb.Height - layout.MainRoadHeight, kerbFaces.First().Height, 1e-3);
+            Assert.AreEqual(kerb.Height - layout.MainRoadHeight, kerbFaces.Last().Height, 1e-3);
+            foreach (var face in kerbFaces.Where(face => face.S >= crossing.LoweredFrom - 1e-6 && face.S <= crossing.LoweredTo + 1e-6))
+                Assert.AreEqual(OmsiRoadPieceCrossing.LoweredRise, face.Height, 1e-3, "lowered face at s " + face.S);
+            // Across the mouth nothing stands up higher than the lowered kerb: no wall at the sidewalk's edges, none towards the side road.
+            var sigma = side == OmsiRoadPieceSide.Right ? 1.0 : -1.0;
+            foreach (var face in faces.Where(face => face.S > crossing.LoweredFrom + 1e-3 && face.S < crossing.LoweredTo - 1e-3 && sigma * face.T > sigma * kerb.Left - 1e-3))
+                Assert.LessOrEqual(face.Height, OmsiRoadPieceCrossing.LoweredRise + 1e-3, "a face of " + face.Height + " m at s " + face.S + ", t " + face.T);
+            // Beyond the sidewalk the mouth ramps down to its own level at 1 in 10.
+            Assert.AreEqual((sidewalk.Height - layout.BaseHeight) / OmsiRoadPieceLayout.RampGradient, crossing.OuterRampWidth, 1e-6);
+        }
+
+        [TestCase(OmsiRoadPieceSide.Right)]
+        [TestCase(OmsiRoadPieceSide.Left)]
+        public void TurnsOverACrossingFollowItsSurface(OmsiRoadPieceSide side)
+        {
+            var piece = Driveway(side);
+            var layout = piece.Model.Layout;
+            var frame = layout.Frame;
+            var crossing = layout.Crossing;
+            var sigma = crossing.Sigma;
+            var checkedPoints = 0;
+            for (var index = 0; index < piece.Model.Paths.Paths.Count; index++)
+            {
+                var key = piece.Model.Paths.Keys[index];
+                if (!key.Contains(">"))
+                    continue;
+                var path = piece.Model.Paths.Paths[index];
+                var record = new OmsiSplineRecord
+                {
+                    LocalX = path.X, LocalY = path.Y, HeadingDegrees = path.HeadingDegrees, RadiusMeters = path.RadiusMeters, LengthMeters = path.LengthMeters,
+                    Height = path.Height, GradientStartPercent = path.GradientStart * 100.0, GradientEndPercent = path.GradientEnd * 100.0
+                };
+                for (var step = 0; step <= 10; step++)
+                {
+                    var along = path.LengthMeters * step / 10.0;
+                    OmsiMapGeometry.GetLocalFrameAt(record, along, out var point, out _);
+                    frame.ToCurve(point.X, point.Y, out var s, out var t);
+                    // Over the crossing, the ramps beside it and the mouth beyond (the main carriageway keeps its own lanes' heights).
+                    if (sigma * t < sigma * crossing.InnerT + 0.05 || sigma * t > sigma * crossing.OuterT + crossing.OuterRampWidth + 1.0)
+                        continue;
+                    // Up to the 3 cm lip of the lowered kerb, which the path rolls over in its first decimetres.
+                    var lip = sigma * t < sigma * crossing.InnerT + 0.3 ? OmsiRoadPieceCrossing.LoweredRise : 0.0;
+                    Assert.AreEqual(layout.SurfaceAt(point.X, point.Y), record.HeightAt(along), 0.02 + lip, key + " at " + along.ToString("0.00") + " m (t " + t.ToString("0.00") + ")");
+                    checkedPoints++;
+                }
+            }
+            Assert.Greater(checkedPoints, 20);
+            // At least one turn runs up the ramp onto the sidewalk's level.
+            Assert.IsTrue(piece.Model.Paths.Keys.Any(key => key.Contains(">") && key.EndsWith(".3", StringComparison.Ordinal)), string.Join(" ", piece.Model.Paths.Keys));
+        }
     }
 }
