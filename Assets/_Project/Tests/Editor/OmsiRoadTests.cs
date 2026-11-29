@@ -586,11 +586,11 @@ namespace OmsiMapEditor.Tests
             var flat = new float[OmsiTerrain.Resolution * OmsiTerrain.Resolution];
             var changed = OmsiTerrainShaping.Shape(flat, 0, 0, 300, new[] { road }, new OmsiTerrainShapeSettings());
             Assert.Greater(changed, 0);
-            // Grid points every 5 m: column 30 is x 150 under the road, columns 31 and 32 are 1 m and 6 m outside its edge on
-            // the shoulder, which reaches a grid diagonal of 7.07 m; all lie 5 cm below the kerb, as OMSI cuts the terrain
-            // away under the road.
-            Assert.AreEqual(2.10, Height(flat, 30, 30), 1e-5);
-            Assert.AreEqual(2.10, Height(flat, 31, 30), 1e-5);
+            // Grid points every 5 m: column 30 is x 150 under the road, 15 cm below its surface, as openOMSI fits the ground to the road
+            // rather than cutting it away (ADR 107). Column 31 lies 1 m outside the edge, but its cell reaches under the road, so it stays as
+            // low; column 32, 6 m out, lies on the shoulder, which reaches a grid diagonal of 7.07 m, 5 cm below the kerb.
+            Assert.AreEqual(2.00, Height(flat, 30, 30), 1e-5);
+            Assert.AreEqual(2.00, Height(flat, 31, 30), 1e-5);
             Assert.AreEqual(2.10, Height(flat, 32, 30), 1e-5);
             // 11 m outside: the slope of 1:1.5 from the shoulder would end below the ground, so the ground stays.
             Assert.AreEqual(0.0, Height(flat, 33, 30), 1e-5);
@@ -604,7 +604,7 @@ namespace OmsiMapEditor.Tests
             // The same road through a hill at 6 m: a cutting.
             var hill = Enumerable.Repeat(6f, OmsiTerrain.Resolution * OmsiTerrain.Resolution).ToArray();
             OmsiTerrainShaping.Shape(hill, 0, 0, 300, new[] { road }, new OmsiTerrainShapeSettings());
-            Assert.AreEqual(2.10, Height(hill, 30, 30), 1e-5);
+            Assert.AreEqual(2.00, Height(hill, 30, 30), 1e-5);
             Assert.AreEqual(2.10, Height(hill, 32, 30), 1e-5);
             Assert.AreEqual(2.10 + (11.0 - 5.0 * Math.Sqrt(2.0)) / 1.5, Height(hill, 33, 30), 1e-5);
             Assert.AreEqual(6.0, Height(hill, 36, 30), 1e-5);
@@ -625,14 +625,15 @@ namespace OmsiMapEditor.Tests
             spline.NextId = 7;
             var heights = new float[OmsiTerrain.Resolution * OmsiTerrain.Resolution];
             OmsiTerrainShaping.Shape(heights, 0, 0, 300, new[] { new OmsiShapedRoad(tile, spline, profile, 300) }, new OmsiTerrainShapeSettings());
-            // Open start: under the road at the end and 5 m beyond it the terrain lies just below the carriageway, not the kerbs.
-            Assert.AreEqual(1.95, Height(heights, 30, 20), 1e-5);
+            // Open start: under the road at the end 15 cm below the lowest surface and 5 m beyond it 5 cm below the carriageway, not the kerbs.
+            Assert.AreEqual(2.00, Height(heights, 30, 20), 1e-5);
             Assert.AreEqual(1.95, Height(heights, 30, 19), 1e-5);
-            // Joined end: the next spline goes on, so the terrain keeps to the kerbs there.
-            Assert.AreEqual(2.10, Height(heights, 30, 40), 1e-5);
+            // Joined end: the next spline goes on, so beyond it the terrain keeps to the kerbs; the road ends on the grid line, so the cell
+            // beyond it does not reach under it.
+            Assert.AreEqual(2.00, Height(heights, 30, 40), 1e-5);
             Assert.AreEqual(2.10, Height(heights, 30, 41), 1e-5);
             // Halfway along nothing changes.
-            Assert.AreEqual(2.10, Height(heights, 30, 30), 1e-5);
+            Assert.AreEqual(2.00, Height(heights, 30, 30), 1e-5);
         }
 
         [Test]
@@ -654,8 +655,9 @@ namespace OmsiMapEditor.Tests
                 var heights = Enumerable.Repeat(4f, OmsiTerrain.Resolution * OmsiTerrain.Resolution).ToArray();
                 OmsiTerrainShaping.Shape(heights, 0, 0, 300, order, new OmsiTerrainShapeSettings());
                 // No height lies within both slopes: the terrain runs from kerb to kerb, 1 m from one and 11 m from the other
-                // close to the near kerb, halfway in between, whichever road comes first.
-                Assert.AreEqual((2.10 / 1.0 + 6.10 / 11.0) / (1.0 + 1.0 / 11.0), Height(heights, 31, 30), 1e-5);
+                // close to the near kerb, halfway in between, whichever road comes first. 1 m from the low road the grid cell reaches under it,
+                // so the point stays below its surface.
+                Assert.AreEqual(2.00, Height(heights, 31, 30), 1e-5);
                 Assert.AreEqual((6.10 / 1.0 + 2.10 / 11.0) / (1.0 + 1.0 / 11.0), Height(heights, 33, 30), 1e-5);
                 Assert.AreEqual(4.10, Height(heights, 32, 30), 1e-5);
             }
@@ -677,8 +679,9 @@ namespace OmsiMapEditor.Tests
             CollectionAssert.AreEquivalent(new[] { summary.Tiles[0], summary.Tiles[1] }.Where(tile => tile.X == 0), change.TerrainTiles);
             Assert.IsTrue(session.Workspace.IsModified("tile_0_0.map.terrain"));
             var terrain = OmsiTerrain.Parse(session.Workspace.ReadAllBytes("tile_0_0.map.terrain"));
-            Assert.AreEqual(2.10, terrain[20, 46], 1e-4);
-            Assert.AreEqual(2.10, terrain[21, 46], 1e-4);
+            Assert.AreEqual(2.00, terrain[20, 46], 1e-4);
+            Assert.AreEqual(2.00, terrain[21, 46], 1e-4);
+            Assert.AreEqual(2.10, terrain[22, 46], 1e-4);
             // Far from the road the ground is as it was.
             Assert.AreEqual(0.05 * 250, terrain[50, 46], 1e-4);
             Assert.IsTrue(summary.Tiles[0].Splines.Where(spline => change.SplineIds.Contains(spline.Id)).All(spline => spline.AlignsTerrain));
@@ -830,12 +833,13 @@ namespace OmsiMapEditor.Tests
             session.CreateRoad(summary, plan, @"Splines\road.sli", null, null, true);
 
             var terrain = OmsiTerrain.Parse(session.Workspace.ReadAllBytes("tile_0_0.map.terrain"));
-            // Under the road 15 m before the end: 5 cm below the kerb, as everywhere.
-            Assert.AreEqual(2.10, terrain[20, 49], 1e-4);
-            // 5 m before the end, within a grid diagonal: 5 cm below the spline, under the junction's carriageway.
-            Assert.AreEqual(1.95, terrain[20, 51], 1e-4);
-            // Beside it the shoulder stays at the kerb.
-            Assert.AreEqual(2.10, terrain[21, 51], 1e-4);
+            // Under the road 15 m before the end: 15 cm below its surface, as everywhere.
+            Assert.AreEqual(2.00, terrain[20, 49], 1e-4);
+            // 5 m before the end, within a grid diagonal: 15 cm below the lowest surface, under the junction's carriageway.
+            Assert.AreEqual(2.00, terrain[20, 51], 1e-4);
+            // Beside it the shoulder stays at the kerb, but the cell reaching under the road stays below it.
+            Assert.AreEqual(2.00, terrain[21, 51], 1e-4);
+            Assert.AreEqual(2.10, terrain[22, 51], 1e-4);
             // 5 m beyond the end, inside the junction, the ground stays as it was.
             Assert.AreEqual(5.0, terrain[20, 53], 1e-4);
             // The start is free, so slopes still round off around it, from the carriageway at an open end.

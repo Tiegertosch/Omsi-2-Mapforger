@@ -616,5 +616,61 @@ namespace OmsiMapEditor.Tests
             Assert.AreEqual(0.0, top.Value, 0.2);
             Assert.IsNull(outlines.Surface(MainPath));
         }
+        [Test]
+        public void TheGroundBesideAPieceOnASlopeFollowsItsRimAndStaysBelowItsSurface()
+        {
+            // The main road falls 4.5 % from 6 m; the ground lies 2 m above it all along, so the piece lies in a cutting.
+            Write("tile_0_0.map", "[version]", "14", "",
+                "[spline]", "0", MainPath, MainId.ToString(), "0", "0", "100", "6", "40", "0", "200", "0", "-4.5", "-4.5", "0", "0", "0", "0", "37.5", "");
+            var terrain = new byte[4 + OmsiTerrain.Resolution * OmsiTerrain.Resolution * 4];
+            Buffer.BlockCopy(BitConverter.GetBytes(60), 0, terrain, 0, 4);
+            for (var row = 0; row < OmsiTerrain.Resolution; row++)
+                for (var column = 0; column < OmsiTerrain.Resolution; column++)
+                {
+                    var along = Math.Max(0.0, Math.Min(200.0, row * 5.0 - 40.0));
+                    Buffer.BlockCopy(BitConverter.GetBytes((float)(6.0 - 0.045 * along + 2.0)), 0, terrain, 4 + (row * OmsiTerrain.Resolution + column) * 4, 4);
+                }
+            System.IO.File.WriteAllBytes(Path.Combine(mapFolder, "tile_0_0.map.terrain"), terrain);
+            var session = OpenProject();
+            var summary = session.Read();
+            var before = Snapshot(session);
+            // At the mouth, 100 m along, the main road lies at 1.5 m; the side road leaves level from there.
+            var plan = PlanEast(summary, 1.5);
+            Assert.IsTrue(plan.CanInsert, plan.Problem);
+
+            // No road at the piece is fitted but the side road, built with terrain fitting as the road tool's switch says.
+            var result = session.InsertRoadPiece(summary, plan, "Test", SideRoadEast(1.5), null, true);
+            Assert.IsTrue(result.Succeeded, result.Problem);
+            Assert.IsTrue(session.Workspace.IsModified("tile_0_0.map.terrain"));
+            var heights = OmsiTerrain.Parse(session.Workspace.ReadAllBytes("tile_0_0.map.terrain")).CopyHeights();
+
+            var outlines = new OmsiObjectOutlineCatalog(installation);
+            var surface = outlines.Surface(result.AssetPath);
+            Assert.IsNotNull(surface);
+            var piece = new OmsiShapedJunction(summary.Tiles[0], result.Piece, outlines.Get(result.AssetPath).Contours, 0.0, 300, surface);
+            // Beside the piece up to 3 m out: at most 5 cm below the rim nearest to it, not the highest end's kerb all round. Where the grid cell
+            // reaches under the piece the cap lowers the point further, below the lowest surface the cell spans on the 4.5 % slope, but no more
+            // than half a metre: it does not fall into a hole.
+            var checkedBeside = 0;
+            for (var row = 0; row < OmsiTerrain.Resolution; row++)
+                for (var column = 0; column < OmsiTerrain.Resolution; column++)
+                {
+                    Assert.IsTrue(piece.Locate(column * 5.0, row * 5.0, out var outside, out _, out var rim));
+                    if (outside <= 0.0 || outside > 3.0)
+                        continue;
+                    checkedBeside++;
+                    Assert.LessOrEqual(heights[row * OmsiTerrain.Resolution + column], rim.Value - 0.05 + 1e-4, "Grid point " + column + ", " + row);
+                    Assert.GreaterOrEqual(heights[row * OmsiTerrain.Resolution + column], rim.Value - 0.05 - 0.5, "Grid point " + column + ", " + row);
+                }
+            Assert.Greater(checkedBeside, 0);
+            // Under the piece the grid, split either way, stays 15 cm below its surface.
+            var worst = double.MinValue;
+            piece.SampleSurface((x, y, height) => worst = Math.Max(worst, OmsiTerrainClearanceTests.GridHeight(heights, x, y, 5.0) - (height - 0.15)));
+            Assert.LessOrEqual(worst, 0.005);
+
+            // One step back puts the ground back byte for byte.
+            UndoAll(session, summary, result.Steps);
+            AssertSame(before, session);
+        }
     }
 }

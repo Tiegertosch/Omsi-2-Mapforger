@@ -100,7 +100,8 @@ namespace OmsiMapEditor.UI
             {
                 EndX = start.X, EndY = start.Y, EndHeight = endHeight, EndJoinHeadingDegrees = startJoin != null ? startJoin.OutwardHeadingDegrees + 180.0 : (double?)null,
                 HeightMode = roadPanel.HeightMode, Shape = OmsiRoadShape.Free, MaximumPieceLength = roadPanel.PieceLength,
-                GradientWarningPercent = roadPanel.GradientWarningPercent, HalfWidthMeters = RoadProfileHalfWidth()
+                GradientWarningPercent = roadPanel.GradientWarningPercent, HalfWidthMeters = RoadProfileHalfWidth(),
+                ReportTerrainOverRoad = !FitTerrainForRoad(), Profile = RoadProfile()
             };
         }
 

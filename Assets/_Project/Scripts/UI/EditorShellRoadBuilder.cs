@@ -44,6 +44,7 @@ namespace OmsiMapEditor.UI
             roadBuilder.style.display = DisplayStyle.None;
             roadBuilder.CreateHandler = SaveRoadType;
             roadBuilder.ReplaceHandler = ReplaceRoadType;
+            roadBuilder.RewriteAllRequested += RequestRewriteRoadTypes;
             roadBuilder.UsageProvider = RoadTypeUsage;
             roadBuilder.DeleteRequested += DeleteRoadType;
             roadBuilder.ReloadRequested += ReloadRoadType;
@@ -629,6 +630,48 @@ namespace OmsiMapEditor.UI
             }
             var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath);
             var name = Path.GetFileNameWithoutExtension(path);
+            var replacement = ReplaceRoadTypeParts(path, type, () => OmsiRoadTypeStore.Replace(root, path, type), out var failure);
+            if (replacement == null)
+            {
+                Debug.LogException(failure);
+                SetStatusT("roadbuilder.status.change_failed", ("name", name), ("reason", failure.Message));
+                return RoadSaveResult.Failed(RoadSaveFailure(failure));
+            }
+            PushHistory(new ObjectEditStep { Group = replacement.Parts, Description = Loc.T("roadbuilder.step.change", ("name", name)) });
+            StartInstallationScan(true);
+            RefreshAfterChange(null);
+            roadPanel.ChooseProfile(path);
+            // The window stays open and takes its draft as the saved state now.
+            roadBuilder.SetChosenProfile(roadPanel.Profile);
+            var uses = SplinesUsing(path);
+            var remade = replacement.Junctions - replacement.Stayed.Count;
+            SetStatus(Loc.T("roadbuilder.status.changed", ("name", name), ("width", type.Width), ("uses", uses), ("remade", remade), ("every", replacement.KeepConnections ? "no" : "yes"),
+                ("hasStayed", replacement.Stayed.Count > 0 ? "yes" : "no"), ("stayed", string.Join(", ", replacement.Stayed)), ("rows", replacement.RowObjects),
+                ("hasFailed", replacement.RowsFailed.Count > 0 ? "yes" : "no"), ("failed", string.Join(", ", replacement.RowsFailed))));
+            return RoadSaveResult.Saved(path);
+        }
+
+        /// <summary>What writing a road type anew changed in the map, as the steps of one undo step and what the status line tells.</summary>
+        private sealed class RoadTypeReplacement
+        {
+            public readonly List<ObjectEditStep> Parts = new List<ObjectEditStep>();
+            public int Junctions;
+            public readonly List<string> Stayed = new List<string>();
+            public bool KeepConnections;
+            public int RowObjects;
+            public readonly List<string> RowsFailed = new List<string>();
+        }
+
+        /// <summary>
+        /// The work of <see cref="ReplaceRoadType"/> for one road type, without the history and the status: <paramref name="write"/> writes
+        /// the file (after the rows and junctions that depend on its old state are found) and gives its change; the junctions are made
+        /// again, the rows and the bus lanes laid anew. The caller pushes the <see cref="RoadTypeReplacement.Parts"/> as one step. Null
+        /// when <paramref name="write"/> failed (<paramref name="failure"/> says why; nothing changed) or gave no change (failure null).
+        /// </summary>
+        private RoadTypeReplacement ReplaceRoadTypeParts(string path, OmsiRoadType type, Func<OmsiRoadTypeChange> write, out Exception failure)
+        {
+            failure = null;
+            var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath);
             var junctions = OmsiRoadTypeUsage.Of(currentSummary, root, path).Junctions;
             // The roads whose rows go before the junctions are made again: those of the road type and those joined to the
             // junctions, as rows on a road that is cut back to a moved connection point would keep it from moving.
@@ -649,29 +692,32 @@ namespace OmsiMapEditor.UI
             OmsiRoadTypeChange change;
             try
             {
-                change = OmsiRoadTypeStore.Replace(root, path, type);
+                change = write();
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException)
             {
-                Debug.LogException(exception);
-                SetStatusT("roadbuilder.status.change_failed", ("name", name), ("reason", exception.Message));
-                return RoadSaveResult.Failed(RoadSaveFailure(exception));
+                failure = exception;
+                return null;
             }
-            var parts = new List<ObjectEditStep> { new ObjectEditStep { RoadTypeChange = change } };
+            if (change == null)
+                return null;
+            var result = new RoadTypeReplacement { Junctions = junctions.Count };
+            var parts = result.Parts;
+            parts.Add(new ObjectEditStep { RoadTypeChange = change });
             AfterRoadTypeChange(change.AssetPath);
             var previous = OmsiRoadTypeStore.Read(change.Before);
             var keptRows = new HashSet<string>();
             foreach (var rowChange in TakeRows(rowRoads, path, previous, keptRows))
                 parts.Add(new ObjectEditStep { AttachmentChange = rowChange });
 
-            var keepConnections = SameTrafficLanes(OmsiRoadTypeStore.Read(change.Before), type);
-            var stayed = new List<string>();
+            var keepConnections = SameTrafficLanes(previous, type);
+            result.KeepConnections = keepConnections;
             foreach (var junction in junctions)
             {
                 var steps = RemakeJunction(junction.Key, junction.Value, keepConnections, out var problem);
                 if (steps == null)
                 {
-                    stayed.Add("#" + junction.Value.Id + " (" + problem + ")");
+                    result.Stayed.Add("#" + junction.Value.Id + " (" + problem + ")");
                     continue;
                 }
                 foreach (var step in steps)
@@ -693,8 +739,8 @@ namespace OmsiMapEditor.UI
                 foreach (var spline in tile.Splines)
                     if (SameAsset(spline.AssetPath, path))
                         rowRoads.Add(spline.Id);
-            var rowsFailed = new List<string>();
-            var rowChanges = LayRows(rowRoads, keptRows, rowsFailed, out var rowObjectCount);
+            var rowChanges = LayRows(rowRoads, keptRows, result.RowsFailed, out var rowObjectCount);
+            result.RowObjects = rowObjectCount;
             foreach (var rowChange in rowChanges)
                 parts.Add(new ObjectEditStep { AttachmentChange = rowChange });
             // Its bus lanes stay kept for buses where their paths are now.
@@ -708,18 +754,7 @@ namespace OmsiMapEditor.UI
                 parts.Add(new ObjectEditStep { SplineChange = busRules });
             rowLayout = null;
             rowObjects = null;
-            PushHistory(new ObjectEditStep { Group = parts, Description = Loc.T("roadbuilder.step.change", ("name", name)) });
-            StartInstallationScan(true);
-            RefreshAfterChange(null);
-            roadPanel.ChooseProfile(path);
-            // The window stays open and takes its draft as the saved state now.
-            roadBuilder.SetChosenProfile(roadPanel.Profile);
-            var uses = SplinesUsing(path);
-            var remade = junctions.Count - stayed.Count;
-            SetStatus(Loc.T("roadbuilder.status.changed", ("name", name), ("width", type.Width), ("uses", uses), ("remade", remade), ("every", keepConnections ? "no" : "yes"),
-                ("hasStayed", stayed.Count > 0 ? "yes" : "no"), ("stayed", string.Join(", ", stayed)), ("rows", rowObjectCount),
-                ("hasFailed", rowsFailed.Count > 0 ? "yes" : "no"), ("failed", string.Join(", ", rowsFailed))));
-            return RoadSaveResult.Saved(path);
+            return result;
         }
 
         /// <summary>Whether two road types have as many lanes for traffic each way, so lane connections through junctions still fit.</summary>

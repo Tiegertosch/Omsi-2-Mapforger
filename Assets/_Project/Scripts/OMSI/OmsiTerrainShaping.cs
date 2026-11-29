@@ -20,6 +20,14 @@ namespace OmsiMapEditor.OMSI
         /// </summary>
         public double BelowEdgeMeters { get; set; } = 0.05;
 
+        /// <summary>
+        /// Under a road surface the terrain lies at least this far below it, also where a grid triangle reaches under the surface from
+        /// beside it. openOMSI fits the ground to aligned roads and only caps it 3 mm under the surface, checking the corners; without
+        /// alignment it draws the raw grid of 5 m triangles. 15 cm covers a kerb's height, the difference between how the editor and
+        /// openOMSI sample a curve's height, and depth precision at a distance, yet stays hidden by the road's edge (ADR 107).
+        /// </summary>
+        public double BelowSurfaceMeters { get; set; } = 0.15;
+
         /// <summary>Embankments and cuttings rise one metre over this many metres from the shoulder (1:1.5).</summary>
         public double SlopeRatio { get; set; } = 1.5;
 
@@ -35,6 +43,9 @@ namespace OmsiMapEditor.OMSI
             if (tile == null)
                 throw new ArgumentNullException(nameof(tile));
             Spline = spline ?? throw new ArgumentNullException(nameof(spline));
+            TileX = tile.X;
+            TileY = tile.Y;
+            TileSizeMeters = tileSizeMeters;
             if (profile == null)
                 throw new ArgumentNullException(nameof(profile));
             // A mirrored profile is turned over: its left edge lies on the right.
@@ -42,6 +53,7 @@ namespace OmsiMapEditor.OMSI
             Right = spline.IsMirrored ? -profile.LeftEdge : profile.RightEdge;
             EdgeHeight = profile.EdgeHeight;
             HalfCantWidth = profile.HalfCantWidth ?? Math.Max(-profile.LeftEdge, profile.RightEdge);
+            ReadCrossSection(profile, spline.IsMirrored);
             var count = Math.Max(2, (int)Math.Ceiling(spline.LengthMeters));
             Points = new OmsiMapPoint[count + 1];
             Headings = new double[count + 1];
@@ -97,6 +109,129 @@ namespace OmsiMapEditor.OMSI
         internal double MaxY { get; }
 
         public double HalfWidth => Math.Max(-Left, Right);
+
+        /// <summary>The lowest point of the cross-section above the spline, such as the carriageway beside raised kerbs.</summary>
+        public double LowestHeight { get; private set; }
+
+        /// <summary>Segments of the cross-section as lateral from, height from, lateral to, height to; turned over when mirrored.</summary>
+        private double[] segments = new double[0];
+
+        /// <summary>Lateral places to sample the surface at: every corner of the cross-section and every quarter metre in between.</summary>
+        private double[] laterals = new double[0];
+
+        private void ReadCrossSection(OmsiSplineProfile profile, bool mirrored)
+        {
+            var lowest = double.MaxValue;
+            foreach (var strip in profile.Strips)
+                foreach (var point in strip.Points)
+                    lowest = Math.Min(lowest, point.Height);
+            LowestHeight = lowest == double.MaxValue ? 0.0 : lowest;
+            // Parts of the cross-section more than a metre above its lowest point, such as walls, fences or wires, are no surface the
+            // ground lies under.
+            var list = new List<double>();
+            var places = new SortedSet<double>();
+            foreach (var strip in profile.Strips)
+                for (var index = 0; index + 1 < strip.Points.Count; index++)
+                {
+                    var a = strip.Points[index];
+                    var b = strip.Points[index + 1];
+                    if (a.Height > LowestHeight + 1.0 || b.Height > LowestHeight + 1.0)
+                        continue;
+                    var ax = mirrored ? -a.X : a.X;
+                    var bx = mirrored ? -b.X : b.X;
+                    list.Add(ax);
+                    list.Add(a.Height);
+                    list.Add(bx);
+                    list.Add(b.Height);
+                    places.Add(ax);
+                    places.Add(bx);
+                }
+            segments = list.ToArray();
+            for (var lateral = Math.Ceiling(Left * 4.0) / 4.0; lateral < Right; lateral += 0.25)
+                places.Add(lateral);
+            places.Add(Left);
+            places.Add(Right);
+            laterals = new List<double>(places).ToArray();
+        }
+
+        /// <summary>
+        /// The lowest height of the cross-section above the spline at a lateral place, such as the carriageway at a kerb's upright face;
+        /// the lowest of the whole cross-section where none of its surfaces lies over the place.
+        /// </summary>
+        internal double LowestAt(double lateral)
+        {
+            double? lowest = null;
+            for (var at = 0; at < segments.Length; at += 4)
+            {
+                double ax = segments[at], ah = segments[at + 1], bx = segments[at + 2], bh = segments[at + 3];
+                if (lateral < Math.Min(ax, bx) - 1e-6 || lateral > Math.Max(ax, bx) + 1e-6)
+                    continue;
+                var height = Math.Abs(bx - ax) < 1e-9 ? Math.Min(ah, bh) : ah + (bh - ah) * (lateral - ax) / (bx - ax);
+                if (!lowest.HasValue || height < lowest.Value)
+                    lowest = height;
+            }
+            return lowest ?? LowestHeight;
+        }
+
+        /// <summary>
+        /// Calls <paramref name="sample"/> with world x, y and the height of the road surface, at every corner of the cross-section and every
+        /// quarter metre across, every half metre along: the lowest part of the cross-section there, with the spline's gradient and cant.
+        /// </summary>
+        /// <remarks>
+        /// The places are computed once and kept: one fitting shapes up to nine tiles with the same roads, and the frames along the spline
+        /// cost most of the time. Places outside <paramref name="minX"/> to <paramref name="maxY"/> are skipped.
+        /// </remarks>
+        internal void SampleSurface(Action<double, double, double> sample, double minX = double.MinValue, double minY = double.MinValue,
+            double maxX = double.MaxValue, double maxY = double.MaxValue)
+        {
+            var places = SurfacePlaces();
+            for (var at = 0; at < places.Length; at += 3)
+            {
+                double x = places[at], y = places[at + 1];
+                if (x < minX || x > maxX || y < minY || y > maxY)
+                    continue;
+                sample(x, y, places[at + 2]);
+            }
+        }
+
+        /// <summary>World x, y and surface height of every place <see cref="SampleSurface"/> reports, computed on first use.</summary>
+        private double[] surfacePlaces;
+
+        private double[] SurfacePlaces()
+        {
+            if (surfacePlaces != null)
+                return surfacePlaces;
+            var count = Math.Max(2, (int)Math.Ceiling(Spline.LengthMeters * 2.0));
+            var lows = new double[laterals.Length];
+            for (var index = 0; index < laterals.Length; index++)
+                lows[index] = LowestAt(laterals[index]);
+            var places = new double[(count + 1) * laterals.Length * 3];
+            var at = 0;
+            for (var step = 0; step <= count; step++)
+            {
+                var along = Spline.LengthMeters * step / count;
+                OmsiMapGeometry.GetLocalFrameAt(Spline, along, out var position, out var heading);
+                var centre = OmsiMapGeometry.TileLocalToWorld(TileX, TileY, position.X, position.Y, TileSizeMeters);
+                var cos = Math.Cos(heading);
+                var sin = Math.Sin(heading);
+                for (var index = 0; index < laterals.Length; index++)
+                {
+                    var across = laterals[index];
+                    // The right-hand side of the travel direction, as the road's mesh is built (OmsiSurfaceMesh).
+                    places[at++] = centre.X + cos * across;
+                    places[at++] = centre.Y - sin * across;
+                    places[at++] = Spline.SurfaceHeightAt(along, across, HalfCantWidth) + lows[index];
+                }
+            }
+            return surfacePlaces = places;
+        }
+
+        /// <summary>The tile the spline lies in, for <see cref="SampleSurface"/>.</summary>
+        internal int TileX { get; private set; }
+
+        internal int TileY { get; private set; }
+
+        internal double TileSizeMeters { get; private set; }
     }
 
     /// <summary>
@@ -129,6 +264,69 @@ namespace OmsiMapEditor.OMSI
         }
 
         public int TriangleCount => corners.Length / 9;
+
+        /// <summary>The area the surface covers in the object frame: lowest x and y, highest x and y.</summary>
+        public void Bounds(out double minX, out double minY, out double maxX, out double maxY)
+        {
+            minX = minY = double.MaxValue;
+            maxX = maxY = double.MinValue;
+            for (var box = 0; box < bounds.Length; box += 4)
+            {
+                minX = Math.Min(minX, bounds[box]);
+                minY = Math.Min(minY, bounds[box + 1]);
+                maxX = Math.Max(maxX, bounds[box + 2]);
+                maxY = Math.Max(maxY, bounds[box + 3]);
+            }
+        }
+
+        /// <summary>
+        /// The height of the surface at its point nearest to a point in the object frame, and how far that lies; on the surface the
+        /// distance is zero and the height its lowest there. Where triangles meet at the nearest point, such as a pavement and the kerb
+        /// beside it, the highest counts: ground beside the surface meets its outer rim. Null without triangles.
+        /// </summary>
+        public double? NearestHeight(double x, double y, out double distance)
+        {
+            distance = double.MaxValue;
+            var on = LowestAt(x, y);
+            if (on.HasValue)
+            {
+                distance = 0.0;
+                return on;
+            }
+            double? height = null;
+            for (var triangle = 0; triangle < TriangleCount; triangle++)
+            {
+                var at = triangle * 9;
+                double ax = corners[at], ay = corners[at + 1], bx = corners[at + 3], by = corners[at + 4], cx = corners[at + 6], cy = corners[at + 7];
+                if (Math.Abs((bx - ax) * (cy - ay) - (cx - ax) * (by - ay)) < 1e-9)
+                    continue;
+                for (var edge = 0; edge < 3; edge++)
+                {
+                    var from = at + edge * 3;
+                    var to = at + (edge + 1) % 3 * 3;
+                    double px = corners[from], py = corners[from + 1], qx = corners[to], qy = corners[to + 1];
+                    var dx = qx - px;
+                    var dy = qy - py;
+                    var lengthSquared = dx * dx + dy * dy;
+                    var t = lengthSquared < 1e-12 ? 0.0 : Math.Max(0.0, Math.Min(1.0, ((x - px) * dx + (y - py) * dy) / lengthSquared));
+                    var ex = px + dx * t - x;
+                    var ey = py + dy * t - y;
+                    var reach = Math.Sqrt(ex * ex + ey * ey);
+                    var value = corners[from + 2] + (corners[to + 2] - corners[from + 2]) * t;
+                    if (reach < distance - 1e-6)
+                    {
+                        distance = reach;
+                        height = value;
+                    }
+                    else if (reach <= distance + 1e-6 && (!height.HasValue || value > height.Value))
+                    {
+                        distance = Math.Min(distance, reach);
+                        height = value;
+                    }
+                }
+            }
+            return height;
+        }
 
         /// <summary>
         /// The lowest height of the surface over a point in the object frame, such as the carriageway rather than the kerb beside it; null
@@ -210,6 +408,9 @@ namespace OmsiMapEditor.OMSI
         /// <summary>The furthest corner of the footprint from the object's origin.</summary>
         internal double Reach { get; }
 
+        /// <summary>True when the object's model gives its top surface, as for road pieces (ADR 106).</summary>
+        internal bool HasSurface => surface != null && surface.TriangleCount > 0;
+
         internal double OriginX => originX;
         internal double OriginY => originY;
 
@@ -218,8 +419,18 @@ namespace OmsiMapEditor.OMSI
         /// </summary>
         internal bool Locate(double x, double y, out double outside, out double planeHeight)
         {
+            return Locate(x, y, out outside, out planeHeight, out _);
+        }
+
+        /// <summary>
+        /// As <see cref="Locate(double, double, out double, out double)"/>, with the height of the surface's nearest point, such as the
+        /// top of the kerb at the piece's rim nearest a place beside it; null without a surface.
+        /// </summary>
+        internal bool Locate(double x, double y, out double outside, out double planeHeight, out double? rimHeight)
+        {
             outside = 0.0;
             planeHeight = 0.0;
+            rimHeight = null;
             if (contours.Count == 0)
                 return false;
             // Into the object frame: x right, y forward; heading turns clockwise from north.
@@ -245,7 +456,40 @@ namespace OmsiMapEditor.OMSI
             var top = surface?.LowestAt(localX, localY);
             if (top.HasValue && sinPitch == 0.0 && sinBank == 0.0)
                 planeHeight = height + top.Value;
+            if (HasSurface && sinPitch == 0.0 && sinBank == 0.0)
+            {
+                var rim = surface.NearestHeight(localX, localY, out _);
+                if (rim.HasValue)
+                    rimHeight = height + rim.Value;
+            }
             return true;
+        }
+
+        /// <summary>
+        /// Calls <paramref name="sample"/> with world x, y and the height of the surface every half metre over it, for the ground to stay
+        /// below; nothing without a surface.
+        /// </summary>
+        internal void SampleSurface(Action<double, double, double> sample)
+        {
+            if (!HasSurface)
+                return;
+            surface.Bounds(out var minX, out var minY, out var maxX, out var maxY);
+            const double spacing = 0.5;
+            var columns = (int)Math.Ceiling((maxX - minX) / spacing);
+            var rows = (int)Math.Ceiling((maxY - minY) / spacing);
+            for (var row = 0; row <= rows; row++)
+                for (var column = 0; column <= columns; column++)
+                {
+                    var localX = Math.Min(maxX, minX + column * spacing);
+                    var localY = Math.Min(maxY, minY + row * spacing);
+                    var top = surface.LowestAt(localX, localY);
+                    if (!top.HasValue)
+                        continue;
+                    // Back from the object frame: the inverse of the turn in Locate.
+                    var east = localX * cosHeading + localY * sinHeading;
+                    var north = -localX * sinHeading + localY * cosHeading;
+                    sample(originX + east, originY + north, height + localX * sinBank * cosPitch - localY * sinPitch + top.Value);
+                }
         }
 
         private static double SegmentDistance(double x, double y, OmsiMapPoint a, OmsiMapPoint b)
@@ -261,10 +505,12 @@ namespace OmsiMapEditor.OMSI
     }
 
     /// <summary>
-    /// Fits the terrain heights of a tile to roads without touching anything else: under a road and on a shoulder beside it
-    /// the terrain lies just below the height of the profile's edge, such as the top of a kerb, as OMSI's editor leaves it; OMSI
-    /// cuts the terrain away under roads marked with [spline_terrain_align_2] and closes the cut up to the road edge, so
-    /// ground lower than the edge would show there as a wall. Further out the terrain is kept within a slope from the
+    /// Fits the terrain heights of a tile to roads without touching anything else: under a road the terrain lies
+    /// <see cref="OmsiTerrainShapeSettings.BelowSurfaceMeters"/> below the lowest part of the cross-section there, such as the
+    /// carriageway beside raised kerbs, and on a shoulder beside it just below the profile's edge. openOMSI fits the ground to roads
+    /// marked with [spline_terrain_align_2] instead of cutting it away and draws the raw grid under other roads (ADR 107), so
+    /// afterwards every corner of a grid cell that a road surface lies over is kept below that surface: no grid triangle rises
+    /// through the road, whichever diagonal splits the cell. Further out the terrain is kept within a slope from the
     /// shoulder, which cuts into higher ground and builds an embankment over lower ground, and beyond it stays as it was. A
     /// grid point under any road takes that road's height, so slopes of neighbouring pieces never lift or lower it; the
     /// result depends only on the base terrain and the roads. Where a road ends on a connection point of an object, such as a
@@ -273,7 +519,8 @@ namespace OmsiMapEditor.OMSI
     /// into the object rises above its carriageway. An open end, joined to nothing, is fitted the same way under the road
     /// and the slopes beyond it start at the carriageway, not the kerbs. A junction object joined by such a road is fitted like a road whose
     /// carriageway is the object's footprint: below it the terrain lies just under the object's plane, beside it on a
-    /// shoulder at its kerbs, with slopes beyond.
+    /// shoulder at its kerbs, with slopes beyond. A road piece with a surface (ADR 106) is fitted to that surface instead: below it
+    /// under its lowest top, beside it at the height of its nearest rim, so the ground follows the piece's slope.
     /// </summary>
     public static class OmsiTerrainShaping
     {
@@ -294,8 +541,10 @@ namespace OmsiMapEditor.OMSI
             var objects = junctions == null ? new List<OmsiShapedJunction>() : new List<OmsiShapedJunction>(junctions);
             var step = tileSize / (OmsiTerrain.Resolution - 1);
             var shoulder = Math.Max(settings.ShoulderMeters, step * Math.Sqrt(2.0));
-            var changed = 0;
             var near = new List<Place>();
+            var before = (float[])heights.Clone();
+            // Grid points under a road or an object: their height is the road's, which no slope changes.
+            var underRoad = new bool[heights.Length];
             for (var row = 0; row < OmsiTerrain.Resolution; row++)
             {
                 var y = tileY * tileSize + row * step;
@@ -316,9 +565,21 @@ namespace OmsiMapEditor.OMSI
                         var reach = junction.Reach + settings.MaximumReachMeters;
                         if (Math.Abs(x - junction.OriginX) > reach || Math.Abs(y - junction.OriginY) > reach)
                             continue;
-                        if (!junction.Locate(x, y, out var outside, out var planeHeight) || outside > settings.MaximumReachMeters)
+                        if (!junction.Locate(x, y, out var outside, out var planeHeight, out var rim) || outside > settings.MaximumReachMeters)
                             continue;
-                        near.Add(new Place { Outside = outside, RoadHeight = planeHeight, EdgeHeight = planeHeight + junction.EdgeHeight, NearObject = true });
+                        // A road piece's surface follows the road's slope: beside it the ground meets the rim nearest to it, not one height
+                        // all round, and its kerbs are part of that surface (ADR 106). Older junctions without a surface keep their plane and kerbs.
+                        if (rim.HasValue)
+                            near.Add(new Place
+                            {
+                                Outside = outside, RoadHeight = planeHeight, EdgeHeight = rim.Value, NearObject = true, Below = settings.BelowSurfaceMeters
+                            });
+                        else
+                            near.Add(new Place
+                            {
+                                Outside = outside, RoadHeight = planeHeight, EdgeHeight = planeHeight + junction.EdgeHeight, NearObject = true,
+                                Below = settings.BelowEdgeMeters
+                            });
                     }
                     if (near.Count == 0)
                         continue;
@@ -330,17 +591,103 @@ namespace OmsiMapEditor.OMSI
                         if (place.Outside <= 0.0 && (under == null || place.Outside < under.Outside))
                             under = place;
                     if (under != null)
-                        height = (under.NearObject ? under.RoadHeight : under.EdgeHeight) - settings.BelowEdgeMeters;
+                    {
+                        height = under.RoadHeight - under.Below;
+                        underRoad[index] = true;
+                    }
                     else
                         height = Beside(near, height, shoulder, settings);
-                    if (Math.Abs(height - heights[index]) > 1e-4)
-                    {
-                        heights[index] = (float)height;
-                        changed++;
-                    }
+                    heights[index] = (float)height;
                 }
             }
+            // No grid triangle may rise through a road surface, whichever diagonal splits its cell: every corner of a cell that a surface
+            // lies over stays below that surface (ADR 107).
+            var west = tileX * tileSize;
+            var south = tileY * tileSize;
+            var capped = (float[])heights.Clone();
+            void Cap(double x, double y, double surface)
+            {
+                // The corners of the cell the place lies in; on a grid line only those on the line, as the triangles beyond it do not reach it.
+                var across = (x - west) / step;
+                var up = (y - south) / step;
+                int column = (int)Math.Floor(across + 1e-6), lastColumn = (int)Math.Ceiling(across - 1e-6);
+                int row = (int)Math.Floor(up + 1e-6), lastRow = (int)Math.Ceiling(up - 1e-6);
+                var limit = surface - settings.BelowSurfaceMeters;
+                for (var corner = 0; corner < 4; corner++)
+                {
+                    var c = (corner & 1) == 0 ? Math.Min(column, lastColumn) : lastColumn;
+                    var r = (corner >> 1) == 0 ? Math.Min(row, lastRow) : lastRow;
+                    if (c < 0 || r < 0 || c >= OmsiTerrain.Resolution || r >= OmsiTerrain.Resolution)
+                        continue;
+                    var at = r * OmsiTerrain.Resolution + c;
+                    if (heights[at] > limit)
+                        heights[at] = (float)limit;
+                }
+            }
+            foreach (var road in list)
+            {
+                if (road.MaxX + road.HalfWidth + step < west || road.MinX - road.HalfWidth - step > west + tileSize ||
+                    road.MaxY + road.HalfWidth + step < south || road.MinY - road.HalfWidth - step > south + tileSize)
+                    continue;
+                // Only places in a cell of this tile reach one of its corners.
+                road.SampleSurface(Cap, west - step, south - step, west + tileSize + step, south + tileSize + step);
+            }
+            foreach (var junction in objects)
+            {
+                if (Math.Abs(junction.OriginX - (west + tileSize / 2.0)) > tileSize / 2.0 + junction.Reach + step ||
+                    Math.Abs(junction.OriginY - (south + tileSize / 2.0)) > tileSize / 2.0 + junction.Reach + step)
+                    continue;
+                junction.SampleSurface(Cap);
+            }
+            KeepSlopeFromCappedPoints(heights, capped, underRoad, step, settings);
+            var changed = 0;
+            for (var index = 0; index < heights.Length; index++)
+            {
+                if (Math.Abs(heights[index] - before[index]) > 1e-4)
+                    changed++;
+                else
+                    heights[index] = before[index];
+            }
             return changed;
+        }
+
+        /// <summary>
+        /// The caps lower grid corners up to a cell diagonal beside a road, below the shoulder the slopes start from; in a cutting the next
+        /// point out would then stand over them as a step. Every point is kept within the slope (<see cref="OmsiTerrainShapeSettings.SlopeRatio"/>)
+        /// from every lowered point, up to <see cref="OmsiTerrainShapeSettings.MaximumReachMeters"/> away: this only lowers, so no cap is
+        /// broken and no point rises over its height before (ADR 107). Points under a road or an object keep their height: a lifted junction
+        /// stands on its column, not on the slope from the ramp below it. <paramref name="before"/> holds the heights before the caps.
+        /// </summary>
+        private static void KeepSlopeFromCappedPoints(float[] heights, float[] before, bool[] underRoad, double step, OmsiTerrainShapeSettings settings)
+        {
+            var size = OmsiTerrain.Resolution;
+            var cells = (int)Math.Ceiling(settings.MaximumReachMeters / step);
+            var sources = new List<int>();
+            var levels = new List<float>();
+            for (var index = 0; index < heights.Length; index++)
+                if (heights[index] < before[index] - 1e-4f)
+                {
+                    sources.Add(index);
+                    levels.Add(heights[index]);
+                }
+            for (var at = 0; at < sources.Count; at++)
+            {
+                int row = sources[at] / size, column = sources[at] % size;
+                double level = levels[at];
+                for (var r = Math.Max(0, row - cells); r <= Math.Min(size - 1, row + cells); r++)
+                    for (var c = Math.Max(0, column - cells); c <= Math.Min(size - 1, column + cells); c++)
+                    {
+                        var index = r * size + c;
+                        if (underRoad[index])
+                            continue;
+                        var distance = step * Math.Sqrt((r - row) * (r - row) + (c - column) * (c - column));
+                        if (distance > settings.MaximumReachMeters)
+                            continue;
+                        var limit = level + distance / settings.SlopeRatio;
+                        if (heights[index] > limit)
+                            heights[index] = (float)limit;
+                    }
+            }
         }
 
         /// <summary>
@@ -385,6 +732,9 @@ namespace OmsiMapEditor.OMSI
             /// the terrain beneath lies below the carriageway rather than the kerbs.
             /// </summary>
             public bool NearObject;
+
+            /// <summary>How far below <see cref="RoadHeight"/> the ground lies under the road.</summary>
+            public double Below;
         }
 
         private static bool Locate(OmsiShapedRoad road, double x, double y, double shoulder, OmsiTerrainShapeSettings settings, out Place place)
@@ -410,10 +760,13 @@ namespace OmsiMapEditor.OMSI
             // An open end has no face down to kerb-high ground: the terrain there meets the carriageway instead, under the road
             // near the end and from the end on, so no gap opens between the end of the road surface and the ground.
             var open = !atObject && (atStart ? road.Spline.PreviousId : road.Spline.NextId) == 0;
+            // Under the road the ground lies below the lowest part of the cross-section there, such as the carriageway rather than the kerbs;
+            // near an object or an open end below the lowest part of all. openOMSI fits the ground to the road and does not cut it away (ADR 107).
+            var nearObject = (atObject || open) && fromEnd <= shoulder;
             place = new Place
             {
-                Outside = outside, RoadHeight = roadHeight, EdgeHeight = roadHeight + (open && beyondEnd ? 0.0 : road.EdgeHeight),
-                NearObject = (atObject || open) && fromEnd <= shoulder
+                Outside = outside, RoadHeight = roadHeight + (nearObject ? road.LowestHeight : road.LowestAt(lateral)),
+                EdgeHeight = roadHeight + (open && beyondEnd ? 0.0 : road.EdgeHeight), NearObject = nearObject, Below = settings.BelowSurfaceMeters
             };
             return true;
         }

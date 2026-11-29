@@ -552,6 +552,7 @@ namespace OmsiMapEditor.UI
             var toolsButton = root.Q<Button>("tools-menu-button");
             checkMapMenuItem = root.Q<Button>("check-map-menu-item");
             var roadBuilderMenuItem = root.Q<Button>("road-builder-menu-item");
+            var rewriteRoadTypesMenuItem = root.Q<Button>("rewrite-road-types-menu-item");
             var helpButton = root.Q<Button>("help-menu-button");
             var fitMapButton = root.Q<Button>("fit-map-button");
             var zoomOutButton = root.Q<Button>("zoom-out-button");
@@ -760,6 +761,12 @@ namespace OmsiMapEditor.UI
                     ValidateLoadedMap();
                 };
             }
+            if (rewriteRoadTypesMenuItem != null)
+                rewriteRoadTypesMenuItem.clicked += () =>
+                {
+                    HidePopup(toolsMenu);
+                    RequestRewriteRoadTypes();
+                };
             if (roadBuilderMenuItem != null)
                 roadBuilderMenuItem.clicked += () =>
                 {
@@ -787,6 +794,8 @@ namespace OmsiMapEditor.UI
 
             CreateBackgroundCamera();
             groundRenderer = new GameObject("Map Ground").AddComponent<MapGroundRenderer>();
+            // Roads whose ground this editor fits lie on it uncut, as in openOMSI (ADR 107); a hole beside a kerb over lower ground showed the sky.
+            groundRenderer.GroundFittedBelow = spline => session?.Workspace != null && session.ShapesTerrain(spline);
             groundRenderer.Loaded += report =>
             {
                 ReportLoaded(report);
@@ -1693,6 +1702,16 @@ namespace OmsiMapEditor.UI
                         yield return null;
                 }
                 RunRoadWindowArguments(args);
+            }
+
+            // -rewriteRoadTypes [confirm] asks to rewrite the project's road types (ADR 101, addendum); with confirm it answers Rewrite. -undo [n] follows.
+            if (Array.IndexOf(args, "-rewriteRoadTypes") >= 0 && currentSummary != null)
+            {
+                yield return null;
+                var rewriteAt = Array.IndexOf(args, "-rewriteRoadTypes");
+                var rewriteConfirm = rewriteAt + 1 < args.Length && string.Equals(args[rewriteAt + 1], "confirm", StringComparison.OrdinalIgnoreCase);
+                RunRewriteRoadTypesArgument(rewriteConfirm, int.TryParse(Argument("-undo", 1), out var rewriteUndo) ? rewriteUndo : 0);
+                yield return null;
             }
 
             var roadAt = Array.IndexOf(args, "-road");
@@ -4022,7 +4041,7 @@ namespace OmsiMapEditor.UI
                 // Driving into the joined spline or junction continues opposite to the way a road would leave it.
                 EndJoinHeadingDegrees = endJoin != null ? endJoin.OutwardHeadingDegrees + 180.0
                     : endPort != null ? endPort.OutwardHeadingDegrees + 180.0 : PathTrafficHeadingAt(end),
-                HalfWidthMeters = RoadProfileHalfWidth()
+                HalfWidthMeters = RoadProfileHalfWidth(), ReportTerrainOverRoad = !FitTerrainForRoad(), Profile = RoadProfile()
             };
             return OmsiRoadPlanner.Plan(request, roadTerrain);
         }
@@ -4046,6 +4065,12 @@ namespace OmsiMapEditor.UI
                 return null;
             var profile = RoadProfiles().Get(roadPanel.Profile);
             return profile != null && profile.RightEdge > profile.LeftEdge ? profile.RightEdge - profile.LeftEdge : (double?)null;
+        }
+
+        /// <summary>The chosen road profile, or null when there is none or it cannot be read.</summary>
+        private OmsiSplineProfile RoadProfile()
+        {
+            return roadPanel?.Profile == null || currentSummary == null ? null : RoadProfiles().Get(roadPanel.Profile);
         }
 
         /// <summary>Half the width of the chosen road profile, or null when there is none or it cannot be read.</summary>
