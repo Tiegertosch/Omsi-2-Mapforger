@@ -1082,7 +1082,7 @@ namespace OmsiMapEditor.OMSI
                 if (profile != null)
                     edge = Math.Max(edge, helper.Height + profile.EdgeHeight);
             }
-            return new OmsiShapedJunction(tile, item, outline.Contours, edge, tileSize);
+            return new OmsiShapedJunction(tile, item, outline.Contours, edge, tileSize, shapeOutlines.Surface(item.AssetPath));
         }
 
         /// <summary>

@@ -416,6 +416,11 @@ namespace OmsiMapEditor.OMSI
         /// <summary>0 none, 2 left, 3 right, as OMSI's own junctions mark turning lanes.</summary>
         public int Blinker;
 
+        /// <summary>Rise per metre at the start and the end ([path] fields 7 and 8, see <see cref="OmsiObjectPath.GradientStart"/>); 0 for flat paths.</summary>
+        public double GradientStart;
+
+        public double GradientEnd;
+
         /// <summary>The way through (<see cref="OmsiLaneConnections.Key"/>) this arc is part of, or null for other paths.</summary>
         public string WayThrough;
 

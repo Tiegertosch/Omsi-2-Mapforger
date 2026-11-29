@@ -380,7 +380,10 @@ namespace OmsiMapEditor.Tests
             var sco = piece.Model.Generated.Sco;
             Assert.AreEqual(OmsiGeneratedObjectKind.RoadPiece, OmsiGeneratedObjects.KindOf(sco));
             var read = OmsiRoadPieceDefinition.Parse(sco);
-            Assert.AreEqual(piece.Definition.Write(), read.Write());
+            // The definition written is the one given with the keys of the paths made (M1 step 6); the one given is left as it was.
+            Assert.AreEqual(piece.Model.Definition.Write(), read.Write());
+            Assert.IsEmpty(piece.Definition.PathKeys);
+            CollectionAssert.AreEqual(piece.Model.Paths.Keys, read.PathKeys);
             Assert.AreEqual(sco, read.WriteInto(sco), "writing the definition into its own .sco changes nothing");
             var scenery = OmsiSceneryObject.Parse(OmsiTextFile.Encode(sco, OmsiTextEncoding.Windows1252));
             Assert.AreEqual(3, scenery.SplineHelpers.Count);
@@ -403,7 +406,8 @@ namespace OmsiMapEditor.Tests
             Assert.Greater(Math.Abs(scenery.SplineHelpers[1].Height - scenery.SplineHelpers[0].Height), 1.0);
             Assert.AreEqual(SidePath, scenery.SplineHelpers[2].SplinePath);
             StringAssert.Contains("[collision_mesh]", sco);
-            StringAssert.DoesNotContain("[path]", sco);
+            Assert.AreEqual(piece.Model.Paths.Paths.Count, scenery.Paths.Count);
+            Assert.Greater(scenery.Paths.Count, 0);
         }
 
         [Test]

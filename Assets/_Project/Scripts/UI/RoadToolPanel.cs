@@ -50,6 +50,7 @@ namespace OmsiMapEditor.UI
         private readonly Toggle fitTerrainToggle;
         private readonly Toggle topographyToggle;
         private readonly Toggle junctionsToggle;
+        private readonly Toggle pieceToggle;
         private readonly Toggle crossingToggle;
         private readonly Toggle parkingToggle;
         private readonly IntegerField parkingListField;
@@ -136,6 +137,10 @@ namespace OmsiMapEditor.UI
             junctionsToggle = OptionControls.Switch(buildRow, "cross", "roadtool.junctions", "roadtool.junctions.tooltip", true);
             junctionsToggle.RegisterValueChangedCallback(_ => SettingsChanged?.Invoke());
             BaseMapOnly(junctionsToggle, "roadtool.junctions", "roadtool.junctions.tooltip");
+            // A T junction as a road piece with one mouth (ADR 106, M1 step 8) instead of the star junction.
+            pieceToggle = OptionControls.Switch(buildRow, "split", "roadtool.junction_piece", "roadtool.junction_piece.tooltip", true);
+            pieceToggle.RegisterValueChangedCallback(_ => SettingsChanged?.Invoke());
+            BaseMapOnly(pieceToggle, "roadtool.junction_piece", "roadtool.junction_piece.tooltip");
             crossingToggle = OptionControls.Switch(buildRow, "footprints", "roadtool.crossing", "roadtool.crossing.tooltip", false);
             crossingToggle.RegisterValueChangedCallback(change =>
             {
@@ -336,6 +341,13 @@ namespace OmsiMapEditor.UI
         /// <summary>True when roads meeting other roads should be joined with new junctions (ADR 028).</summary>
         public bool MakeJunctions => junctionsToggle.value;
 
+        /// <summary>True when a road ending on another road makes a road piece with one mouth there instead of a star junction (ADR 106).</summary>
+        public bool PieceJunctions
+        {
+            get => pieceToggle.value;
+            set => pieceToggle.value = value;
+        }
+
         /// <summary>True when a click on a road inserts a pedestrian crossing piece instead of building a road.</summary>
         public bool CrossingMode
         {
@@ -402,6 +414,12 @@ namespace OmsiMapEditor.UI
         public double? EndHeight => Number(endHeightField, double.MinValue);
 
         public double PieceLength => Number(pieceLengthField, 1.0) ?? 25.0;
+
+        /// <summary>Sets the longest piece a road is split into, in metres; for command-line checks.</summary>
+        public void SetPieceLength(double meters)
+        {
+            pieceLengthField.value = meters.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+        }
 
         /// <summary>True when a road is built beside the drawn one on its left; the same for the right.</summary>
         public bool ParallelLeft { get; private set; }

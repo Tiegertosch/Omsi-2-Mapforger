@@ -132,7 +132,10 @@ namespace OmsiMapEditor.UI
             ClearSignalTarget();
             var item = selection.Count == 1 ? selection[0] : null;
             if (item?.Tile == null || !TargetSignalJunction(item.Tile, item.Record))
-                SetStatusT("signals.status.start");
+            {
+                if (!SayPieceLocked(item?.Record, "signals"))
+                    SetStatusT("signals.status.start");
+            }
             RefreshSignalHint();
         }
 
@@ -210,7 +213,8 @@ namespace OmsiMapEditor.UI
         private bool TargetSignalJunction(OmsiTileSummary tile, OmsiObjectRecord record, bool keepDraft = false)
         {
             var sceneryObject = PrioritySceneryObject(record.AssetPath);
-            if (sceneryObject == null || OmsiJunctionPriorities.Arms(sceneryObject, null).Count < 2)
+            // A road piece has no traffic lights yet: they would be lost when it is made again (ADR 106, M1 step 8).
+            if (sceneryObject == null || OmsiJunctionPriorities.Arms(sceneryObject, null).Count < 2 || IsRoadPiece(record))
                 return false;
             var program = ReadSignalProgram(record.AssetPath, sceneryObject);
             // (a program that does not fit the object's paths is shown without its bindings)
@@ -646,7 +650,7 @@ namespace OmsiMapEditor.UI
                     if (signalJunction != null && !SignalMayLeave(new SignalExit { Kind = SignalExitKind.OtherCrossing, Payload = new SignalCrossingTarget { Tile = tile, ObjectId = record.Id } }))
                         return;
                     signalSelected = -1;
-                    if (!TargetSignalJunction(tile, record))
+                    if (!TargetSignalJunction(tile, record) && !SayPieceLocked(record, "signals"))
                         SetStatusT("signals.status.none_here");
                 }
                 return;

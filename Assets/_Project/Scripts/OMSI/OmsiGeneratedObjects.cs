@@ -385,6 +385,22 @@ namespace OmsiMapEditor.OMSI
             return Folder + "\\" + project + "\\" + folderName + "\\" + scoName;
         }
 
+        /// <summary>
+        /// Removes the folder of an object <see cref="Write"/> just made (each write makes a new folder), when what it was made for failed.
+        /// Only folders under <see cref="Folder"/> are removed.
+        /// </summary>
+        public static void Remove(string installationRoot, string assetPath)
+        {
+            if (string.IsNullOrWhiteSpace(installationRoot) || string.IsNullOrWhiteSpace(assetPath))
+                return;
+            var store = Path.GetFullPath(Path.Combine(installationRoot, Folder)) + Path.DirectorySeparatorChar;
+            var folder = Path.GetDirectoryName(Path.GetFullPath(OmsiRelativePath.Resolve(installationRoot, assetPath)));
+            if (folder == null || !folder.StartsWith(store, StringComparison.OrdinalIgnoreCase) || folder.Length <= store.Length)
+                throw new ArgumentException("Only objects made by the editor are removed: " + assetPath, nameof(assetPath));
+            if (Directory.Exists(folder))
+                Directory.Delete(folder, true);
+        }
+
         /// <summary>A file and folder name from free text: letters, digits, spaces, '-' and '_' only.</summary>
         public static string SafeName(string text, string fallback)
         {

@@ -100,6 +100,67 @@ namespace OmsiMapEditor.OMSI
     }
 
     /// <summary>
+    /// The top of an object seen from above: triangles in the object frame (x right, y forward) with a height over the object's origin at
+    /// each corner. A road piece (ADR 106) has one, so the terrain follows its slope and cant instead of a plane.
+    /// </summary>
+    public sealed class OmsiObjectSurface
+    {
+        private readonly double[] corners;
+        private readonly double[] bounds;
+
+        /// <param name="corners">Three values per corner (x, y, height), nine per triangle.</param>
+        public OmsiObjectSurface(IReadOnlyList<double> corners)
+        {
+            if (corners == null)
+                throw new ArgumentNullException(nameof(corners));
+            var count = corners.Count / 9;
+            this.corners = new double[count * 9];
+            bounds = new double[count * 4];
+            for (var index = 0; index < count * 9; index++)
+                this.corners[index] = corners[index];
+            for (var triangle = 0; triangle < count; triangle++)
+            {
+                var at = triangle * 9;
+                bounds[triangle * 4] = Math.Min(this.corners[at], Math.Min(this.corners[at + 3], this.corners[at + 6]));
+                bounds[triangle * 4 + 1] = Math.Min(this.corners[at + 1], Math.Min(this.corners[at + 4], this.corners[at + 7]));
+                bounds[triangle * 4 + 2] = Math.Max(this.corners[at], Math.Max(this.corners[at + 3], this.corners[at + 6]));
+                bounds[triangle * 4 + 3] = Math.Max(this.corners[at + 1], Math.Max(this.corners[at + 4], this.corners[at + 7]));
+            }
+        }
+
+        public int TriangleCount => corners.Length / 9;
+
+        /// <summary>
+        /// The lowest height of the surface over a point in the object frame, such as the carriageway rather than the kerb beside it; null
+        /// where no triangle lies over the point. Upright faces cover no area and do not count.
+        /// </summary>
+        public double? LowestAt(double x, double y)
+        {
+            double? lowest = null;
+            for (var triangle = 0; triangle < TriangleCount; triangle++)
+            {
+                var box = triangle * 4;
+                if (x < bounds[box] - 1e-9 || y < bounds[box + 1] - 1e-9 || x > bounds[box + 2] + 1e-9 || y > bounds[box + 3] + 1e-9)
+                    continue;
+                var at = triangle * 9;
+                double ax = corners[at], ay = corners[at + 1], bx = corners[at + 3], by = corners[at + 4], cx = corners[at + 6], cy = corners[at + 7];
+                var area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+                if (Math.Abs(area) < 1e-9)
+                    continue;
+                var u = ((bx - x) * (cy - y) - (cx - x) * (by - y)) / area;
+                var v = ((cx - x) * (ay - y) - (ax - x) * (cy - y)) / area;
+                var w = 1.0 - u - v;
+                if (u < -1e-9 || v < -1e-9 || w < -1e-9)
+                    continue;
+                var height = u * corners[at + 2] + v * corners[at + 5] + w * corners[at + 8];
+                if (!lowest.HasValue || height < lowest.Value)
+                    lowest = height;
+            }
+            return lowest;
+        }
+    }
+
+    /// <summary>
     /// A junction object the terrain is fitted to: its footprint from above in the object frame, its carriageway on the
     /// object's plane and the height of its kerbs above that plane.
     /// </summary>
@@ -114,9 +175,12 @@ namespace OmsiMapEditor.OMSI
         private readonly double cosPitch;
         private readonly double sinBank;
         private readonly IReadOnlyList<OmsiMapPoint[]> contours;
+        private readonly OmsiObjectSurface surface;
 
-        public OmsiShapedJunction(OmsiTileSummary tile, OmsiObjectRecord item, IReadOnlyList<OmsiMapPoint[]> contours, double edgeHeight, double tileSizeMeters)
+        public OmsiShapedJunction(OmsiTileSummary tile, OmsiObjectRecord item, IReadOnlyList<OmsiMapPoint[]> contours, double edgeHeight, double tileSizeMeters,
+            OmsiObjectSurface surface = null)
         {
+            this.surface = surface;
             if (tile == null)
                 throw new ArgumentNullException(nameof(tile));
             Object = item ?? throw new ArgumentNullException(nameof(item));
@@ -177,6 +241,10 @@ namespace OmsiMapEditor.OMSI
             outside = inside ? -nearest : nearest;
             // The same turns as the object: bank lifts its right side, then pitch lowers its front.
             planeHeight = height + localX * sinBank * cosPitch - localY * sinPitch;
+            // A road piece follows the main road's slope and cant: where its surface lies over the point, its lowest top counts instead.
+            var top = surface?.LowestAt(localX, localY);
+            if (top.HasValue && sinPitch == 0.0 && sinBank == 0.0)
+                planeHeight = height + top.Value;
             return true;
         }
 

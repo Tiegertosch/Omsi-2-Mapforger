@@ -1723,6 +1723,12 @@ namespace OmsiMapEditor.UI
                     roadPanel.ParkingMode = true;
                 if (roadPanel != null && Enum.TryParse<OmsiRoadShape>(Argument("-roadShape", 1) ?? string.Empty, true, out var roadShape))
                     roadPanel.SetShape(roadShape);
+                // -roadPieceLength metres: the longest piece a road is split into (a junction piece needs about 35 m of one spline).
+                if (roadPanel != null && double.TryParse(Argument("-roadPieceLength", 1), NumberStyles.Float, CultureInfo.InvariantCulture, out var pieceLength))
+                    roadPanel.SetPieceLength(pieceLength);
+                // -roadPiece on|off: a T junction as a road piece with one mouth (ADR 106) or as a star junction.
+                if (roadPanel != null && Argument("-roadPiece", 1) is string pieceSwitch)
+                    roadPanel.PieceJunctions = !string.Equals(pieceSwitch, "off", StringComparison.OrdinalIgnoreCase);
                 var roadSnap = Argument("-roadSnap", 1);
                 if (roadPanel != null && roadSnap != null)
                 {
@@ -1772,6 +1778,9 @@ namespace OmsiMapEditor.UI
                     }
                 }
             }
+
+            // -selectPiece, -pieceCorner, -pieceLayer and -pieceKind work on the road piece the road tool made (ADR 106, M1 step 8).
+            RunPieceArguments(args);
 
             if (Array.IndexOf(args, "-refitTerrain") >= 0)
             {
@@ -4071,9 +4080,18 @@ namespace OmsiMapEditor.UI
                 ignore.Add(endJoin.Spline.Id);
             if (endJoin == null && endPort == null)
                 tee = OmsiRoadJunctions.RoadAt(currentSummary, profiles, target.X, target.Y);
+            passingRoads.Clear();
             foreach (var crossing in OmsiRoadJunctions.Crossings(currentSummary, profiles, plan, 1.0, ignore))
+            {
+                // A road 3 m and more above or below the other passes over or under it: no crossroads there (ADR 106).
+                if (crossing.HeightVerdict == OmsiJunctionHeightVerdict.PassesOverOrUnder)
+                {
+                    passingRoads.Add(crossing);
+                    continue;
+                }
                 if (tee == null || crossing.Road.Spline.Id != tee.Spline.Id || crossing.Along < plan.LengthMeters - TeeReachMeters)
                     crossings.Add(crossing);
+            }
         }
 
         /// <summary>
@@ -4398,6 +4416,9 @@ namespace OmsiMapEditor.UI
             var crossedIds = new List<int>();
             var lastParallelEnds = new Dictionary<int, KeyValuePair<int, bool>>(parallelEnds);
             var parts = new List<OmsiSplineChange>();
+            pieceBuilt = null;
+            pieceBuiltPlan = null;
+            pieceRefused = null;
             if (!BuildAcross(roadStart, roadStartHeading, roadStartHeight, roadStartJoin?.Spline.Id, roadStartJoin?.AtEnd ?? false, target, endJoin?.Spline.Id,
                     endJoin?.AtEnd ?? false, endPort, endsOnRoad, steps, junctionIds, crossedIds, parts, out var tee, out var teeJunction))
                 return;
@@ -4407,8 +4428,19 @@ namespace OmsiMapEditor.UI
             {
                 PushSteps(steps, DescribeJunctions(junctionIds.Count, true));
                 EndRoad();
-                SetStatus(Loc.T("roadbuild.status.tee", ("hasCrossed", crossedIds.Count > 0 ? "yes" : "no"), ("splines", DescribeSplines(crossedIds)), ("spline", tee.Spline.Id),
-                    ("junction", teeJunction.Id), ("note", parallelNote)));
+                SetStatus(pieceBuilt != null
+                    ? PieceBuiltStatus() + parallelNote
+                    : Loc.T("roadbuild.status.tee", ("hasCrossed", crossedIds.Count > 0 ? "yes" : "no"), ("splines", DescribeSplines(crossedIds)), ("spline", tee.Spline.Id),
+                        ("junction", teeJunction.Id), ("note", parallelNote)));
+                return;
+            }
+            if (pieceRefused != null)
+            {
+                // The road ends on a road it passes over or under: built, joined to nothing.
+                PushSteps(steps, junctionIds.Count > 0 ? DescribeJunctions(junctionIds.Count, false) : Loc.T("roadpiece.step.passes", ("id", pieceRefused.Spline.Id)));
+                EndRoad();
+                SetStatus(Loc.T("roadpiece.status.passes", ("id", pieceRefused.Spline.Id), ("difference", Math.Abs(pieceRefused.HeightDifference)),
+                    ("direction", pieceRefused.HeightDifference > 0.0 ? "over" : "under")) + parallelNote);
                 return;
             }
             PushSteps(steps, DescribeJunctions(junctionIds.Count, false));
@@ -4506,6 +4538,28 @@ namespace OmsiMapEditor.UI
 
             tee = endsOnRoad && endJoin == null && endPort == null ? OmsiRoadJunctions.RoadAt(currentSummary, profiles, target.X, target.Y) : null;
             var lastStartJoin = StartJoin();
+            if (tee != null && UsePieceForTee)
+            {
+                // A T junction as a road piece with one mouth (ADR 106, M1 step 8): the road is built from the piece's port outwards.
+                if (startJoinId.HasValue && lastStartJoin == null)
+                {
+                    FailJunctions(steps, Loc.T("roadbuild.fail.changed"));
+                    return false;
+                }
+                switch (BuildPieceAtTee(start, startHeading, startHeight, lastStartJoin, target, tee, steps, parts, out var pieceRecord))
+                {
+                    case PieceTee.Built:
+                        teeJunction = pieceRecord;
+                        return true;
+                    case PieceTee.Failed:
+                        FailJunctionAt(steps, tee.Spline.Id, junctionIds.Count - built);
+                        return false;
+                    default:
+                        // The roads are too far apart in height to join: the road is built on without a junction.
+                        tee = null;
+                        break;
+                }
+            }
             if (tee != null)
             {
                 var chain = OmsiSplineChain.Around(currentSummary, tee.Tile, tee.Spline, 1.0);
@@ -4622,8 +4676,12 @@ namespace OmsiMapEditor.UI
                 ignore.Add(endJoin.Spline.Id);
             var tee = endsOnRoad ? OmsiRoadJunctions.RoadAt(currentSummary, profiles, target.X, target.Y) : null;
             foreach (var crossing in OmsiRoadJunctions.Crossings(currentSummary, profiles, plan, 1.0, ignore))
+            {
+                if (crossing.HeightVerdict == OmsiJunctionHeightVerdict.PassesOverOrUnder)
+                    continue;
                 if (tee == null || crossing.Road.Spline.Id != tee.Spline.Id || crossing.Along < plan.LengthMeters - TeeReachMeters)
                     return crossing;
+            }
             return null;
         }
 
@@ -4823,7 +4881,8 @@ namespace OmsiMapEditor.UI
             if (shallow != null)
                 meets += Loc.T("roadbuild.meets.shallow", ("id", shallow.Road.Spline.Id));
             if (tee != null)
-                meets += Loc.T("roadbuild.meets.tee", ("id", tee.Spline.Id));
+                meets += UsePieceForTee ? PieceMeetsText(plan, tee) : Loc.T("roadbuild.meets.tee", ("id", tee.Spline.Id));
+            meets += CrossingHeightNote(crossings) + PassingRoadsNote();
             if (meets.Length == 0 && (NeedsTransition(roadStartJoin, false) || NeedsTransition(endJoin, true)))
                 meets = Loc.T("roadbuild.meets.transition");
             var besides = string.Empty;
@@ -4959,6 +5018,9 @@ namespace OmsiMapEditor.UI
                     ? ParallelPlans(plan)
                     : null;
                 roundCorners = false;
+                // Crossroads 0.5 m and more off the road's height, and roads it passes over or under, are told after the status of the build (ADR 106).
+                var heightNote = CrossingHeightNote(crossings);
+                var passingNote = PassingRoadsNote();
                 try
                 {
                     if (tee != null || crossings.Count > 0)
@@ -4970,6 +5032,8 @@ namespace OmsiMapEditor.UI
                 {
                     roundCorners = true;
                 }
+                if ((heightNote.Length > 0 || passingNote.Length > 0 && pieceBuilt == null) && statusLabel != null)
+                    SetStatus(statusLabel.text + heightNote + (pieceBuilt == null ? passingNote : string.Empty));
                 // When a part failed, the corner was taken back with it; the road goes on from where it was.
                 if (corner != null && corner.Count > 0 && !SplineExists(((OmsiSplineChange)corner[corner.Count - 1]).SplineIds[0]))
                     RestoreRoadStart(before);
@@ -5713,6 +5777,8 @@ namespace OmsiMapEditor.UI
         /// <param name="select">The new selection, or null to keep the current one.</param>
         private void RefreshAfterChange(IEnumerable<MapSelectionItem> select)
         {
+            // A road piece preview and what was read of pieces belong to the working copy as it was.
+            ForgetPiecePlans();
             if (select != null)
             {
                 var items = new List<MapSelectionItem>(select);
@@ -7078,6 +7144,7 @@ namespace OmsiMapEditor.UI
 
             var step = from[from.Count - 1];
             from.RemoveAt(from.Count - 1);
+            ForgetPiecePlans();
             if (step.TileChange != null)
             {
                 StepTile(step, from, to, undo);
@@ -9759,6 +9826,8 @@ namespace OmsiMapEditor.UI
             if (!EditingVariant)
                 AddBusStopGroup(editor, holdingTile, item);
             AddJunctionDetails(editor, item);
+            if (!EditingVariant)
+                AddPieceGroup(editor, holdingTile, item);
             // Taking off attached objects works on the base map's tiles only.
             AddAttachedObjects(editor, item, CanEdit);
 

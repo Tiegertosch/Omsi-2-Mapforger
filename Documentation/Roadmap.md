@@ -135,9 +135,9 @@ Ersetzt das Sternmodell der Kreuzungen durch Bausteine. Fälle A1–A3, B1–B2,
   - [ ] M1.3 – Stückdefinition als Freitext in der `.sco`, Weiche `KindOf` (umgesetzt, Prüfung offen; 27. November 2026; `OmsiRoadPiece.cs`, ADR 106, Nachtrag M1 Schritt 3)
   - [ ] M1.4 – Mündungsgeometrie: Ecken, Schichtverhalten, Flächen, Warnungen (umgesetzt, Prüfung offen; 27. November 2026; `OmsiRoadPieceLayout.cs`, ADR 106, Nachtrag M1 Schritt 4 und dessen Entscheidung des Projektinhabers)
   - [ ] M1.5 – Meshes, UV, Bordsteine, Höhe im Arm, Generator, Geländeloch (umgesetzt, Prüfung offen; 27. November 2026; `OmsiRoadPieceGenerator.cs`, ADR 106, Nachtrag M1 Schritt 5; Ergänzungen 28. November 2026: Mündungstextur `OmsiMarkingFreeRange`, Review-Korrekturen, Nahtkorrektur; Geländeloch in openOMSI unklar, Geländeanpassung in M1.7; Offen-Liste im Nachtrag)
-  - [ ] M1.6 – Pfade, stabile Schlüssel, Abbildung für Regeln und `.ttr`, Höhen- und Artprüfung
-  - [ ] M1.7 – Einsetzen: Plan, Schnitt, Höhenfilter (3 m und 0,5 m), ein Undo, Chrono
-  - [ ] M1.8 – Oberfläche: Schalter, Stück-Inspector, Griffe, Warnungen, Werkzeugweichen, Sprachen, `CommandLine.md`
+  - [ ] M1.6 – Pfade, stabile Schlüssel, Abbildung für Regeln und `.ttr`, Höhen- und Artprüfung (umgesetzt, Prüfung offen; 28. November 2026; `OmsiRoadPiecePaths.cs`, `OmsiPathKeys.cs`, ADR 106, Nachtrag M1 Schritt 6)
+  - [ ] M1.7 – Einsetzen: Plan, Schnitt, Höhenfilter (3 m und 0,5 m), ein Undo, Chrono (umgesetzt, Prüfung offen; 28. November 2026; `OmsiRoadPieceInsertion.cs`, `OmsiMapSessionRoadPieces.cs`, ADR 106, Nachtrag M1 Schritt 7; Stück nur innerhalb eines Splines, Geländeanpassung über die Oberfläche des Stücks)
+  - [ ] M1.8 – Oberfläche: Schalter im Straßenwerkzeug, Vorschau, Stück-Inspector (Ecken, Schichtverhalten, Schichtart), Neuerzeugen mit einem Undo, Befunde, Werkzeugweichen (Markierungen, Fahrstreifen/Überwege und Ampeln gesperrt), Sprachen, `CommandLine.md` (umgesetzt, Prüfung offen; 28. November 2026; `EditorShellRoadPieces.cs`, `EditorShellRoadPieceInspector.cs`, `OmsiRoadPieceEditing.cs`, ADR 106, Nachtrag M1 Schritt 8; offen: Griffe auf der Karte, Lage/Winkel/Seite ändern, Fahrstreifen für Stücke, spitze Winkel unter 45° auf breiten Gehwegen, Stücke über Splinestöße)
   - [ ] M1.9 – Prüfung: Player-Build, Bremerhaven A1–A3 beim Projektinhaber, openOMSI-Fahrt, Doku
 - [ ] M2 – Mehrere Einmündungen gegenüber oder hintereinander (Fälle B1, C2)
 - [ ] M3 – Spurplan entlang jeder Straße mit Spurarten: Verbreiterung, Abbiegespuren, Busbuchten, Mittelstreifen, Versatz (Fälle B2, C1)

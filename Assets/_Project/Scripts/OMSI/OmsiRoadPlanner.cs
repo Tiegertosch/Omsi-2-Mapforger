@@ -178,6 +178,12 @@ namespace OmsiMapEditor.OMSI
         /// in OMSI as here, and is reported.
         /// </summary>
         public double? HalfWidthMeters { get; set; }
+
+        /// <summary>A separate request with the same values, to change without changing this one.</summary>
+        public OmsiRoadRequest Copy()
+        {
+            return (OmsiRoadRequest)MemberwiseClone();
+        }
     }
 
     /// <summary>A road as it would be built: its pieces, where it ends and what should be checked.</summary>
@@ -482,7 +488,7 @@ namespace OmsiMapEditor.OMSI
         }
 
         /// <summary>The tangent arc from a point with a heading to an end point, as a piece without heights.</summary>
-        private static OmsiSplinePiece Arc(double startX, double startY, double headingDegrees, double endX, double endY)
+        internal static OmsiSplinePiece Arc(double startX, double startY, double headingDegrees, double endX, double endY)
         {
             TangentArc(startX, startY, headingDegrees, endX, endY, out var length, out var radius, out _);
             return new OmsiSplinePiece { StartX = startX, StartY = startY, HeadingDegrees = headingDegrees, LengthMeters = length, RadiusMeters = radius };
@@ -654,7 +660,7 @@ namespace OmsiMapEditor.OMSI
             return Math.Sqrt(Square(x2 - x1) + Square(y2 - y1));
         }
 
-        private static double EndHeading(OmsiSplinePiece piece)
+        internal static double EndHeading(OmsiSplinePiece piece)
         {
             return piece.RadiusMeters == 0.0 ? piece.HeadingDegrees : piece.HeadingDegrees + piece.LengthMeters / piece.RadiusMeters * 180.0 / Math.PI;
         }

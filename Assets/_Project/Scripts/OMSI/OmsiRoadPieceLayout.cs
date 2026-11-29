@@ -223,6 +223,13 @@ namespace OmsiMapEditor.OMSI
         /// </summary>
         public Func<double, double, double, double, OmsiRoadPieceParallelLine> Parallel { get; internal set; }
 
+        /// <summary>
+        /// For the parts of a layer running across the mouth (<see cref="OmsiLayerBehaviour.ContinuesAcross"/>): how far the layer is moved away
+        /// from the main road's centre at a station s, in metres of t as the main spline shows it (negative on the left); 0 without setback.
+        /// Paths in the layer follow it (M1 step 6). Null for other shapes.
+        /// </summary>
+        public Func<double, double> Shift { get; internal set; }
+
         public override string ToString()
         {
             return Role + " " + OmsiCrossSectionLayers.Word(Kind) + " " + LayerIndex.ToString(CultureInfo.InvariantCulture) + " " + Part +
@@ -1326,7 +1333,8 @@ namespace OmsiMapEditor.OMSI
 
                 OmsiRoadPieceShape Part(OmsiRoadPieceShapePart part, bool? up) => new OmsiRoadPieceShape
                 {
-                    Role = OmsiRoadPieceShapeRole.MainLayer, Part = part, Kind = layer.Kind, LayerIndex = layer.Index, Behaviour = OmsiLayerBehaviour.ContinuesAcross, Upstream = up
+                    Role = OmsiRoadPieceShapeRole.MainLayer, Part = part, Kind = layer.Kind, LayerIndex = layer.Index, Behaviour = OmsiLayerBehaviour.ContinuesAcross, Upstream = up,
+                    Shift = station => sigma * offset(station - mouthStation)
                 };
 
                 var before = new List<double[]>();

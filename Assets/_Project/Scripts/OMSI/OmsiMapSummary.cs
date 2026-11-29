@@ -332,6 +332,12 @@ namespace OmsiMapEditor.OMSI
 
         internal double ScaleStartMeters { get; set; }
 
+        /// <summary>A copy of the record that does not change when the map is read anew, such as for planning on the spline as it was.</summary>
+        internal OmsiSplineRecord Clone()
+        {
+            return (OmsiSplineRecord)MemberwiseClone();
+        }
+
         /// <summary>
         /// The share of the whole spline a scale-by-length texture has reached after <paramref name="distance"/> metres of this record:
         /// distance over length, or for a section (<see cref="ScaleLengthMeters"/>) its start plus distance over the whole spline's length.

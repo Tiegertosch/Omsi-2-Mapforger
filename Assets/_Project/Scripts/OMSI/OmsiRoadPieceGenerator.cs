@@ -30,6 +30,12 @@ namespace OmsiMapEditor.OMSI
         /// <summary>Connection points: the piece's start, its end and the port of the mouth, in this order.</summary>
         public List<OmsiRoadPieceConnection> Connections { get; } = new List<OmsiRoadPieceConnection>();
 
+        /// <summary>The piece's paths with their keys and where the paths of the piece before went (M1 step 6).</summary>
+        public OmsiRoadPiecePaths Paths { get; internal set; }
+
+        /// <summary>The definition as written into the .sco: the one given, with the path keys in their new order.</summary>
+        public OmsiRoadPieceDefinition Definition { get; internal set; }
+
         /// <summary>The mouth's carriageway as laid out: triangles of piece-local plan points (x0, y0, x1, y1, x2, y2), counter-clockwise.</summary>
         public List<double[]> MouthTriangles { get; } = new List<double[]>();
 
@@ -46,8 +52,8 @@ namespace OmsiMapEditor.OMSI
     /// the main road's section exactly as the spline draws it from s0 to s1 (all strips and textures, texture coordinates continuing
     /// the chain), with the layers on the mouth's side cut to the layout's shapes; the mouth's carriageway; the side road's arm in its
     /// cross-section up to the port; kerb faces and closed ends where heights differ; connection points at both ends and at the port;
-    /// the piece's definition as free text in the .sco. Nothing is written to disk here; <see cref="OmsiGeneratedObjectStore.Write"/> does.
-    /// Paths come with step 6 through <c>paths</c>.
+    /// the piece's definition as free text in the .sco; its AI paths (<see cref="OmsiRoadPiecePaths"/>, step 6) in the order of their stable keys.
+    /// Nothing is written to disk here; <see cref="OmsiGeneratedObjectStore.Write"/> does.
     /// </summary>
     public static class OmsiRoadPieceGenerator
     {
@@ -68,7 +74,7 @@ namespace OmsiMapEditor.OMSI
         /// user's kinds of the definition) and builds the piece.
         /// </summary>
         public static OmsiRoadPieceModel Build(OmsiRoadPieceDefinition definition, byte[] mainSli, byte[] sideSli, OmsiSplineRecord mainSpline,
-            OmsiSplineRecord sideSpline = null, string friendlyName = null, IEnumerable<OmsiJunctionPath> paths = null, Func<string, byte[]> readTexture = null)
+            OmsiSplineRecord sideSpline = null, string friendlyName = null, ICollection<string> connections = null, Func<string, byte[]> readTexture = null)
         {
             if (definition == null)
                 throw new ArgumentNullException(nameof(definition));
@@ -85,18 +91,20 @@ namespace OmsiMapEditor.OMSI
             var sideProfile = OmsiSplineProfile.Parse(sideSli, mouth.ProfilePath ?? string.Empty);
             var mainLayers = OmsiCrossSectionLayers.Classify(mainProfile, OmsiRoadTypeStore.Read(mainSli), mainSpline.IsMirrored, definition.MainKinds);
             var sideLayers = OmsiCrossSectionLayers.Classify(sideProfile, OmsiRoadTypeStore.Read(sideSli), mouth.Mirrored, definition.SideKinds);
-            return Build(definition, mainProfile, mainLayers, sideProfile, sideLayers, mainSpline, sideSpline, friendlyName, paths, readTexture);
+            return Build(definition, mainProfile, mainLayers, sideProfile, sideLayers, mainSpline, sideSpline, friendlyName, connections, readTexture);
         }
 
         /// <summary>
         /// Builds the piece. <paramref name="mainLayers"/> and <paramref name="sideLayers"/> are the profiles classified as the splines show
-        /// them; <paramref name="paths"/> are written as [path] sections (step 6), none when null. <paramref name="readTexture"/> reads a
+        /// them; <paramref name="connections"/> picks the turns between main and side road by lane connection key (<see cref="OmsiRoadPiecePaths.Build"/>),
+        /// null makes all of them. The path keys of <paramref name="definition"/> are the order of the piece before; the model's
+        /// <see cref="OmsiRoadPieceModel.Paths"/> says where its paths went. <paramref name="readTexture"/> reads a
         /// texture by its path relative to the installation (null when missing); with it the mouth repeats only the marking-free part of
         /// the carriageway's texture (<see cref="OmsiMarkingFreeRange"/>), without it the mouth lays the texture as the lanes do.
         /// </summary>
         public static OmsiRoadPieceModel Build(OmsiRoadPieceDefinition definition, OmsiSplineProfile mainProfile, OmsiCrossSectionLayers mainLayers,
             OmsiSplineProfile sideProfile, OmsiCrossSectionLayers sideLayers, OmsiSplineRecord mainSpline, OmsiSplineRecord sideSpline = null,
-            string friendlyName = null, IEnumerable<OmsiJunctionPath> paths = null, Func<string, byte[]> readTexture = null)
+            string friendlyName = null, ICollection<string> connections = null, Func<string, byte[]> readTexture = null)
         {
             if (definition == null)
                 throw new ArgumentNullException(nameof(definition));
@@ -135,7 +143,15 @@ namespace OmsiMapEditor.OMSI
             builder.Run();
             if (model.Errors.Count > 0)
                 return model;
-            model.Generated = builder.Write(friendlyName, paths);
+            var paths = OmsiRoadPiecePaths.Build(layout, definition, mainProfile, mainLayers, sideProfile, sideLayers, connections);
+            model.Paths = paths;
+            model.Warnings.AddRange(paths.Warnings);
+            // The definition given stays as it is; the one written carries the new order of the path keys.
+            var written = OmsiRoadPieceDefinition.Parse(definition.Write());
+            written.PathKeys.Clear();
+            written.PathKeys.AddRange(paths.Keys);
+            model.Definition = written;
+            model.Generated = builder.Write(friendlyName, written, paths.Paths);
             return model;
         }
 
@@ -1516,7 +1532,7 @@ namespace OmsiMapEditor.OMSI
                 return Math.Abs(result - 360.0) < 1e-9 ? 0.0 : result;
             }
 
-            public OmsiGeneratedObject Write(string friendlyName, IEnumerable<OmsiJunctionPath> paths)
+            public OmsiGeneratedObject Write(string friendlyName, OmsiRoadPieceDefinition written, IEnumerable<OmsiJunctionPath> paths)
             {
                 var generated = new OmsiGeneratedObject { Model = OmsiXWriter.Write(meshes) };
                 generated.Textures.AddRange(textures);
@@ -1526,7 +1542,7 @@ namespace OmsiMapEditor.OMSI
                 var sco = new StringBuilder();
                 sco.Append("Made by OMSI MapWorks: a road piece in the profile ").Append((definition.ProfilePath ?? string.Empty).Trim())
                     .Append(" with one mouth.\r\n");
-                sco.Append(definition.Write());
+                sco.Append(written.Write());
                 sco.Append("\r\n");
                 Block(sco, "friendlyname", string.IsNullOrWhiteSpace(friendlyName) ? "Road piece" : friendlyName.Trim());
                 Block(sco, "groups", "1", "Mapforge");
@@ -1540,9 +1556,9 @@ namespace OmsiMapEditor.OMSI
                     foreach (var path in paths)
                     {
                         Block(sco, "path", OmsiXWriter.Number(path.X), OmsiXWriter.Number(path.Y), OmsiXWriter.Number(path.Height),
-                            OmsiXWriter.Number(path.HeadingDegrees), OmsiXWriter.Number(path.RadiusMeters), OmsiXWriter.Number(path.LengthMeters), "0", "0",
-                            path.Kind.ToString(CultureInfo.InvariantCulture), OmsiXWriter.Number(path.Width), path.Direction.ToString(CultureInfo.InvariantCulture),
-                            path.Blinker.ToString(CultureInfo.InvariantCulture));
+                            OmsiXWriter.Number(path.HeadingDegrees), OmsiXWriter.Number(path.RadiusMeters), OmsiXWriter.Number(path.LengthMeters),
+                            OmsiXWriter.Number(path.GradientStart), OmsiXWriter.Number(path.GradientEnd), path.Kind.ToString(CultureInfo.InvariantCulture),
+                            OmsiXWriter.Number(path.Width), path.Direction.ToString(CultureInfo.InvariantCulture), path.Blinker.ToString(CultureInfo.InvariantCulture));
                         if (path.Kind == OmsiSplineCategories.RailLane)
                             Block(sco, "rail_enh", OmsiRoadTypeWriter.StreetTrack);
                     }

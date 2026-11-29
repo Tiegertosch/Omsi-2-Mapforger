@@ -186,7 +186,10 @@ namespace OmsiMapEditor.UI
             ClearMarkingTarget();
             var item = selection.Count == 1 ? selection[0] : null;
             if (item?.Tile == null || !TargetMarkingJunction(item.Tile, item.Record))
-                SetStatusT("markings.status.start");
+            {
+                if (!SayPieceLocked(item?.Record, "markings"))
+                    SetStatusT("markings.status.start");
+            }
             else
                 KeepMarkingJunctionClear();
         }
@@ -887,7 +890,7 @@ namespace OmsiMapEditor.UI
             markingArrow = -1;
             markingOptions.ShowLine(null, null);
             UpdateMarkingPreview();
-            if (markingJunction == null)
+            if (markingJunction == null && !(RoadPieceAt(point, out var pieceHere) && SayPieceLocked(pieceHere, "markings")))
                 SetStatusT("markings.status.only_made");
         }
 
