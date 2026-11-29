@@ -70,6 +70,15 @@ namespace OmsiMapEditor.OMSI
         private const double RaisedRise = OmsiCrossSectionLayers.KerbRise;
 
         /// <summary>
+        /// How far the piece's surfaces reach past each of its ends and past the port, under the adjoining spline, so the two meshes overlap
+        /// instead of meeting edge to edge (a raster crack shows between them otherwise). Connection points and paths stay at the ends.
+        /// </summary>
+        public const double EndOverlap = 0.015;
+
+        /// <summary>How far the overlap sinks towards its far edge, so it lies under the adjoining spline instead of fighting it for depth.</summary>
+        public const double EndOverlapDrop = 0.001;
+
+        /// <summary>
         /// Classifies both profiles as the splines show them (main mirrored with its spline, side as the mouth says, with the
         /// user's kinds of the definition) and builds the piece.
         /// </summary>
@@ -188,6 +197,22 @@ namespace OmsiMapEditor.OMSI
             };
         }
 
+        /// <summary>
+        /// Whether a strip faces up and so gets an end lip: none of its segments is steeper than 45 degrees. Side faces such as a kerb
+        /// or the pavement's outer face would stand out of the adjoining spline's face by the lip's drop and show a notch.
+        /// </summary>
+        internal static bool LipsOver(OmsiProfileStrip strip)
+        {
+            for (var index = 1; index < strip.Points.Count; index++)
+            {
+                var across = Math.Abs(strip.Points[index].X - strip.Points[index - 1].X);
+                var up = Math.Abs(strip.Points[index].Height - strip.Points[index - 1].Height);
+                if (up > across)
+                    return false;
+            }
+            return strip.Points.Count > 1;
+        }
+
         // ---- Builder ----
 
         /// <summary>How one layer's texture lies across and along it: u by t, v by s, as the layer's widest strip lays it.</summary>
@@ -262,6 +287,8 @@ namespace OmsiMapEditor.OMSI
                 MainSection();
                 MouthSurface();
                 ArmStrips();
+                EndLip(true);
+                EndLip(false);
                 Connections();
             }
 
@@ -936,17 +963,25 @@ namespace OmsiMapEditor.OMSI
                             continue;
                         var mesh = MeshFor(texture, "arm");
                         var first = mesh.Positions.Count / 3;
-                        for (var step = 0; step <= count; step++)
+                        // One row more past the port (EndOverlap), carried on from the port's row and sinking, under the side spline.
+                        for (var step = 0; step <= count + 1; step++)
                         {
-                            var distance = arm.Start + (arm.Length - arm.Start) * step / count;
+                            var lip = step > count;
+                            var distance = lip ? arm.Length + EndOverlap : arm.Start + (arm.Length - arm.Start) * step / count;
                             foreach (var point in new[] { left, right })
                             {
-                                ArmPoint(distance, point.X, out var x, out var y);
+                                ArmPoint(lip ? arm.Length : distance, point.X, out var x, out var y);
                                 var h = layout.HeightAt(x, y, layout.BaseHeight + point.Height - layout.SideRoadHeight, point.Height);
+                                if (lip)
+                                {
+                                    x += arm.DirectionX * EndOverlap;
+                                    y += arm.DirectionY * EndOverlap;
+                                    h += PortGradient() * EndOverlap - EndOverlapDrop;
+                                }
                                 Vertex(mesh, x, y, h, point.U, ArmV(texture, left.VPerMeter, right.VPerMeter, point.VPerMeter, distance));
                             }
                         }
-                        for (var step = 0; step < count; step++)
+                        for (var step = 0; step <= count; step++)
                         {
                             var a = first + step * 2;
                             mesh.Triangles.AddRange(new[] { a, a + 2, a + 1, a + 1, a + 2, a + 3 });
@@ -974,6 +1009,9 @@ namespace OmsiMapEditor.OMSI
                 var whole = leftVPerMeter == rightVPerMeter ? Math.Floor(leftVPerMeter * offset * sideMirror) : 0.0;
                 return vPerMeter * (distance - arm.Length + offset) * sideMirror - whole;
             }
+
+            /// <summary>The side road's rise per metre where it leaves the port (without a side spline the one the arm hands on).</summary>
+            private double PortGradient() => (sideSpline == null ? layout.Arm.PortGradientPercent : sideSpline.GradientAtPercent(0.0)) / 100.0;
 
             /// <summary>Piece-local plan point of the arm at a distance along its axis and t right of the side road.</summary>
             private void ArmPoint(double distance, double t, out double x, out double y)
@@ -1172,7 +1210,54 @@ namespace OmsiMapEditor.OMSI
                 if (to - from < 0.01 || strips.Count == 0)
                     return;
                 var section = Section(mainSpline, frame.StartDistance + from, frame.StartDistance + to);
-                var profile = mainProfile.WithStrips(strips.Contains);
+                Surfaces(section, mainProfile.WithStrips(strips.Contains));
+            }
+
+            /// <summary>
+            /// A short straight lip of all the main road's strips beyond one end of the piece (<see cref="EndOverlap"/>), in the cross-section,
+            /// gradient, cant and skew there, its texture coordinates running on: it slips under the adjoining spline, sinking by
+            /// <see cref="EndOverlapDrop"/> towards its far edge, so no crack opens between the two meshes. Its near edge is the piece's end.
+            /// </summary>
+            private void EndLip(bool atStart)
+            {
+                var distance = frame.StartDistance + (atStart ? 0.0 : frame.Length);
+                OmsiMapGeometry.GetLocalFrameAt(mainSpline, distance, out var end, out var heading);
+                var headingDegrees = heading * 180.0 / Math.PI;
+                var height = mainSpline.HeightAt(distance);
+                var gradient = mainSpline.GradientAtPercent(distance);
+                var cant = mainSpline.CantAtPercent(distance);
+                double? skew = null;
+                if (mainSpline.SkewStart.HasValue || mainSpline.SkewEnd.HasValue)
+                {
+                    var share = mainSpline.LengthMeters > 0.0 ? distance / mainSpline.LengthMeters : 0.0;
+                    skew = (mainSpline.SkewStart ?? 0.0) * (1.0 - share) + (mainSpline.SkewEnd ?? 0.0) * share;
+                }
+                double startX = end.X, startY = end.Y;
+                if (atStart)
+                {
+                    // The lip's start lies the overlap back along the road: walk a straight line from the end the other way.
+                    var back = new OmsiSplineRecord { LocalX = end.X, LocalY = end.Y, HeadingDegrees = headingDegrees + 180.0, LengthMeters = EndOverlap };
+                    OmsiMapGeometry.GetLocalFrameAt(back, EndOverlap, out var behind, out _);
+                    startX = behind.X;
+                    startY = behind.Y;
+                }
+                var from = atStart ? distance - EndOverlap : distance;
+                var climb = gradient / 100.0 * EndOverlap;
+                var lip = new OmsiSplineRecord
+                {
+                    AssetPath = mainSpline.AssetPath, Id = mainSpline.Id, LocalX = startX, LocalY = startY, HeadingDegrees = headingDegrees,
+                    LengthMeters = EndOverlap, RadiusMeters = 0.0,
+                    Height = atStart ? height - climb - EndOverlapDrop : height, EndHeight = atStart ? height : height + climb - EndOverlapDrop,
+                    GradientStartPercent = gradient, GradientEndPercent = gradient, CantStartPercent = cant, CantEndPercent = cant, SkewStart = skew, SkewEnd = skew,
+                    IsSplineH = true, IsMirrored = mainSpline.IsMirrored, ChainOffset = chain + from, AlignsTerrain = mainSpline.AlignsTerrain,
+                    ScaleLengthMeters = mainSpline.ScaleLengthMeters ?? mainSpline.LengthMeters, ScaleStartMeters = mainSpline.ScaleStartMeters + from
+                };
+                Surfaces(lip, mainProfile.WithStrips(index => LipsOver(mainProfile.Strips[index])));
+            }
+
+            /// <summary>The surfaces of a spline in the main road's tile, moved into the piece's frame.</summary>
+            private void Surfaces(OmsiSplineRecord section, OmsiSplineProfile profile)
+            {
                 foreach (var surface in OmsiSplineSurface.Build(section, profile, true))
                 {
                     var mesh = MeshFor(profile.Textures[surface.TextureIndex], "main");

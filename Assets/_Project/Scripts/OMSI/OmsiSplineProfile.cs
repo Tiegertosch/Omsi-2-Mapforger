@@ -439,6 +439,15 @@ namespace OmsiMapEditor.OMSI
         public static List<OmsiSurfaceMesh> Build(OmsiSplineRecord spline, OmsiSplineProfile profile, bool includeUpright = false,
             bool closeOpenEnds = false)
         {
+            return Build(spline, profile, includeUpright, closeOpenEnds, closeOpenEnds);
+        }
+
+        /// <summary>
+        /// As above, with the end faces chosen per end: an end that lies on an object's connection point (a road piece or junction,
+        /// <see cref="OmsiConnectionPoints"/>) has neighbour ID 0 as well but must stay open, or its face would stand in the object's join plane.
+        /// </summary>
+        public static List<OmsiSurfaceMesh> Build(OmsiSplineRecord spline, OmsiSplineProfile profile, bool includeUpright, bool closeStart, bool closeEnd)
+        {
             if (spline == null)
                 throw new ArgumentNullException(nameof(spline));
             if (profile == null)
@@ -479,11 +488,11 @@ namespace OmsiMapEditor.OMSI
                 }
             }
 
-            if (closeOpenEnds && profile.LineKind == OmsiSplineLineKind.None)
+            if ((closeStart || closeEnd) && profile.LineKind == OmsiSplineLineKind.None)
             {
-                if (spline.PreviousId == 0)
+                if (closeStart && spline.PreviousId == 0)
                     AddEndFace(meshes, spline, profile, mirror, 0.0);
-                if (spline.NextId == 0)
+                if (closeEnd && spline.NextId == 0)
                     AddEndFace(meshes, spline, profile, mirror, length);
             }
 

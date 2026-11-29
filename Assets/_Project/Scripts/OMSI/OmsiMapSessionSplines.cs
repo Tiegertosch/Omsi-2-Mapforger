@@ -208,6 +208,12 @@ namespace OmsiMapEditor.OMSI
         /// <summary>The kind of reference a spline's neighbours hold to it; deleting the spline opens those ends instead.</summary>
         private const string SplineNeighbourReference = "spline neighbour";
 
+        /// <summary>True for the references a row of objects along a spline holds to it (<see cref="OmsiReferenceIndex"/>).</summary>
+        private static bool IsRowReference(string kind)
+        {
+            return kind == "attachment on spline" || kind == "repeated attachment on spline";
+        }
+
         // Splines with IDs from here on were built in this editor; only their terrain alignment is computed here.
         private int? firstNewId;
         private OmsiSplineProfileCatalog shapeProfiles;
@@ -321,6 +327,16 @@ namespace OmsiMapEditor.OMSI
         public OmsiSplineChangeResult DeleteSpline(OmsiMapSummary summary, OmsiTileSummary tile, OmsiSplineRecord spline,
             OmsiReferenceIndex references = null)
         {
+            return DeleteSpline(summary, tile, spline, references, false);
+        }
+
+        /// <param name="rowsMoved">
+        /// True when the caller has already taken the rows along the road off the part that goes (a road piece, ADR 106 M1.8b): rows on the
+        /// spline do not block then; a row still anchored on it is a fault and throws.
+        /// </param>
+        internal OmsiSplineChangeResult DeleteSpline(OmsiMapSummary summary, OmsiTileSummary tile, OmsiSplineRecord spline, OmsiReferenceIndex references,
+            bool rowsMoved)
+        {
             if (summary == null)
                 throw new ArgumentNullException(nameof(summary));
             if (tile == null)
@@ -339,7 +355,7 @@ namespace OmsiMapEditor.OMSI
                     if (!neighbourFiles.Contains(reference.File))
                         neighbourFiles.Add(reference.File);
                 }
-                else
+                else if (!(rowsMoved && IsRowReference(reference.Kind)))
                     blockers.Add(reference);
             }
             if (blockers.Count > 0)
@@ -350,11 +366,21 @@ namespace OmsiMapEditor.OMSI
             var tilePath = OmsiRelativePath.Normalize(tile.FileName);
             var tileFile = files.Tile(tile.FileName);
             OmsiSplineView view = null;
+            var splineIndex = -1;
+            var counted = 0;
             foreach (var candidate in OmsiTileRecords.Of<OmsiSplineView>(tileFile))
+            {
                 if (candidate.Id == spline.Id)
+                {
                     view = candidate;
+                    splineIndex = counted;
+                }
+                counted++;
+            }
             if (view == null)
                 throw new InvalidOperationException("Spline " + spline.Id + " was not found in " + tile.FileName + ".");
+            if (rowsMoved && new List<OmsiSplineAttachmentView>(OmsiTileRecords.Of<OmsiSplineAttachmentView>(tileFile)).Exists(row => row.SplineIndex == splineIndex))
+                throw new InvalidOperationException("A row of objects is still anchored on spline " + spline.Id + ", which is to be deleted.");
 
             var change = new OmsiSplineChange(OmsiSplineChangeKind.Deletion);
             change.SplineIds.Add(spline.Id);
@@ -404,6 +430,16 @@ namespace OmsiMapEditor.OMSI
         public OmsiSplineChangeResult SplitSpline(OmsiMapSummary summary, OmsiTileSummary tile, OmsiSplineRecord spline, double distance,
             OmsiReferenceIndex references = null)
         {
+            return SplitSpline(summary, tile, spline, distance, references, false);
+        }
+
+        /// <param name="rowsMoved">
+        /// True when the caller has already left only rows on the spline that end before <paramref name="distance"/> (a road piece, ADR 106
+        /// M1.8b): they keep the spline's ID, start and index, so they do not block.
+        /// </param>
+        internal OmsiSplineChangeResult SplitSpline(OmsiMapSummary summary, OmsiTileSummary tile, OmsiSplineRecord spline, double distance,
+            OmsiReferenceIndex references, bool rowsMoved)
+        {
             if (summary == null)
                 throw new ArgumentNullException(nameof(summary));
             if (tile == null)
@@ -428,7 +464,7 @@ namespace OmsiMapEditor.OMSI
                     if (!neighbourFiles.Contains(reference.File))
                         neighbourFiles.Add(reference.File);
                 }
-                else
+                else if (!(rowsMoved && IsRowReference(reference.Kind)))
                     blockers.Add(reference);
             }
             if (blockers.Count > 0)

@@ -452,5 +452,254 @@ namespace OmsiMapEditor.Tests
             Assert.IsNull(model.Generated);
             Assert.IsNotEmpty(model.Errors);
         }
+
+        /// <summary>How far the piece's vertices near a cut lie past it along the road leaving there (positive outwards), within a width across.</summary>
+        private static List<double> PastTheCut(OmsiRoadPieceModel model, double x, double y, double headingRadians, double halfWidth)
+        {
+            var result = new List<double>();
+            double dx = Math.Sin(headingRadians), dy = Math.Cos(headingRadians);
+            foreach (var vertex in ModelVertices(model))
+            {
+                var along = (vertex.X - x) * dx + (vertex.Y - y) * dy;
+                var across = (vertex.X - x) * dy - (vertex.Y - y) * dx;
+                if (Math.Abs(across) <= halfWidth && Math.Abs(along) < 1.0)
+                    result.Add(along);
+            }
+            return result;
+        }
+
+        [Test]
+        public void TheEndRowsReachJustUnderTheAdjoiningSplinesAndTheConnectionsStayAtTheEnds()
+        {
+            Assert.Greater(OmsiRoadPieceGenerator.EndOverlap, 0.0);
+            Assert.LessOrEqual(OmsiRoadPieceGenerator.EndOverlap, 0.02);
+            foreach (var piece in Cases())
+            {
+                var model = piece.Model;
+                var frame = model.Layout.Frame;
+                var name = piece.Main + " " + piece.Definition.Mouths[0].Side;
+                foreach (var atStart in new[] { true, false })
+                {
+                    var distance = frame.StartDistance + (atStart ? 0.0 : frame.Length);
+                    OmsiMapGeometry.GetLocalFrameAt(piece.Spline, distance, out var end, out var heading);
+                    var past = PastTheCut(model, end.X, end.Y, heading + (atStart ? Math.PI : 0.0), 15.0);
+                    Assert.AreEqual(OmsiRoadPieceGenerator.EndOverlap, past.Max(), 1e-6, name + (atStart ? " start" : " end"));
+                    // The connection point stays on the cut, with the road's height there.
+                    var connection = model.Connections[atStart ? 0 : 1];
+                    frame.ToTile(connection.X, connection.Y, out var cx, out var cy);
+                    Assert.AreEqual(end.X, cx, 1e-6, name);
+                    Assert.AreEqual(end.Y, cy, 1e-6, name);
+                    Assert.AreEqual(piece.Spline.HeightAt(distance), connection.Height + frame.OriginHeight, 1e-6, name);
+                }
+                // The arm reaches the overlap past the port; the port's connection point stays on the port.
+                var arm = model.Layout.Arm;
+                var portPast = PastTheCut(model, arm.PortTileX, arm.PortTileY, arm.PortHeadingRadians, 3.0);
+                Assert.AreEqual(OmsiRoadPieceGenerator.EndOverlap, portPast.Max(), 1e-6, name + " port");
+                var port = model.Connections[2];
+                Assert.AreEqual(arm.Port.X, port.X, 1e-9);
+                Assert.AreEqual(arm.Port.Y, port.Y, 1e-9);
+                Assert.AreEqual(arm.Port.H, port.Height, 1e-9);
+                Assert.AreEqual(3, model.Connections.Count);
+            }
+        }
+
+        [Test]
+        public void TheOverlapSinksTowardsItsFarEdge()
+        {
+            var piece = A1();
+            var frame = piece.Model.Layout.Frame;
+            var distance = frame.StartDistance + frame.Length;
+            OmsiMapGeometry.GetLocalFrameAt(piece.Spline, distance, out var end, out var heading);
+            double dx = Math.Sin(heading), dy = Math.Cos(heading);
+            var vertices = ModelVertices(piece.Model);
+            var far = vertices.Where(vertex => Math.Abs((vertex.X - end.X) * dx + (vertex.Y - end.Y) * dy - OmsiRoadPieceGenerator.EndOverlap) < 1e-6).ToList();
+            Assert.IsNotEmpty(far);
+            foreach (var vertex in far)
+            {
+                // The vertex on the cut straight behind it, with the same texture and u.
+                var near = vertices.Where(other => other.Texture == vertex.Texture && Math.Abs(other.U - vertex.U) < 1e-9 &&
+                                                   Math.Abs((other.X - end.X) * dx + (other.Y - end.Y) * dy) < 1e-6 &&
+                                                   Math.Abs((other.X - vertex.X) * dy - (other.Y - vertex.Y) * dx) < 1e-6).ToList();
+                Assert.IsNotEmpty(near);
+                var climb = piece.Spline.GradientAtPercent(distance) / 100.0 * OmsiRoadPieceGenerator.EndOverlap;
+                Assert.IsTrue(near.Any(other => Math.Abs(vertex.H - (other.H + climb - OmsiRoadPieceGenerator.EndOverlapDrop)) < 1e-4), "the overlap does not sink");
+            }
+        }
+
+        [TestCase(OmsiRoadPieceSide.Right)]
+        [TestCase(OmsiRoadPieceSide.Left)]
+        public void OnASlopedMainRoadThePortIsLevelAcrossAndItsLipReachesUnderTheSideRoad(OmsiRoadPieceSide mouthSide)
+        {
+            // As the road builder inserts a piece: no side spline yet, the main road climbing 2 %, the mouth at 75°. The side spline it
+            // then lays from the port has no cant, so the port must be level across, or a step opens on its low side (Grundorf, seam 3).
+            var piece = Make(OmsiRoadPieceLayoutTests.A1Main, OmsiRoadPieceLayoutTests.WideSide, OmsiRoadPieceLayoutTests.Piece(10, 90, 40, mouthSide, 75),
+                OmsiRoadPieceLayoutTests.Spline(100, 0.0, 2.0, 2.0));
+            var arm = piece.Model.Layout.Arm;
+            Assert.AreEqual(0.0, arm.PortCantPercent, 1e-9);
+            var sideSpline = new OmsiSplineRecord
+            {
+                LocalX = arm.PortTileX, LocalY = arm.PortTileY, HeadingDegrees = arm.PortHeadingRadians * 180.0 / Math.PI, Height = arm.PortHeight,
+                EndHeight = arm.PortHeight + 0.4 * arm.PortGradientPercent, GradientStartPercent = arm.PortGradientPercent,
+                GradientEndPercent = arm.PortGradientPercent, LengthMeters = 40
+            };
+            double dx = Math.Sin(arm.PortHeadingRadians), dy = Math.Cos(arm.PortHeadingRadians);
+            // The side spline's own first row, across the port: every point with its height.
+            var start = new List<double[]>();
+            foreach (var surface in OmsiSplineSurface.Build(sideSpline, piece.SideProfile, true, false, false))
+                for (var index = 0; index < surface.VertexCount; index++)
+                {
+                    double x = surface.Positions[index * 3], h = surface.Positions[index * 3 + 1], y = surface.Positions[index * 3 + 2];
+                    if (Math.Abs((x - arm.PortTileX) * dx + (y - arm.PortTileY) * dy) < 1e-6)
+                        start.Add(new[] { (x - arm.PortTileX) * dy - (y - arm.PortTileY) * dx, h });
+                }
+            Assert.IsNotEmpty(start);
+            var climb = arm.PortGradientPercent / 100.0 * OmsiRoadPieceGenerator.EndOverlap;
+            var port = 0;
+            var lip = 0;
+            foreach (var vertex in ModelVertices(piece.Model))
+            {
+                var along = (vertex.X - arm.PortTileX) * dx + (vertex.Y - arm.PortTileY) * dy;
+                var across = (vertex.X - arm.PortTileX) * dy - (vertex.Y - arm.PortTileY) * dx;
+                if (Math.Abs(along) < 1e-6)
+                {
+                    port++;
+                    Assert.IsTrue(start.Any(point => Math.Abs(point[0] - across) < 1e-4 && Math.Abs(point[1] - vertex.H) < 1e-4),
+                        "the port does not meet the side spline at " + across.ToString("0.###") + ", " + vertex.H.ToString("0.####"));
+                }
+                else if (Math.Abs(along - OmsiRoadPieceGenerator.EndOverlap) < 1e-6)
+                {
+                    lip++;
+                    Assert.IsTrue(start.Any(point => Math.Abs(point[0] - across) < 1e-4 &&
+                                                     Math.Abs(point[1] + climb - OmsiRoadPieceGenerator.EndOverlapDrop - vertex.H) < 1e-4),
+                        "the lip does not lie just under the side spline at " + across.ToString("0.###") + ", " + vertex.H.ToString("0.####"));
+                }
+            }
+            Assert.Greater(port, 0);
+            Assert.Greater(lip, 0);
+        }
+
+        [Test]
+        public void OnlyUpFacingStripsGetAnEndLip()
+        {
+            var flat = new OmsiProfileStrip();
+            flat.Points.Add(new OmsiProfilePoint { X = 3.0, Height = 0.15 });
+            flat.Points.Add(new OmsiProfilePoint { X = 5.5, Height = 0.17 });
+            var face = new OmsiProfileStrip();
+            face.Points.Add(new OmsiProfilePoint { X = 5.5, Height = 0.17 });
+            face.Points.Add(new OmsiProfilePoint { X = 5.52, Height = -0.3 });
+            Assert.IsTrue(OmsiRoadPieceGenerator.LipsOver(flat));
+            Assert.IsFalse(OmsiRoadPieceGenerator.LipsOver(face));
+
+            // No side face in the lip of a real piece: no triangle edge along its far edge is steep.
+            var piece = A1();
+            var frame = piece.Model.Layout.Frame;
+            var distance = frame.StartDistance + frame.Length;
+            OmsiMapGeometry.GetLocalFrameAt(piece.Spline, distance, out var end, out var heading);
+            double dx = Math.Sin(heading), dy = Math.Cos(heading);
+            var edges = 0;
+            foreach (var mesh in piece.Model.Meshes)
+            {
+                bool Far(int vertex, out double lateral, out double height)
+                {
+                    frame.ToTile(mesh.Positions[vertex * 3], mesh.Positions[vertex * 3 + 2], out var x, out var y);
+                    lateral = (x - end.X) * dy - (y - end.Y) * dx;
+                    height = mesh.Positions[vertex * 3 + 1];
+                    return Math.Abs((x - end.X) * dx + (y - end.Y) * dy - OmsiRoadPieceGenerator.EndOverlap) < 1e-6;
+                }
+                for (var index = 0; index < mesh.Triangles.Count; index += 3)
+                    for (var corner = 0; corner < 3; corner++)
+                    {
+                        if (!Far(mesh.Triangles[index + corner], out var lateralA, out var heightA) ||
+                            !Far(mesh.Triangles[index + (corner + 1) % 3], out var lateralB, out var heightB))
+                            continue;
+                        edges++;
+                        Assert.LessOrEqual(Math.Abs(heightA - heightB), Math.Abs(lateralA - lateralB) + 1e-6,
+                                           "a steep face in the end lip at " + lateralA.ToString("0.###"));
+                    }
+            }
+            Assert.Greater(edges, 0);
+        }
+
+        private static OmsiObjectRecord Placed(OmsiRoadPieceModel model)
+        {
+            var frame = model.Layout.Frame;
+            return new OmsiObjectRecord
+            {
+                AssetPath = "piece.sco", LocalX = frame.OriginTileX, LocalY = frame.OriginTileY, Height = frame.OriginHeight,
+                HeadingDegrees = frame.OriginHeadingRadians * 180.0 / Math.PI
+            };
+        }
+
+        /// <summary>The main road before and after the piece and the side road from its port (turned by <paramref name="sideTurnDegrees"/>), as the map joins them.</summary>
+        private static List<OmsiSplineRecord> JoinedSplines(Case piece, double sideTurnDegrees)
+        {
+            var definition = piece.Definition;
+            var before = OmsiRoadPieceGenerator.Section(piece.Spline, 0.0, definition.StartStation);
+            var after = OmsiRoadPieceGenerator.Section(piece.Spline, definition.EndStation, piece.Spline.LengthMeters);
+            var arm = piece.Model.Layout.Arm;
+            var side = new OmsiSplineRecord
+            {
+                LocalX = arm.PortTileX, LocalY = arm.PortTileY, HeadingDegrees = arm.PortHeadingRadians * 180.0 / Math.PI + sideTurnDegrees,
+                Height = arm.PortHeight, EndHeight = arm.PortHeight, LengthMeters = 40
+            };
+            return new List<OmsiSplineRecord> { before, after, side };
+        }
+
+        private static string Describe(List<OmsiRoadPiecePortMismatch> ports)
+        {
+            return string.Join(", ", ports.Select(port => port.ConnectionIndex + ": off " + port.OffsetMeters + " m, turned " + port.TurnDegrees + "°, up " + port.HeightMeters + " m"));
+        }
+
+        [Test]
+        public void ACleanPieceMeetsAllItsRoads()
+        {
+            foreach (var piece in new[] { A1(), A1(OmsiRoadPieceSide.Left), A3(OmsiRoadPieceSide.Right), A3(OmsiRoadPieceSide.Left) })
+            {
+                var ports = OmsiRoadPieceEditing.CheckPorts(piece.Model, Placed(piece.Model), JoinedSplines(piece, 0.0));
+                Assert.IsEmpty(ports, piece.Main + " " + piece.Definition.Mouths[0].Side + ": " + Describe(ports));
+            }
+        }
+
+        [Test]
+        public void ASideRoadTurnedAfterBuildingIsReported()
+        {
+            var piece = A1();
+            var ports = OmsiRoadPieceEditing.CheckPorts(piece.Model, Placed(piece.Model), JoinedSplines(piece, 1.98));
+            Assert.AreEqual(1, ports.Count, Describe(ports));
+            Assert.IsTrue(ports[0].IsPort);
+            Assert.AreEqual(1.98, ports[0].TurnDegrees, 1e-6);
+            Assert.Less(ports[0].OffsetMeters, 1e-6);
+            // A few centimetres off is reported too.
+            var shifted = JoinedSplines(piece, 0.0);
+            shifted[2].LocalX += 0.05;
+            var moved = OmsiRoadPieceEditing.CheckPorts(piece.Model, Placed(piece.Model), shifted);
+            Assert.AreEqual(1, moved.Count, Describe(moved));
+            Assert.AreEqual(0.05, moved[0].OffsetMeters, 1e-6);
+            // A road ending farther away than the search reach is not joined, so not reported.
+            var far = JoinedSplines(piece, 0.0);
+            far[2].LocalX += 1.0;
+            Assert.IsEmpty(OmsiRoadPieceEditing.CheckPorts(piece.Model, Placed(piece.Model), far));
+        }
+
+        [Test]
+        public void AnUnrelatedSplineEndNearAPortIsNotReported()
+        {
+            var piece = A1();
+            var splines = JoinedSplines(piece, 0.0);
+            var arm = piece.Model.Layout.Arm;
+            // A parallel track starting 0.2 m beside the port, nearer than nothing but leaving at a different heading.
+            splines.Insert(0, new OmsiSplineRecord
+            {
+                LocalX = arm.PortTileX + 0.2, LocalY = arm.PortTileY, HeadingDegrees = arm.PortHeadingRadians * 180.0 / Math.PI + 35.0,
+                Height = arm.PortHeight, EndHeight = arm.PortHeight, LengthMeters = 30
+            });
+            var ports = OmsiRoadPieceEditing.CheckPorts(piece.Model, Placed(piece.Model), splines);
+            Assert.IsEmpty(ports, Describe(ports));
+            // Without the real side road, the unrelated end is the only candidate and is reported.
+            splines.RemoveAt(splines.Count - 1);
+            var alone = OmsiRoadPieceEditing.CheckPorts(piece.Model, Placed(piece.Model), splines);
+            Assert.AreEqual(1, alone.Count, Describe(alone));
+            Assert.AreEqual(0.2, alone[0].OffsetMeters, 1e-6);
+        }
     }
 }

@@ -28,6 +28,9 @@ namespace OmsiMapEditor.UI
 
             public List<string> Warnings = new List<string>();
             public string Problem;
+
+            /// <summary>The piece built again from its definition, for its connection points; null when it could not be built.</summary>
+            public OmsiRoadPieceModel Model;
         }
 
         private readonly Dictionary<string, PieceView> pieceViews = new Dictionary<string, PieceView>(StringComparer.OrdinalIgnoreCase);
@@ -62,7 +65,10 @@ namespace OmsiMapEditor.UI
                     else if (!model.IsBuilt)
                         view.Problem = string.Join(" ", model.Errors);
                     else
+                    {
                         view.Warnings.AddRange(model.Warnings);
+                        view.Model = model;
+                    }
                 }
             }
             pieceViews[key] = view;
@@ -302,10 +308,16 @@ namespace OmsiMapEditor.UI
                         AddPieceLayer(body, tile, item, layer, canEdit);
                 }
 
-                var findings = UpperLabel("roadpiece.warnings", ("count", view.Warnings.Count));
+                // Whether the roads joined to the piece still meet it; they may have been changed after it was built (not cached: the map changes).
+                // Known limit: only splines of the piece's own tile are checked; a road joined across a tile edge is not.
+                var ports = view.Model != null ? OmsiRoadPieceEditing.CheckPorts(view.Model, item, tile.Splines) : new List<OmsiRoadPiecePortMismatch>();
+                var findings = UpperLabel("roadpiece.warnings", ("count", view.Warnings.Count + ports.Count));
                 findings.AddToClassList("inspector-section-heading");
                 body.Add(findings);
-                if (view.Warnings.Count == 0)
+                foreach (var port in ports)
+                    AddPieceFinding(body, Loc.T("roadpiece.port_off", ("where", port.ConnectionIndex == 0 ? "start" : port.ConnectionIndex == 1 ? "end" : "port"),
+                        ("offset", port.OffsetMeters), ("turn", port.TurnDegrees), ("height", port.HeightMeters)), false);
+                if (view.Warnings.Count == 0 && ports.Count == 0)
                 {
                     var none = LocBindings.NewLabel("roadpiece.warnings.none");
                     none.AddToClassList("piece-ok");

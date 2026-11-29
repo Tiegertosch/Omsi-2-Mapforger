@@ -1599,7 +1599,23 @@ namespace OmsiMapEditor.OMSI
                 }
                 // The rise the arm has to make: from the mouth's level to the side road's carriageway at the port.
                 var rise = sideSpline != null ? difference + sideRoadHeight - baseHeight : 0.0;
-                var rampNeeded = Math.Abs(rise) / RampGradient;
+                // The arm also turns the main road's slope across it into the side road's cant (none without a side spline, see
+                // ContinuedSide); the side road's outer edges rise or fall by the difference over the ramp.
+                var reach = 0.0;
+                foreach (var layer in sideLayers.Layers)
+                    reach = Math.Max(reach, Math.Max(Math.Abs(layer.Left), Math.Abs(layer.Right)));
+                var twist = 0.0;
+                if (reach > 1e-6)
+                {
+                    ArmPoint(armStart, reach, out var plusX, out var plusY);
+                    ArmPoint(armStart, -reach, out var minusX, out var minusY);
+                    // As a cant: it lowers the side road's right (t > 0), which lies along n when σ > 0.
+                    var mainCant = -sigma * (MainSurface(plusX, plusY) - MainSurface(minusX, minusY)) / (2.0 * reach) * 100.0;
+                    var sideCant = sideSpline?.CantStartPercent ?? 0.0;
+                    twist = Math.Abs(mainCant - sideCant) / 100.0 * reach;
+                }
+                var need = Math.Abs(rise) + twist;
+                var rampNeeded = need / RampGradient;
                 if (mouth.ArmLength.HasValue)
                 {
                     armEnd = mouth.ArmLength.Value;
@@ -1609,8 +1625,9 @@ namespace OmsiMapEditor.OMSI
                         return false;
                     }
                     var ramp = armEnd - rampStart;
-                    if (Math.Abs(rise) > 1e-6 && (ramp <= 1e-6 || Math.Abs(rise) / ramp > RampGradient + 1e-9))
-                        Warnings.Add("The arm's ramp of " + Metres(Math.Abs(rise)) + " over " + Metres(Math.Max(0.0, ramp)) + " is steeper than 1 in 10; " +
+                    // The rise and the twist of the edges both have to fit into the ramp, as for the arm's own length below.
+                    if (need > 1e-6 && (ramp <= 1e-6 || need / ramp > RampGradient + 1e-9))
+                        Warnings.Add("The arm's ramp of " + Metres(need) + " over " + Metres(Math.Max(0.0, ramp)) + " is steeper than 1 in 10; " +
                                      "an arm of " + Metres(rampStart + rampNeeded) + " would keep it at 1 in 10.");
                 }
                 else
@@ -1632,7 +1649,9 @@ namespace OmsiMapEditor.OMSI
 
             /// <summary>
             /// Without a side spline the side road continues the main road's surface: a spline starting at the port with the surface's
-            /// height there (less the side carriageway's profile height), its gradient along the arm and its cant across it.
+            /// height there (less the side carriageway's profile height) and its gradient along the arm, level across: the road the
+            /// builder lays from the port has no cant, so a port tilted with the main road's slope would stand above it on one side and
+            /// open a step on the other.
             /// </summary>
             private OmsiSplineRecord ContinuedSide()
             {
@@ -1640,16 +1659,12 @@ namespace OmsiMapEditor.OMSI
                 const double half = 0.5;
                 ArmPoint(armEnd + half, 0.0, out var aheadX, out var aheadY);
                 ArmPoint(armEnd - half, 0.0, out var behindX, out var behindY);
-                ArmPoint(armEnd, half, out var plusX, out var plusY);
-                ArmPoint(armEnd, -half, out var minusX, out var minusY);
                 var height = MainSurface(x, y) + baseHeight - sideRoadHeight + frame.OriginHeight;
                 var gradient = (MainSurface(aheadX, aheadY) - MainSurface(behindX, behindY)) / (2.0 * half) * 100.0;
-                // Cant lowers the side road's right (t > 0), which lies along n when σ > 0.
-                var cant = -sigma * (MainSurface(plusX, plusY) - MainSurface(minusX, minusY)) / (2.0 * half) * 100.0;
                 return new OmsiSplineRecord
                 {
                     Height = height, EndHeight = height + gradient, GradientStartPercent = gradient, GradientEndPercent = gradient,
-                    CantStartPercent = cant, CantEndPercent = cant, LengthMeters = 100.0
+                    LengthMeters = 100.0
                 };
             }
 

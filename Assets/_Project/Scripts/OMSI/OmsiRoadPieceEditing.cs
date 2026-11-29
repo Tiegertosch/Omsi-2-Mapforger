@@ -74,6 +74,24 @@ namespace OmsiMapEditor.OMSI
         public IReadOnlyList<string> Warnings => Model != null ? (IReadOnlyList<string>)Model.Warnings : new string[0];
     }
 
+    /// <summary>A connection point of a placed piece that its joined spline end no longer meets (<see cref="OmsiRoadPieceEditing.CheckPorts"/>).</summary>
+    public sealed class OmsiRoadPiecePortMismatch
+    {
+        /// <summary>0 the piece's start, 1 its end, 2 the port of the mouth.</summary>
+        public int ConnectionIndex { get; internal set; }
+
+        public bool IsPort => ConnectionIndex >= 2;
+
+        /// <summary>How far the spline end lies from the connection point in plan.</summary>
+        public double OffsetMeters { get; internal set; }
+
+        /// <summary>How far the spline end lies above the connection point (negative below).</summary>
+        public double HeightMeters { get; internal set; }
+
+        /// <summary>By how many degrees the spline leaves off the connection's heading.</summary>
+        public double TurnDegrees { get; internal set; }
+    }
+
     /// <summary>
     /// Reads and changes road pieces that were placed earlier (ADR 106, M1 step 8). A placed piece keeps everything it needs as free
     /// text in its .sco (<see cref="OmsiRoadPieceDefinition"/>), so it can be made again without the spline it was cut from: the
@@ -277,6 +295,91 @@ namespace OmsiMapEditor.OMSI
             var layers = OmsiCrossSectionLayers.Classify(OmsiSplineProfile.Parse(mainSli, definition.ProfilePath ?? string.Empty), OmsiRoadTypeStore.Read(mainSli),
                 definition.Mirrored, definition.MainKinds);
             return definition.Mouths.Count > 0 && definition.Mouths[0].Side == OmsiRoadPieceSide.Left ? layers.LeftSide : layers.RightSide;
+        }
+
+        /// <summary>A spline end this close to a connection point counts as joined to it; farther away, the connection is left open.</summary>
+        public const double PortSearchMeters = 0.5;
+
+        /// <summary>A joined spline end may lie this far from its connection point, in plan or in height, before it no longer meets it.</summary>
+        public const double PortMatchMeters = 0.02;
+
+        /// <summary>A joined spline end may leave this many degrees off the connection's heading before a wedge shows.</summary>
+        public const double PortMatchDegrees = 0.1;
+
+        /// <summary>
+        /// The connection points of a placed piece (its start, its end and the port, <see cref="OmsiRoadPieceModel.Connections"/> of
+        /// <paramref name="model"/>, the piece built from its stored definition) that a spline end of <paramref name="splines"/> is joined to
+        /// (within <see cref="PortSearchMeters"/>) but no longer meets: off by more than <see cref="PortMatchMeters"/> in plan or height, or by
+        /// more than <see cref="PortMatchDegrees"/> in heading (a spline starting there leaves along the connection, one ending there arrives
+        /// against it). The splines lie in the piece's tile (tile-local coordinates); open connection points are not reported.
+        /// </summary>
+        public static List<OmsiRoadPiecePortMismatch> CheckPorts(OmsiRoadPieceModel model, OmsiObjectRecord piece, IEnumerable<OmsiSplineRecord> splines)
+        {
+            if (model == null)
+                throw new ArgumentNullException(nameof(model));
+            if (piece == null)
+                throw new ArgumentNullException(nameof(piece));
+            if (splines == null)
+                throw new ArgumentNullException(nameof(splines));
+            var result = new List<OmsiRoadPiecePortMismatch>();
+            var turn = piece.HeadingDegrees * Math.PI / 180.0;
+            double sin = Math.Sin(turn), cos = Math.Cos(turn);
+            var ends = new List<(double X, double Y, double Height, double Heading, bool Start)>();
+            foreach (var spline in splines)
+            {
+                if (spline == null)
+                    continue;
+                foreach (var start in new[] { true, false })
+                {
+                    var distance = start ? 0.0 : spline.LengthMeters;
+                    OmsiMapGeometry.GetLocalFrameAt(spline, distance, out var point, out var heading);
+                    ends.Add((point.X, point.Y, spline.HeightAt(distance), heading * 180.0 / Math.PI, start));
+                }
+            }
+            for (var index = 0; index < model.Connections.Count; index++)
+            {
+                var connection = model.Connections[index];
+                var x = piece.LocalX + connection.X * cos + connection.Y * sin;
+                var y = piece.LocalY - connection.X * sin + connection.Y * cos;
+                var height = piece.Height + connection.Height;
+                var heading = piece.HeadingDegrees + connection.HeadingDegrees;
+                // Several ends may lie within the search radius (a parallel lane, a track): the connection is fine if any of them
+                // meets it; otherwise it is reported against the closest candidate, where a metre of offset weighs like ten degrees.
+                var matched = false;
+                var best = -1;
+                var bestScore = double.MaxValue;
+                double bestDistance = 0.0, bestRise = 0.0, bestTurn = 0.0;
+                for (var end = 0; end < ends.Count && !matched; end++)
+                {
+                    var found = ends[end];
+                    var distance = Math.Sqrt((found.X - x) * (found.X - x) + (found.Y - y) * (found.Y - y));
+                    if (distance > PortSearchMeters)
+                        continue;
+                    var turnDegrees = Math.Abs(OmsiRoadPlanner.Normalize(found.Heading - heading - (found.Start ? 0.0 : 180.0)));
+                    var rise = found.Height - height;
+                    if (distance <= PortMatchMeters && Math.Abs(rise) <= PortMatchMeters && turnDegrees <= PortMatchDegrees)
+                    {
+                        matched = true;
+                        continue;
+                    }
+                    var score = distance + Math.Abs(rise) + turnDegrees / 10.0;
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        best = end;
+                        bestDistance = distance;
+                        bestRise = rise;
+                        bestTurn = turnDegrees;
+                    }
+                }
+                if (matched || best < 0)
+                    continue;
+                result.Add(new OmsiRoadPiecePortMismatch
+                {
+                    ConnectionIndex = index, OffsetMeters = bestDistance, HeightMeters = bestRise, TurnDegrees = bestTurn
+                });
+            }
+            return result;
         }
 
         /// <summary>A number as the inspector shows it: invariant, up to two decimals.</summary>

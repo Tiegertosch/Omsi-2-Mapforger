@@ -13,12 +13,23 @@ namespace OmsiMapEditor.OMSI
         /// <summary>The main spline's tile and the spline as it was planned on (kept, so the piece can be made again from it).</summary>
         public OmsiTileSummary Tile { get; internal set; }
 
+        /// <summary>
+        /// The main road the piece is planned on: the clicked spline, or, when the piece reaches across joints (ADR 106, M1.8b), one spline
+        /// standing for the seamless run of <see cref="Segments"/>, starting where the first of them starts, with the first one's ID. It is never
+        /// written; it draws the run as the map does, so a preview can follow it from <see cref="CutStart"/> to <see cref="CutEnd"/>.
+        /// </summary>
         public OmsiSplineRecord Spline { get; internal set; }
 
-        /// <summary>Where the side road meets the main road's centre line, in metres along the main spline.</summary>
+        /// <summary>Copies of the map's splines <see cref="Spline"/> is made of, in the road's direction; one when the piece lies in one spline.</summary>
+        public IReadOnlyList<OmsiSplineRecord> Segments { get; internal set; } = new OmsiSplineRecord[0];
+
+        /// <summary>True when the piece reaches across a joint of two splines of the road.</summary>
+        public bool SpansJoints => Segments.Count > 1;
+
+        /// <summary>Where the side road meets the main road's centre line, in metres along <see cref="Spline"/>.</summary>
         public double MouthDistance { get; internal set; }
 
-        /// <summary>Where the main spline is cut before and after the piece, in metres along it; the piece fills exactly this part.</summary>
+        /// <summary>Where the main road is cut before and after the piece, in metres along <see cref="Spline"/>; the piece fills exactly this part.</summary>
         public double CutStart { get; internal set; }
 
         public double CutEnd { get; internal set; }
@@ -54,7 +65,10 @@ namespace OmsiMapEditor.OMSI
         /// <summary>Why the piece cannot be inserted, or null.</summary>
         public string Problem { get; internal set; }
 
-        /// <summary>True when the piece does not fit into the one spline the road has here (longer pieces of the main road would let it).</summary>
+        /// <summary>
+        /// True when the piece does not fit into the road here: neither into the one spline nor into the splines that run on seamlessly from it
+        /// (same profile, no change of curve, height, gradient or cant at the joints). Longer pieces of the main road would let it.
+        /// </summary>
         public bool SplineTooShort { get; internal set; }
 
         public bool CanInsert => Problem == null && Model != null && Model.IsBuilt;
@@ -63,7 +77,8 @@ namespace OmsiMapEditor.OMSI
     /// <summary>
     /// Plans a road piece with one mouth where a new road ends on an existing one (ADR 106, M1 step 7): the mouth on the side and at the
     /// angle the new road comes from, the corners as the layout makes them, the piece reaching 2 m past either corner (more when the layout
-    /// needs it) and the height check for T junctions. The piece must lie within one spline of the main road. Nothing is written here.
+    /// needs it) and the height check for T junctions. The piece lies within one spline of the main road or, when that is too short, reaches
+    /// across joints into the splines that run on seamlessly from it (M1.8b, <see cref="SeamlessRun"/>). Nothing is written here.
     /// </summary>
     public static class OmsiRoadPieceInsertion
     {
@@ -74,6 +89,32 @@ namespace OmsiMapEditor.OMSI
         private const double SurveyReachMeters = 80.0;
 
         private static readonly double[] Margins = { CornerMarginMeters, 6.0, 12.0, 24.0 };
+
+        /// <summary>The longest piece the road tool splits a new road into while "Junction piece" is off (<see cref="OmsiRoadRequest.MaximumPieceLength"/>).</summary>
+        public const double StandardRoadPieceLengthMeters = 25.0;
+
+        /// <summary>
+        /// The longest piece the road tool splits a new road into while "Junction piece" is on (ADR 106, M1.8b). A T piece needs about 35 m of
+        /// road (corners plus 2 m on either side, more on sharp angles or wide side roads); with 60 m most mouths fall inside one spline, and
+        /// where they do not, the piece reaches across the joint into the next spline, which a road built in one go joins seamlessly. Longer
+        /// splines would follow the terrain more coarsely in the terrain height modes.
+        /// </summary>
+        public const double JunctionPieceRoadLengthMeters = 60.0;
+
+        /// <summary>The road tool's default piece length for new roads, by the "Junction piece" switch.</summary>
+        public static double DefaultRoadPieceLength(bool junctionPieces)
+        {
+            return junctionPieces ? JunctionPieceRoadLengthMeters : StandardRoadPieceLengthMeters;
+        }
+
+        /// <summary>Splines of a run must meet within these limits to count as one road (position, heading, height and cant).</summary>
+        private const double SeamMeters = 0.02;
+
+        private const double SeamDegrees = 0.1;
+        private const double SeamCantPercent = 0.05;
+
+        /// <summary>How far past the corners a run is followed at most: the survey reach plus the largest margin and some slack.</summary>
+        private const double RunReachMeters = SurveyReachMeters + 24.0 + 10.0;
 
         /// <param name="mouthDistance">Where the new road meets the main spline's centre line, in metres along it.</param>
         /// <param name="towardsX">A world point the side road leaves towards, such as its other end; it sets the mouth's side and angle.</param>
@@ -96,16 +137,62 @@ namespace OmsiMapEditor.OMSI
             if (string.IsNullOrWhiteSpace(sideProfilePath))
                 throw new ArgumentException("The side road's profile (.sli) is required.", nameof(sideProfilePath));
 
+            if (double.IsNaN(mouthDistance) || mouthDistance <= 0.0 || mouthDistance >= spline.LengthMeters)
+            {
+                return new OmsiRoadPieceInsertionPlan
+                {
+                    Tile = tile, Spline = Copy(spline), Segments = new[] { Copy(spline) }, MouthDistance = mouthDistance, SideProfilePath = sideProfilePath,
+                    Problem = "The new road does not meet spline " + Int(spline.Id) + " between its ends."
+                };
+            }
+
+            // First within the clicked spline alone, as before; only when it is too short does the piece reach across joints.
+            // The run is followed only then, as the preview plans often.
+            List<OmsiSplineChain.Segment> run = null;
+            string stopBefore = null, stopAfter = null;
+            string StopReason(bool atStart)
+            {
+                if (run == null)
+                    run = SeamlessRun(summary, tile, spline, out stopBefore, out stopAfter);
+                return atStart ? stopBefore : stopAfter;
+            }
+            var single = PlanOn(summary, tile, spline, new[] { Copy(spline) }, new double[0], mouthDistance, towardsX, towardsY, sideRoadHeight, sideProfilePath,
+                readFile, friendlyName, connections, StopReason);
+            if (!single.SplineTooShort)
+                return single;
+            StopReason(true);
+            if (run.Count < 2)
+                return single;
+
+            var first = run[0];
+            var merged = Merge(run);
+            var copies = new List<OmsiSplineRecord>();
+            var joints = new List<double>();
+            foreach (var segment in run)
+            {
+                copies.Add(Copy(segment.Spline));
+                if (!ReferenceEquals(segment, first))
+                    joints.Add(segment.Start - first.Start);
+            }
+            return PlanOn(summary, first.Tile, merged, copies, joints, mouthDistance - first.Start, towardsX, towardsY, sideRoadHeight, sideProfilePath, readFile,
+                friendlyName, connections, StopReason);
+        }
+
+        /// <summary>
+        /// Plans the piece on one spline, the clicked one or the one standing for a seamless run (<see cref="Merge"/>); cuts closer than
+        /// <see cref="OmsiRoadPlanner.MinimumLength"/> to an end or to a joint of the run fall on it, as the cut makes no sliver there.
+        /// </summary>
+        /// <param name="joints">Where the splines of the run meet, in metres along <paramref name="spline"/>.</param>
+        /// <param name="stopReason">Why the road does not run on seamlessly before its start (true) or after its end (false).</param>
+        private static OmsiRoadPieceInsertionPlan PlanOn(OmsiMapSummary summary, OmsiTileSummary tile, OmsiSplineRecord spline, IReadOnlyList<OmsiSplineRecord> segments,
+            IReadOnlyList<double> joints, double mouthDistance, double towardsX, double towardsY, double sideRoadHeight, string sideProfilePath,
+            Func<string, byte[]> readFile, string friendlyName, ICollection<string> connections, Func<bool, string> stopReason)
+        {
             var plan = new OmsiRoadPieceInsertionPlan
             {
-                Tile = tile, Spline = Copy(spline), MouthDistance = mouthDistance, SideProfilePath = sideProfilePath
+                Tile = tile, Spline = Copy(spline), Segments = segments, MouthDistance = mouthDistance, SideProfilePath = sideProfilePath
             };
             var length = spline.LengthMeters;
-            if (double.IsNaN(mouthDistance) || mouthDistance <= 0.0 || mouthDistance >= length)
-            {
-                plan.Problem = "The new road does not meet spline " + Int(spline.Id) + " between its ends.";
-                return plan;
-            }
             var mainSli = readFile(spline.AssetPath);
             var sideSli = readFile(sideProfilePath);
             if (mainSli == null || sideSli == null)
@@ -137,6 +224,16 @@ namespace OmsiMapEditor.OMSI
             if (survey.Layout == null || !survey.Layout.IsBuilt || survey.Layout.Corners.Count == 0)
             {
                 plan.Problem = "The mouth cannot be laid out here: " + string.Join(" ", survey.Errors);
+                // Where the spline's end kept the survey short, a corner may simply reach past it: more road would let the mouth fit.
+                var roomBefore = mouthDistance - surveyStart;
+                var roomAfter = surveyEnd - mouthDistance;
+                if (roomBefore < SurveyReachMeters - 1e-9 || roomAfter < SurveyReachMeters - 1e-9)
+                {
+                    plan.SplineTooShort = true;
+                    var reason = stopReason?.Invoke(roomBefore < roomAfter);
+                    if (reason != null)
+                        plan.Problem += " The piece cannot reach further: " + reason + ".";
+                }
                 return plan;
             }
             var first = double.MaxValue;
@@ -157,15 +254,27 @@ namespace OmsiMapEditor.OMSI
                 if (cutStart < -1e-9 || cutEnd > length + 1e-9)
                 {
                     plan.SplineTooShort = true;
-                    plan.Problem = "Spline " + Int(spline.Id) + " is too short here: the junction needs the road from " + Metres(cutStart) + " to " +
-                                   Metres(cutEnd) + " along it, and it is " + Metres(length) + " long. A junction across the joint of two splines is not made yet.";
+                    var where = segments.Count > 1
+                        ? "The road is too short here: the junction needs it from " + Metres(cutStart) + " to " + Metres(cutEnd) + " along splines " +
+                          Int(segments[0].Id) + " to " + Int(segments[segments.Count - 1].Id) + ", which run on seamlessly for " + Metres(length) + "."
+                        : "Spline " + Int(spline.Id) + " is too short here: the junction needs the road from " + Metres(cutStart) + " to " + Metres(cutEnd) +
+                          " along it, and it is " + Metres(length) + " long.";
+                    var reason = stopReason?.Invoke(cutStart < -1e-9);
+                    plan.Problem = where + (reason != null ? " The piece cannot reach further: " + reason + "." : string.Empty);
                     return plan;
                 }
-                // A cut this close to an end of the spline falls on the end, as cutting the road there would leave a sliver.
+                // A cut this close to an end of the spline, or to a joint of a run, falls on it, as cutting the road there would leave a sliver.
                 if (cutStart < OmsiRoadPlanner.MinimumLength)
                     cutStart = 0.0;
                 if (cutEnd > length - OmsiRoadPlanner.MinimumLength)
                     cutEnd = length;
+                foreach (var joint in joints)
+                {
+                    if (Math.Abs(cutStart - joint) < OmsiRoadPlanner.MinimumLength)
+                        cutStart = joint;
+                    if (Math.Abs(cutEnd - joint) < OmsiRoadPlanner.MinimumLength)
+                        cutEnd = joint;
+                }
                 var definition = Definition(spline, cutStart, cutEnd, mouthDistance, side, angle, sideProfilePath);
                 model = OmsiRoadPieceGenerator.Build(definition, mainSli, sideSli, Copy(spline), null, friendlyName, connections, readFile);
                 if (model.IsBuilt)
@@ -229,6 +338,153 @@ namespace OmsiMapEditor.OMSI
                 Station = mouthDistance - from, Side = side, AngleDegrees = angle, ProfilePath = sideProfilePath, Mirrored = false
             });
             return definition;
+        }
+
+        /// <summary>
+        /// The splines around <paramref name="spline"/> that run on from it as one road (ADR 106, M1.8b), in the road's direction, at most
+        /// <see cref="RunReachMeters"/> either way: joined by neighbour IDs in the same direction, with the same profile and mirror, the same
+        /// curve, and position, heading, height, gradient and cant running on across each joint as one spline would draw them
+        /// (<see cref="Merge"/>), with no skew at the joint. Starts are measured from the clicked spline's start. The reasons say why the run
+        /// stops before and after; null where it stops only because the reach is enough.
+        /// </summary>
+        internal static List<OmsiSplineChain.Segment> SeamlessRun(OmsiMapSummary summary, OmsiTileSummary tile, OmsiSplineRecord spline, out string stopBefore,
+            out string stopAfter)
+        {
+            var chain = OmsiSplineChain.Around(summary, tile, spline, RunReachMeters);
+            var size = summary.TileSizeMeters;
+            var clicked = chain.Segments.FindIndex(segment => ReferenceEquals(segment.Spline, spline));
+            var run = new List<OmsiSplineChain.Segment> { chain.Segments[clicked] };
+            stopAfter = "the road ends after spline " + Int(spline.Id);
+            for (var index = clicked + 1; index < chain.Segments.Count; index++)
+            {
+                if (run[run.Count - 1].End > spline.LengthMeters + RunReachMeters)
+                {
+                    stopAfter = null;
+                    break;
+                }
+                var next = chain.Segments[index];
+                var trial = new List<OmsiSplineChain.Segment>(run) { next };
+                var problem = Joins(run[run.Count - 1], next) ?? Seam(trial, size);
+                if (problem != null)
+                {
+                    stopAfter = problem;
+                    break;
+                }
+                run.Add(next);
+                stopAfter = "the road ends after spline " + Int(next.Spline.Id);
+            }
+            if (chain.Segments.Count == clicked + 1 && spline.NextId != 0)
+                stopAfter = "spline " + Int(spline.NextId) + " after it does not meet its end";
+
+            stopBefore = "the road ends before spline " + Int(spline.Id);
+            for (var index = clicked - 1; index >= 0; index--)
+            {
+                if (run[0].Start < -RunReachMeters)
+                {
+                    stopBefore = null;
+                    break;
+                }
+                var previous = chain.Segments[index];
+                var trial = new List<OmsiSplineChain.Segment>(run);
+                trial.Insert(0, previous);
+                var problem = Joins(run[0], previous) ?? Seam(trial, size);
+                if (problem != null)
+                {
+                    stopBefore = problem;
+                    break;
+                }
+                run.Insert(0, previous);
+                stopBefore = "the road ends before spline " + Int(previous.Spline.Id);
+            }
+            if (clicked == 0 && spline.PreviousId != 0)
+                stopBefore = "spline " + Int(spline.PreviousId) + " before it does not meet its start";
+            return run;
+        }
+
+        /// <summary>Why <paramref name="other"/> does not carry on <paramref name="known"/>'s road as the same kind of spline, or null.</summary>
+        private static string Joins(OmsiSplineChain.Segment known, OmsiSplineChain.Segment other)
+        {
+            var id = Int(other.Spline.Id);
+            if (other.Reversed)
+                return "spline " + id + " runs the other way";
+            if (!string.Equals(OmsiRelativePath.Normalize(other.Spline.AssetPath ?? string.Empty), OmsiRelativePath.Normalize(known.Spline.AssetPath ?? string.Empty),
+                    StringComparison.OrdinalIgnoreCase))
+                return "spline " + id + " has another profile (" + other.Spline.AssetPath + " instead of " + known.Spline.AssetPath + ")";
+            if (other.Spline.IsMirrored != known.Spline.IsMirrored)
+                return "spline " + id + " is mirrored and spline " + Int(known.Spline.Id) + " is not, or the other way round";
+            if (Math.Abs(Curvature(other.Spline) - Curvature(known.Spline)) > 1e-5)
+                return "the road changes its curve at spline " + id + " (radius " + Metres(other.Spline.RadiusMeters) + " instead of " +
+                       Metres(known.Spline.RadiusMeters) + ")";
+            return null;
+        }
+
+        private static double Curvature(OmsiSplineRecord spline)
+        {
+            return Math.Abs(spline.RadiusMeters) <= 0.001 ? 0.0 : 1.0 / spline.RadiusMeters;
+        }
+
+        /// <summary>
+        /// Why one spline (<see cref="Merge"/>) does not draw the run as its splines do, or null: compared every metre and at each joint for
+        /// position, heading, height and cant; skew at an inner joint also breaks it, as the piece has none there.
+        /// </summary>
+        private static string Seam(List<OmsiSplineChain.Segment> run, double size)
+        {
+            var first = run[0];
+            var merged = Merge(run);
+            for (var index = 0; index < run.Count; index++)
+            {
+                var segment = run[index];
+                var spline = segment.Spline;
+                var id = Int(spline.Id);
+                if (index > 0 && (Math.Abs(spline.SkewStart ?? 0.0) > 1e-6 || Math.Abs(run[index - 1].Spline.SkewEnd ?? 0.0) > 1e-6))
+                    return "the road is skewed where spline " + id + " joins";
+                var length = spline.LengthMeters;
+                for (var along = 0.0; ; along = Math.Min(length, along + 1.0))
+                {
+                    var distance = segment.Start - first.Start + along;
+                    OmsiMapGeometry.GetLocalFrameAt(merged, distance, out var one, out var oneHeading);
+                    OmsiMapGeometry.GetLocalFrameAt(spline, along, out var own, out var ownHeading);
+                    var a = OmsiMapGeometry.TileLocalToWorld(first.Tile.X, first.Tile.Y, one.X, one.Y, size);
+                    var b = OmsiMapGeometry.TileLocalToWorld(segment.Tile.X, segment.Tile.Y, own.X, own.Y, size);
+                    var gap = Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
+                    if (gap > SeamMeters)
+                        return "spline " + id + " does not join seamlessly (" + Metres(gap) + " apart)";
+                    if (Math.Abs(OmsiRoadPlanner.Normalize((oneHeading - ownHeading) * 180.0 / Math.PI)) > SeamDegrees)
+                        return "spline " + id + " does not join seamlessly (it turns at the joint)";
+                    var height = Math.Abs(merged.HeightAt(distance) - spline.HeightAt(along));
+                    if (height > SeamMeters)
+                        return "the height of spline " + id + " does not run on from the road before it (" + Metres(height) + " off)";
+                    if (Math.Abs(merged.CantAtPercent(distance) - spline.CantAtPercent(along)) > SeamCantPercent)
+                        return "the cant of spline " + id + " does not run on from the road before it";
+                    if (along >= length)
+                        break;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// One spline for a run of splines that continue each other: the first one's record (profile, mirror, ID, place in its tile) over the
+        /// whole length, the curve unchanged, its gradient changing evenly from the first spline's start to the last one's end, its cant from the
+        /// first one's start to the last one's end. Only for planning and drawing; <see cref="Seam"/> tells whether it draws the run.
+        /// </summary>
+        internal static OmsiSplineRecord Merge(IReadOnlyList<OmsiSplineChain.Segment> run)
+        {
+            var first = run[0].Spline;
+            var last = run[run.Count - 1].Spline;
+            var merged = first.Clone();
+            merged.LengthMeters = run[run.Count - 1].End - run[0].Start;
+            merged.IsSplineH = false;
+            merged.GradientStartPercent = first.GradientAtPercent(0.0);
+            merged.GradientEndPercent = last.GradientAtPercent(last.LengthMeters);
+            merged.EndHeight = merged.HeightAt(merged.LengthMeters);
+            merged.CantStartPercent = first.CantStartPercent;
+            merged.CantEndPercent = last.CantEndPercent;
+            merged.SkewEnd = last.SkewEnd;
+            merged.NextId = last.NextId;
+            merged.ScaleLengthMeters = null;
+            merged.ScaleStartMeters = 0.0;
+            return merged;
         }
 
         /// <summary>A copy of a spline record, so planning keeps the spline as it was while the map's records are read anew.</summary>

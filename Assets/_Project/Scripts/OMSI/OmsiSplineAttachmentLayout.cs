@@ -21,6 +21,12 @@ namespace OmsiMapEditor.OMSI
         public double AlongSpline;
 
         /// <summary>
+        /// The object's number j in its record: it lies j intervals past the record's start distance, and the record lays it while j times the
+        /// interval does not exceed its range. 0 for a single object.
+        /// </summary>
+        public int Number;
+
+        /// <summary>
         /// The tilt of a row with the tilt flag: the road's frame is turned by this pitch (negative while the road rises, as OMSI's pitch lowers the
         /// front) and bank (negative while the cant lowers the right side). Both are 0 for rows without the flag.
         /// </summary>
@@ -141,7 +147,11 @@ namespace OmsiMapEditor.OMSI
                     distance = end.End;
                 }
                 if (distance >= -1e-6)
-                    result.Add(PlaceAt(chain, Math.Max(0.0, distance), record));
+                {
+                    var placed = PlaceAt(chain, Math.Max(0.0, distance), record);
+                    placed.Number = number;
+                    result.Add(placed);
+                }
                 if (single)
                     break;
             }

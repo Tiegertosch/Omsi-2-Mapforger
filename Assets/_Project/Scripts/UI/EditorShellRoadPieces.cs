@@ -188,8 +188,11 @@ namespace OmsiMapEditor.UI
         private string PieceBuiltStatus()
         {
             var warning = pieceBuilt.Warnings.Count > 0 ? pieceBuilt.Warnings[0] : string.Empty;
-            return Loc.T("roadpiece.status.built", ("piece", pieceBuilt.Piece.Id), ("spline", pieceBuiltPlan.Spline.Id), ("hasWarning", warning.Length > 0 ? "yes" : "no"),
+            var built = Loc.T("roadpiece.status.built", ("piece", pieceBuilt.Piece.Id), ("spline", pieceBuiltPlan.Spline.Id), ("hasWarning", warning.Length > 0 ? "yes" : "no"),
                 ("warning", warning));
+            if (pieceBuilt.DroppedRowObjects > 0 || pieceBuilt.MovedRowObjects > 0)
+                built += Loc.T("roadpiece.status.rows", ("dropped", pieceBuilt.DroppedRowObjects), ("moved", pieceBuilt.MovedRowObjects));
+            return built;
         }
 
         // ---- Height check for crossings and the preview ----

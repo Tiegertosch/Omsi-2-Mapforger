@@ -475,6 +475,26 @@ namespace OmsiMapEditor.Tests
         }
 
         [Test]
+        public void AShortFixedArmWarnsWhenItMustTurnTheMainRoadsCrossSlope()
+        {
+            // A level side road at the main road's height: no rise, but the main road's 8 % cant has to be turned into the side road's 0 %.
+            var side = new OmsiSplineRecord { Height = 10.0, EndHeight = 10.0, LengthMeters = 40 };
+            var automatic = OmsiRoadPieceLayout.Build(Piece(0, 80, 40, OmsiRoadPieceSide.Right, 90), Layers(Street), Layers(WideSide), Spline(100, cantStart: 8, cantEnd: 8), side);
+            AssertBuilt(automatic);
+            Assert.IsFalse(automatic.Warnings.Any(warning => warning.Contains("steeper than 1 in 10")), string.Join("\n", automatic.Warnings));
+
+            var definition = Piece(0, 80, 40, OmsiRoadPieceSide.Right, 90);
+            definition.Mouths[0].ArmLength = automatic.Arm.RampStart + 1.0;
+            var canted = OmsiRoadPieceLayout.Build(definition, Layers(Street), Layers(WideSide), Spline(100, cantStart: 8, cantEnd: 8), side);
+            AssertBuilt(canted);
+            Assert.IsTrue(canted.Warnings.Any(warning => warning.Contains("steeper than 1 in 10")), string.Join("\n", canted.Warnings));
+
+            var level = OmsiRoadPieceLayout.Build(definition, Layers(Street), Layers(WideSide), Spline(100), side);
+            AssertBuilt(level);
+            Assert.IsFalse(level.Warnings.Any(warning => warning.Contains("steeper than 1 in 10")), string.Join("\n", level.Warnings));
+        }
+
+        [Test]
         public void ACornerReachingOutsideThePieceOrAShortArmIsRefused()
         {
             var outside = OmsiRoadPieceLayout.Build(Piece(0, 60, 50, OmsiRoadPieceSide.Right, 40), Layers(Street), Layers(WideSide), Spline(100));

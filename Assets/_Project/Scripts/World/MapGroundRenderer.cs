@@ -196,6 +196,7 @@ namespace OmsiMapEditor.World
         private readonly List<OmsiTileSummary> queuedTerrainTiles = new List<OmsiTileSummary>();
         private string loadedInstallationRoot;
         private OmsiSplineProfileCatalog refreshProfiles;
+        private OmsiJunctionCatalog refreshJunctions;
         private readonly Dictionary<string, SplineTextureData> refreshTextures = new Dictionary<string, SplineTextureData>(StringComparer.OrdinalIgnoreCase);
         private Mesh tileMesh;
         private double tileSize;
@@ -636,6 +637,8 @@ namespace OmsiMapEditor.World
                 return false;
             }
             refreshProfiles = refreshProfiles ?? new OmsiSplineProfileCatalog(loadedInstallationRoot);
+            // Object files may have been rewritten (a road piece built again), so their connection points are read anew for each refresh.
+            refreshJunctions = null;
             var data = new GroundData();
             foreach (var pair in refreshTextures)
                 data.SplineTextures[pair.Key] = pair.Value;
@@ -662,7 +665,8 @@ namespace OmsiMapEditor.World
                     objects.Clear();
                 }
                 var tileData = new TileData { X = tile.X, Y = tile.Y };
-                AddSplines(tileData, tile.Splines.ToArray(), refreshProfiles, loadedInstallationRoot, data);
+                var nearby = NearbyConnectionPoints(tile);
+                AddSplines(tileData, tile.Splines.ToArray(), refreshProfiles, loadedInstallationRoot, data, nearby);
                 var position = new Vector3((float)(tile.X * tileSize - originX), 0f, (float)(tile.Y * tileSize - originY));
                 foreach (var batch in tileData.Splines)
                     AddSplineBatch("Tile " + tile.X + ", " + tile.Y + " splines", position, batch, data.SplineTextures, key);
@@ -1047,6 +1051,8 @@ namespace OmsiMapEditor.World
             }
 
             var profiles = new OmsiSplineProfileCatalog(installationRoot);
+            // Spline ends on a road piece's or junction's connection point stay open; only true open ends get an end face.
+            var connections = ConnectionPointsOf(placements, tiles, installationRoot, tileSize);
             foreach (var pair in tiles)
             {
                 var tile = pair.Key;
@@ -1072,7 +1078,7 @@ namespace OmsiMapEditor.World
                     if (source.FileExists(maskPath))
                         tileData.MaskPaths.Add(new KeyValuePair<int, string>(layer.Definition.Index, maskPath));
                 }
-                AddSplines(tileData, pair.Value, profiles, installationRoot, data);
+                AddSplines(tileData, pair.Value, profiles, installationRoot, data, connections);
                 data.Tiles.Add(tileData);
             }
             AddTerrainHoles(data, tiles, placements, profiles, installationRoot, tileSize, fitted);
@@ -1082,7 +1088,7 @@ namespace OmsiMapEditor.World
 
         /// <summary>Extrudes the splines of a tile and gathers their surfaces by texture.</summary>
         private static void AddSplines(TileData tile, OmsiSplineRecord[] splines, OmsiSplineProfileCatalog profiles, string installationRoot,
-            GroundData data)
+            GroundData data, OmsiConnectionPoints connections)
         {
             var batches = new Dictionary<string, SplineBatch>(StringComparer.OrdinalIgnoreCase);
             foreach (var spline in splines)
@@ -1099,7 +1105,9 @@ namespace OmsiMapEditor.World
                 }
                 var drawn = false;
                 // Upright strips, such as walls of cuttings, kerb faces and fences, matter in the 3D view.
-                foreach (var surface in OmsiSplineSurface.Build(spline, profile, true, true))
+                var closeStart = spline.PreviousId == 0 && !EndOnConnection(connections, tile, spline, false);
+                var closeEnd = spline.NextId == 0 && !EndOnConnection(connections, tile, spline, true);
+                foreach (var surface in OmsiSplineSurface.Build(spline, profile, true, closeStart, closeEnd))
                 {
                     var texture = profile.Textures[surface.TextureIndex];
                     var key = texture.Path + (texture.UsesAlpha ? "|alpha" : string.Empty);
@@ -1126,6 +1134,37 @@ namespace OmsiMapEditor.World
                 if (drawn)
                     data.DrawnSplineCount++;
             }
+        }
+
+        private static bool EndOnConnection(OmsiConnectionPoints connections, TileData tile, OmsiSplineRecord spline, bool atEnd)
+        {
+            if (connections == null)
+                return false;
+            OmsiMapGeometry.GetLocalFrameAt(spline, atEnd ? spline.LengthMeters : 0.0, out var point, out _);
+            return connections.Covers(tile.X, tile.Y, point.X, point.Y);
+        }
+
+        private static OmsiConnectionPoints ConnectionPointsOf(List<OmsiHolePlacement> placements,
+            List<KeyValuePair<OmsiTileSummary, OmsiSplineRecord[]>> tiles, string installationRoot, double tileSize)
+        {
+            if (string.IsNullOrWhiteSpace(installationRoot))
+                return null;
+            return OmsiConnectionPoints.Build(placements, tiles, new OmsiJunctionCatalog(installationRoot), tileSize);
+        }
+
+        /// <summary>The connection points that spline ends of a tile may lie on, from the objects of the tile and the tiles around it.</summary>
+        private OmsiConnectionPoints NearbyConnectionPoints(OmsiTileSummary tile)
+        {
+            if (holeSummary == null || string.IsNullOrWhiteSpace(loadedInstallationRoot))
+                return null;
+            refreshJunctions = refreshJunctions ?? new OmsiJunctionCatalog(loadedInstallationRoot);
+            var placements = new List<OmsiHolePlacement>();
+            foreach (var other in holeSummary.Tiles)
+                if (Math.Abs(other.X - tile.X) <= 1 && Math.Abs(other.Y - tile.Y) <= 1)
+                    foreach (var item in other.Objects)
+                        placements.Add(Placement(other, item));
+            var own = new List<KeyValuePair<OmsiTileSummary, OmsiSplineRecord[]>> { new KeyValuePair<OmsiTileSummary, OmsiSplineRecord[]>(tile, tile.Splines.ToArray()) };
+            return OmsiConnectionPoints.Build(placements, own, refreshJunctions, tileSize);
         }
 
         /// <summary>Draws the terrain holes of objects and splines into masks of the tiles they reach.</summary>
