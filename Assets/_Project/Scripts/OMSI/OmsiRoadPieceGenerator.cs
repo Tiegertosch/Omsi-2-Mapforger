@@ -142,7 +142,11 @@ namespace OmsiMapEditor.OMSI
                 return model;
             var mainHalfCant = mainProfile.HalfCantWidth ?? OmsiSplineRecord.DefaultHalfCantWidth;
             var sideHalfCant = sideProfile.HalfCantWidth ?? OmsiSplineRecord.DefaultHalfCantWidth;
-            var layout = OmsiRoadPieceLayout.Build(definition, mainLayers, sideLayers, mainSpline, sideSpline, mainHalfCant, sideHalfCant);
+            // The layout takes a layer's height across it as the strips draw it (a crossing's sloped sidewalk, ADR 106 M1.9), as the model does.
+            var mainShown = mainSpline.IsMirrored ? mainProfile.Mirrored() : mainProfile;
+            var mainOwners = Builder.Owners(mainShown, mainLayers);
+            var layout = OmsiRoadPieceLayout.Build(definition, mainLayers, sideLayers, mainSpline, sideSpline, mainHalfCant, sideHalfCant,
+                (layer, t) => Builder.ProfileHeightOf(mainShown, mainOwners, layer, t));
             model.Layout = layout;
             model.Warnings.AddRange(layout.Warnings);
             model.Errors.AddRange(layout.Errors);
@@ -358,14 +362,26 @@ namespace OmsiMapEditor.OMSI
 
             /// <summary>
             /// The main profile's height at <paramref name="t"/> across a layer, as its strips draw it there (the highest lying strip part
-            /// that spans t), so layers with crossfall are cut and laid out at the spline's height; the layer's height where none spans t.
+            /// that spans t), so layers with crossfall are cut and laid out at the spline's height. Where none spans t but a strip part ends
+            /// less than an upright's width away (a sidewalk's band starts on its kerb's line, its first strip behind the kerb's slanted face),
+            /// the nearest such end's height, so the band's edge lies at the kerb's top; else the layer's height.
             /// </summary>
             private double ProfileHeight(OmsiCrossSectionLayer layer, double t)
             {
+                return ProfileHeightOf(mainShown, mainOwners, layer, t);
+            }
+
+            /// <summary>The same for a profile as the spline shows it and its strips' owners (<see cref="Owners"/>).</summary>
+            internal static double ProfileHeightOf(OmsiSplineProfile shown, int[] owners, OmsiCrossSectionLayer layer, double t)
+            {
                 var best = double.NegativeInfinity;
-                foreach (var stripIndex in OwnedStrips(layer, false))
+                var near = double.NaN;
+                var nearDistance = OmsiSplineSurface.MinimumWidth;
+                for (var stripIndex = 0; stripIndex < owners.Length; stripIndex++)
                 {
-                    var strip = mainShown.Strips[stripIndex];
+                    if (owners[stripIndex] != layer.Index)
+                        continue;
+                    var strip = shown.Strips[stripIndex];
                     for (var index = 0; index + 1 < strip.Points.Count; index++)
                     {
                         var a = strip.Points[index];
@@ -375,12 +391,22 @@ namespace OmsiMapEditor.OMSI
                             continue;
                         var share = (t - a.X) / span;
                         if (share < -1e-6 || share > 1.0 + 1e-6)
+                        {
+                            foreach (var end in new[] { a, b })
+                                if (Math.Abs(t - end.X) < nearDistance)
+                                {
+                                    nearDistance = Math.Abs(t - end.X);
+                                    near = end.Height;
+                                }
                             continue;
+                        }
                         share = Math.Max(0.0, Math.Min(1.0, share));
                         best = Math.Max(best, a.Height + (b.Height - a.Height) * share);
                     }
                 }
-                return double.IsNegativeInfinity(best) ? layer.Height : best;
+                if (!double.IsNegativeInfinity(best))
+                    return best;
+                return double.IsNaN(near) ? layer.Height : near;
             }
 
             /// <summary>The ring with every point's height taken from <paramref name="height"/>.</summary>
@@ -396,7 +422,7 @@ namespace OmsiMapEditor.OMSI
             /// The layer each strip belongs to, by where its middle lies across the road: the narrowest layer there, among those that list the
             /// strip if any do (a layer lists every strip of its band, so lists overlap); -1 for a strip beside every layer.
             /// </summary>
-            private static int[] Owners(OmsiSplineProfile shown, OmsiCrossSectionLayers layers)
+            internal static int[] Owners(OmsiSplineProfile shown, OmsiCrossSectionLayers layers)
             {
                 var owner = new int[shown.Strips.Count];
                 for (var index = 0; index < owner.Length; index++)
@@ -539,14 +565,17 @@ namespace OmsiMapEditor.OMSI
                 var crossing = layout.Crossing;
                 Func<double, double, double, double, double> height = (x, y, s, t) => frame.SurfaceHeight(s, t) + ProfileHeight(layer, t) + crossing.Drop(s, t);
                 var points = Lifted(shape.Points, height);
+                // The lowering bends along s at these stations; edges and triangles get points there so they follow it exactly.
+                var bends = new[] { crossing.TransitionFrom, crossing.LoweredFrom, crossing.LoweredTo, crossing.TransitionTo };
                 if (shape.IsLine)
                 {
                     if (upCut.HasValue)
                         points = CutLine(points, upCut.Value, true, height);
                     if (downCut.HasValue)
                         points = CutLine(points, downCut.Value, false, height);
+                    points = WithStations(points, bends, height);
                     if (points.Count >= 2 && layer.Kind == OmsiLayerKind.Kerb)
-                        KerbFace(layer, points, false, crossing.Drop);
+                        KerbFace(layer, points, false, crossing);
                     return;
                 }
                 if (upCut.HasValue)
@@ -558,8 +587,8 @@ namespace OmsiMapEditor.OMSI
                 var pieces = new List<List<OmsiPiecePoint>> { points };
                 var rampTop = crossing.Sigma * crossing.InnerT + crossing.RampWidth;
                 pieces = Split(pieces, point => crossing.Sigma * point.T - rampTop, height);
-                pieces = Split(pieces, point => point.S - crossing.LoweredFrom, height);
-                pieces = Split(pieces, point => point.S - crossing.LoweredTo, height);
+                foreach (var station in bends)
+                    pieces = Split(pieces, point => point.S - station, height);
                 foreach (var piece in pieces)
                     if (!StripParts(layer, piece, height, true))
                         Polygon(piece, MappingOf(layer, false), height, false, "main");
@@ -1136,11 +1165,13 @@ namespace OmsiMapEditor.OMSI
             // ---- Kerbs and faces ----
 
             /// <summary>
-            /// A kerb's face along its line round a corner, as tall as the kerb's upright strip (a lip where lowered). With
-            /// <paramref name="lowering"/> (s, t) the line's heights are already lowered by it and the face is that much shorter, showing
-            /// the top of the kerb's texture at its scale.
+            /// A kerb's face along its line round a corner, as tall as the kerb's upright strip (a lip where lowered). With a
+            /// <paramref name="crossing"/> the line's heights are already lowered by its <see cref="OmsiRoadPieceCrossing.Drop"/> and the face
+            /// runs from the kerb's top down to what lies in front of it, showing the top of the kerb's texture at its scale: the kerb's own
+            /// foot outside the corners (a verge or parking strip, which may lie above the carriageway), the mouth's surface at the
+            /// carriageway's level between them. Where nothing is left of the face no triangle is made.
             /// </summary>
-            private void KerbFace(OmsiCrossSectionLayer layer, List<OmsiPiecePoint> line, bool lowered, Func<double, double, double> lowering = null)
+            private void KerbFace(OmsiCrossSectionLayer layer, List<OmsiPiecePoint> line, bool lowered, OmsiRoadPieceCrossing crossing = null)
             {
                 if (!UprightStrip(layer, false, out var texture, out var low, out var high, out var uLow, out var uHigh, out var vPerMeter))
                     return;
@@ -1148,8 +1179,10 @@ namespace OmsiMapEditor.OMSI
                 var full = high - low;
                 var drop = lowered ? Math.Min(OmsiCrossSectionLayers.KerbRise, full) : full;
                 var top = high - layer.Height;
+                // Between the corners the mouth lies in front of the kerb at the carriageway's level, below a foot raised over it.
+                var belowFoot = Math.Max(0.0, low - layout.MainRoadHeight);
                 var along = 0.0;
-                double UAt(double face) => full > 1e-9 ? uHigh + (uLow - uHigh) * face / full : uLow;
+                double UAt(double face) => full > 1e-9 ? uHigh + (uLow - uHigh) * Math.Min(face, full) / full : uLow;
                 for (var index = 0; index + 1 < line.Count; index++)
                 {
                     var a = line[index];
@@ -1157,18 +1190,28 @@ namespace OmsiMapEditor.OMSI
                     var step = Math.Sqrt((b.X - a.X) * (b.X - a.X) + (b.Y - a.Y) * (b.Y - a.Y));
                     if (step < 1e-6)
                         continue;
-                    if (lowering == null)
+                    if (crossing == null)
                         QuadWall(mesh, a.X, a.Y, a.H + top, b.X, b.Y, b.H + top, drop, uHigh, uLow, along * vPerMeter, (along + step) * vPerMeter);
                     else
                     {
-                        var dropA = Math.Max(0.0, full + lowering(a.S, a.T));
-                        var dropB = Math.Max(0.0, full + lowering(b.S, b.T));
-                        var first = mesh.Positions.Count / 3;
-                        Vertex(mesh, a.X, a.Y, a.H + top, uHigh, along * vPerMeter);
-                        Vertex(mesh, a.X, a.Y, a.H + top - dropA, UAt(dropA), along * vPerMeter);
-                        Vertex(mesh, b.X, b.Y, b.H + top, uHigh, (along + step) * vPerMeter);
-                        Vertex(mesh, b.X, b.Y, b.H + top - dropB, UAt(dropB), (along + step) * vPerMeter);
-                        mesh.Triangles.AddRange(new[] { first, first + 1, first + 2, first + 2, first + 1, first + 3 });
+                        var middle = (a.S + b.S) * 0.5;
+                        var mouthInFront = middle > crossing.LoweredFrom && middle < crossing.LoweredTo ? belowFoot : 0.0;
+                        var dropA = Math.Max(0.0, full + crossing.Drop(a.S, a.T) + mouthInFront);
+                        var dropB = Math.Max(0.0, full + crossing.Drop(b.S, b.T) + mouthInFront);
+                        const double none = 1e-6;
+                        if (dropA > none || dropB > none)
+                        {
+                            var first = mesh.Positions.Count / 3;
+                            Vertex(mesh, a.X, a.Y, a.H + top, uHigh, along * vPerMeter);
+                            Vertex(mesh, a.X, a.Y, a.H + top - dropA, UAt(dropA), along * vPerMeter);
+                            Vertex(mesh, b.X, b.Y, b.H + top, uHigh, (along + step) * vPerMeter);
+                            Vertex(mesh, b.X, b.Y, b.H + top - dropB, UAt(dropB), (along + step) * vPerMeter);
+                            // A face that runs out at one end is a single triangle; the other would have no area.
+                            if (dropA > none)
+                                mesh.Triangles.AddRange(new[] { first, first + 1, first + 2 });
+                            if (dropB > none)
+                                mesh.Triangles.AddRange(new[] { first + 2, first + 1, first + 3 });
+                        }
                     }
                     along += step;
                 }
@@ -1625,6 +1668,33 @@ namespace OmsiMapEditor.OMSI
                     }
                     if (keep)
                         result.Add(point);
+                }
+                return result;
+            }
+
+            /// <summary>The line with a point added at each of <paramref name="stations"/> it passes between two of its points.</summary>
+            private List<OmsiPiecePoint> WithStations(List<OmsiPiecePoint> line, IReadOnlyList<double> stations, Func<double, double, double, double, double> height)
+            {
+                var result = new List<OmsiPiecePoint>();
+                for (var index = 0; index < line.Count; index++)
+                {
+                    if (index > 0)
+                    {
+                        var previous = line[index - 1];
+                        var point = line[index];
+                        var low = Math.Min(previous.S, point.S);
+                        var high = Math.Max(previous.S, point.S);
+                        var inside = new List<double>();
+                        foreach (var station in stations)
+                            if (station > low + 1e-6 && station < high - 1e-6)
+                                inside.Add(station);
+                        inside.Sort();
+                        if (point.S < previous.S)
+                            inside.Reverse();
+                        foreach (var station in inside)
+                            result.Add(Between(previous, point, (station - previous.S) / (point.S - previous.S), height, true));
+                    }
+                    result.Add(line[index]);
                 }
                 return result;
             }

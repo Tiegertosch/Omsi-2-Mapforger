@@ -2823,7 +2823,7 @@ Gesamt etwa 16 bis 19 Arbeitstage [A]. Die Logik kommt zuerst mit EditMode-Tests
 
 **Nachtrag M1.8b: Entscheidungen des Projektinhabers vom 29. November 2026**
 
-**Status:** Umgesetzt (29. November 2026, Zweig `feature/junction-builder`, nicht committet), Prüfung offen. Zwischenschritt M1.8b vor M1.9 (Abschlussprüfung mit Bremerhaven A1–A3). Fahrstreifen an Straßenstücken folgen erst in M2.
+**Status:** Umgesetzt und in `c0e49d8` committet (29. November 2026, Zweig `feature/junction-builder`), vom Projektinhaber getestet. Zwischenschritt M1.8b vor M1.9 (Abschlussprüfung mit Bremerhaven A1–A3). Fahrstreifen an Straßenstücken folgen erst in M2.
 
 **Entscheidungen:**
 
@@ -2860,7 +2860,7 @@ Gesamt etwa 16 bis 19 Arbeitstage [A]. Die Logik kommt zuerst mit EditMode-Tests
   - „Record Reviewed Player Assets“ für `MapObjectSurface.shader`, `EditorShell.uss` und `EditorShell.uxml` vor dem Release.
 - **Validierung:** Unity EditMode **1774 von 1774** grün (nach der Arm-/Layout-Korrektur). Nach den Review-Korrekturen schneller Lauf 148 von 148 und Unity EditMode **1777 von 1777** grün; Löschen eines Stücks per Kommandozeile schließt die Straße sauber, Berlin-Spandau öffnet ohne Fehler. Player-Build erfolgreich. Screenshots `seam3` und `seam5` geprüft. Projektinhaber in openOMSI: Lücken weg; die Funktionen aus M1.8b sind von ihm getestet (Stücke über Stöße, Löschen, Reihen).
 
-**Nachtrag M1.9 – Befunde und Gehwegüberfahrt (29. November 2026, Zweig `feature/junction-builder`, nicht committet; M1.9):**
+**Nachtrag M1.9 – Befunde und Gehwegüberfahrt (29. November 2026, Zweig `feature/junction-builder`; Stand `035cac5` committet, die Korrekturen aus drei Review-Runden sind nicht committet; M1.9):**
 
 - **Handtest des Projektinhabers in Bremerhaven:** Die Grundfunktion des Straßenstücks funktioniert. Zum Vergleich hat der Projektinhaber die Mündungen in Google Maps angesehen; daraus folgen die Befunde unten.
   - Driftweg: Gehweg- und Radwegpflaster laufen über die Mündung durch.
@@ -2878,17 +2878,37 @@ Gesamt etwa 16 bis 19 Arbeitstage [A]. Die Logik kommt zuerst mit EditMode-Tests
   - Zur Seitenstraße fällt die Mündungsfläche mit 1:10 ab (`OuterRampWidth`).
   - Der Fall A3 bekommt Absenkung und innere Rampe.
   - Bedingungen: erhöhte Nicht-Radwegschicht, Überfahrt an beiden Ecken, kein Rücksprung, Bordsteinlinie an ihrer inneren Kante, keine erhöhte Schicht zwischen ihr und der Fahrbahn.
-  - Anschlüsse, Arm, Verbindungen und Kettenabstände bleiben unverändert.
-- **Pfade (`OmsiRoadPiecePaths`):** Die Wendehöhe folgt der Überfahrt. Abbiegepfade werden an den Bruchlinien der Überfahrt geteilt (`SplitAtCrossing`); dafür kommen zusätzliche Pfadschlüssel am Ende hinzu, die alten Indizes bleiben erhalten.
+  - Anschlüsse, Verbindungen und Kettenabstände bleiben unverändert. Der Armanfang liegt seit den Korrekturen mindestens am Ende der äußeren Rampe (siehe unten).
+- **Pfade (`OmsiRoadPiecePaths`):** Die Wendehöhe folgt der Überfahrt. Abbiegepfade werden an den Bruchlinien der Überfahrt geteilt (`SplitAtCrossing`). Die Teile heißen `k.c0`, `k.c1` … (`OmsiPathKeys.CrossingPart`); der ungeteilte Schlüssel `k` entfällt. Gebliebene Schlüssel behalten ihre Strecke. Für Stücke, die vor M1.9 gebaut wurden, heißt das beim Neubau: Fahrpläne auf geteilten Bögen werden blockiert, Regeln wandern auf `k.c0`. Begründung: Schlüssel wechseln nie ihre Strecke.
 - **Bordsteine (`Owners()`):** Schräge Bordsteinstreifen, die schmaler als `OmsiSplineSurface.MinimumWidth` sind, gehören jetzt zum Bordstein. Das betrifft alle Profile mit schrägen Bordsteinen, nicht nur die Überfahrt.
 - **Dateien:** `OmsiRoadPieceLayout.cs` (`OmsiRoadPieceCrossing`, `layout.Crossing`, `SurfaceAt`), `OmsiRoadPieceGenerator.cs` (`CrossingShape`, `KerbFace` mit variabler Höhe, `Split`, `StripParts`), `OmsiRoadPiecePaths.cs` (`SplitAtCrossing`). Tests: `OmsiRoadPieceGeneratorTests.cs` (`ASidewalkAcrossTheMouthKeepsItsKerbLoweredWithTransitions`, `TurnsOverACrossingFollowItsSurface`, links und rechts), `OmsiRoadPiecePathsTests.cs` (angepasst).
-- **Validierung:** Schneller Lauf 145 von 145 (Straßenstück und Kreuzung). Probe mit echten Profilen Debstedter Str_ und Holzhackerweg: Überfahrt erkannt, Bordsteinstirn 15 → 3 → 15 cm, Abbiegepfade innerhalb 2 mm. Player-Build erfolgreich. Screenshots `cross1` (seitlich, Hauptansicht, diagonal, von oben) geprüft: durchgehendes Pflaster, keine Wand, Bordsteine laufen aus.
+- **Korrekturen nach dem Review, Runde 1 (uncommittet):**
+  - Armanfang: Der Arm beginnt mindestens am Ende der äußeren 1:10-Rampe (`ReachOf`, `crossingReach`), nicht nur am Eckende. Arm, Anschlüsse und Eckschichten sehen die Rampe dadurch nie, auch bei kleinem Eckradius. Ist die vom Nutzer gesetzte Armlänge kürzer als dieser Anfang, meldet der Planer einen Fehler (Text nennt die Rampe, wenn sie den Ausschlag gibt).
+  - Höhe: `OuterRise` und die Fläche auf dem Gehwegband folgen der Profilhöhe am Außenrand (Quergefälle, `RiseAt`). Neu ist der optionale Parameter `mainProfileHeight` von `OmsiRoadPieceLayout.Build` (Höhe je Schicht und Stelle, vom Generator über `ProfileHeightOf` gegeben; ohne ihn flach auf `Height`).
+  - Bordstirn: Zwischen den Ecken reicht sie bis zur Mündung auf Fahrbahnhöhe, außerhalb bis zum eigenen Fuß des Bordsteins. Die Stirn wird an den Bruchstationen geteilt (`WithStations`). Wo keine Höhe übrig bleibt, entsteht keine Fläche.
+  - Fußgängerspuren im abgesenkten Bereich folgen der Absenkung und werden an den Knickstationen geteilt (`Through`, Schlüssel `k.c0` …).
+  - Warnungen: Ein am Stückende gekürzter Übergang wird gewarnt. Liegt die Absenkung außerhalb des Stücks oder trifft der Gehweg die Ecken nicht, entsteht keine Überfahrt und genau eine Warnung (`DropCrossing`; Doppelwarnungen von Schicht und Bordstein unterdrückt `reportedMisses`).
+- **Korrekturen nach dem Review, Runde 2 (uncommittet):**
+  - **Schlüsselsuche für weggefallene Pfade (`OmsiPathKeys.SameLaneIndexOf`, neu `CrossingPieceOf`):** 1. Ein Teilstück `k.cN`, dessen Pfad wieder ganz ist, geht auf `k`. 2. Ein ganzer Pfad `k`, der jetzt geteilt ist, geht auf `k.c0`. 3. Ein Teilstück eines in weniger Stücke geteilten Pfads geht auf `k.c0`; ein Stück, dessen Nummer erhalten bleibt, behält seinen Schlüssel. 4. Sonst die Spur per Präfix; bei Teilstücken wird der Präfix aus dem Schlüssel des geteilten Pfads gebildet, neue Pfade haben Vorrang. Damit bleibt eine Regel auf ihrer eigenen Abbiegung bzw. ihrem eigenen Fußweg, auch wenn die Überfahrt wegfällt (Einrückung, Straßentypwechsel) oder beide Bögen geteilt sind. Fahrpläne auf geteilten Bögen blockieren weiterhin.
+  - **Bordhöhe bei Quergefälle:** Die Absenkung bezieht sich auf die Profilhöhe der Schicht (`ProfileRiseAt`), nicht auf ihre Nennhöhe. An der Bordlinie liegt die Oberkante genau bei Fahrbahn + `LoweredRise` (3 cm). Bis zum Rampenende (`InnerT ± RampWidth`) steigt sie linear auf die Profilhöhe, dahinter gibt es keine Absenkung.
+  - **`ProfileHeightOf` im Generator** wirkt auch ohne Überfahrt: Liegt `t` weniger als 0,02 m (`OmsiSplineSurface.MinimumWidth`) vor dem ersten Streifen, gilt die Höhe des nächsten Streifenendes statt `layer.Height`. Die Gehwegkante auf der Bordlinie liegt damit auf der Bordoberkante. Bei nominalen Profilen ist das Ergebnis bytegleich.
+- **Korrekturen nach dem Review, Runde 3 (uncommittet):** Trifft die Überfahrtschicht eine Ecke außerhalb des Stücks, gibt es genau eine gemeinsame Warnung für Schicht und Bord. Die Schicht entfällt über der Mündung, der Bord wird nicht abgesenkt und entfällt dort, wo er dieselbe Ecke außerhalb trifft. Die Einzelwarnungen von Schicht und Bord werden unterdrückt; andere Schichten, z. B. Parken, behalten ihre eigene Warnung.
+- **Validierung (Prüfstand final):**
+  - Unity EditMode auf `035cac5`: **1781 von 1781** grün (vollständiger Lauf).
+  - Unity EditMode nach Runde 1: **1797 von 1797**, nach Runde 2: **1806 von 1806**, nach Runde 3 (final, Arbeitsbaum): **1807 von 1807** grün.
+  - Schneller csc-Lauf final: **180 von 180** grün (RoadPiece- und PathKeys-Tests).
+  - Byte-Vergleich: Ohne Überfahrt sind die Ausgaben bytegleich zu `035cac5` (10 Fälle).
+  - Probe mit echten Profilen Debstedter Str_ und Holzhackerweg: Überfahrt erkannt, Bordsteinstirn 15 → 3 → 15 cm, Abbiegepfade innerhalb 2 mm. Player-Build erfolgreich. Screenshots `cross1` (seitlich, Hauptansicht, diagonal, von oben) geprüft: durchgehendes Pflaster, keine Wand, Bordsteine laufen aus.
+  - Drei Review-Runden; die Befunde der Runden 1 bis 3 sind behoben.
 - **Offen:**
-  - Unity EditMode-Lauf der Projektkopie, Review, Fahrt in openOMSI durch den Projektinhaber.
+  - Fahrt in openOMSI durch den Projektinhaber. Vorher das bestehende Stück #926 in Bremerhaven neu bauen („Rewrite road types“ bzw. Neuerzeugen), damit die Überfahrt greift.
+  - Länge der Gehwegrampe (0,8 m oder anders) entscheidet der Projektinhaber; die innere Rampe (~15 % auf 0,8 m) ebenso.
+  - Stufe bis 4 cm am Außenrand, wenn der Gehweg nach außen abfällt (`OuterRise` auf 0 begrenzt).
+  - Fußweg auf der Rampe eines geneigten Gehwegs rechnet `lane.Height + Drop`.
+  - `CrossingHeight(layer.Height)` ist nur bei nominalen Profilen genau.
+  - Scheiterndes `Meet` ist mit baubaren Formen nicht erreichbar (2.574 Varianten durchsucht), daher ohne Test.
+  - Spitze Winkel: Die Teilung an den Übergängen ist nur vorbeugend; eine Lücke ließ sich nicht nachweisen.
   - Die Übergänge sind nicht aus der Nähe gesehen.
-  - Sehr spitze Winkel sind nicht geprüft.
-  - Das bestehende Stück #926 in Bremerhaven muss neu erzeugt werden („Rewrite road types“ bzw. Neuerzeugen), damit die Überfahrt greift.
-  - Länge der Gehwegrampe (0,8 m oder anders) entscheidet der Projektinhaber.
 
 ## ADR 107: Gelände unter Straßen für openOMSI – anpassen statt ausschneiden
 

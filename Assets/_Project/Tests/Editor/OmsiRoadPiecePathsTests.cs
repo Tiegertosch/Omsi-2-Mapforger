@@ -420,10 +420,274 @@ namespace OmsiMapEditor.Tests
             var again = OmsiRoadPieceGenerator.Build(definition, Sli(OmsiRoadPieceLayoutTests.Street), Sli(OmsiRoadPieceLayoutTests.WideSide), spline, plain.Side,
                 "Test piece");
             Assert.IsTrue(again.IsBuilt, string.Join(Environment.NewLine, again.Errors));
-            // Without setback the sidewalk is a crossing (M1.9) and the turns over it are cut at its lines; with setback it is not, so the
-            // turns' extra pieces go as well.
-            CollectionAssert.AreEquivalent(parts, again.Paths.Mapping.Removed.Where(key => !key.Contains(">")));
-            Assert.IsTrue(again.Paths.Mapping.Removed.Where(key => key.Contains(">")).All(key => plain.Model.Paths.Keys.Contains(key)));
+            // Without setback the sidewalk is a crossing (M1.9) and the arcs of the turns over it are cut at its lines, as k.c0, k.c1 …; with
+            // setback it is not, so exactly those pieces go and their arcs come back whole under their own keys. Turn arcs not cut keep
+            // their keys (their geometry moves with the corners, which start at the carriageway's edge now).
+            var mapping = again.Paths.Mapping;
+            CollectionAssert.AreEquivalent(parts, mapping.Removed.Where(key => !key.Contains(">")));
+            var pieces = plain.Model.Paths.Keys.Where(key => key.Contains(">") && key.Contains(".c")).ToList();
+            Assert.IsNotEmpty(pieces, "the turns over the crossing are cut");
+            CollectionAssert.AreEquivalent(pieces, mapping.Removed.Where(key => key.Contains(">")));
+            var arcs = pieces.Select(key => key.Substring(0, key.LastIndexOf(".c", StringComparison.Ordinal))).Distinct().ToList();
+            CollectionAssert.AreEquivalent(arcs, mapping.Added.Where(key => key.Contains(">")));
+            foreach (var key in plain.Model.Paths.Keys.Where(key => key.Contains(">") && !key.Contains(".c")))
+                Assert.IsNotNull(again.Paths[key], key + " is kept");
+        }
+
+        /// <summary>The verge street with its sidewalk running across a shared-surface side road: a crossing (ADR 106, M1.9).</summary>
+        /// <param name="across">False: the sidewalk does what it does by default (it ends at the corners), so there is no crossing.</param>
+        private static World Driveway(byte[] mainSli = null, bool across = true)
+        {
+            var main = mainSli ?? Sli(OmsiRoadPieceGeneratorTests.VergeStreet);
+            var definition = OmsiRoadPieceLayoutTests.Piece(20, 80, 40, OmsiRoadPieceSide.Right, 90);
+            if (across)
+                SetSidewalkAcross(definition, main, 0.0);
+            return Make(main, Sli(OmsiRoadPieceLayoutTests.SharedSurface), definition, OmsiRoadPieceLayoutTests.Spline(120, 0, 2, 2), null);
+        }
+
+        /// <summary>The right sidewalk of <paramref name="main"/> runs on across the mouth, set back by <paramref name="setback"/>.</summary>
+        private static void SetSidewalkAcross(OmsiRoadPieceDefinition definition, byte[] main, double setback)
+        {
+            var sidewalk = OmsiCrossSectionLayers.Classify(main, MainPath).RightSide.Single(layer => layer.Kind == OmsiLayerKind.Sidewalk);
+            definition.Mouths[0].UpstreamLayers.Set(sidewalk, OmsiLayerBehaviour.ContinuesAcross, setback);
+            definition.Mouths[0].DownstreamLayers.Set(sidewalk, OmsiLayerBehaviour.ContinuesAcross, setback);
+        }
+
+        /// <summary>The driveway made again from its own .sco (its keys as they were), changed by <paramref name="change"/>.</summary>
+        private static OmsiRoadPieceModel DrivewayAgain(World before, byte[] mainSli, Action<OmsiRoadPieceDefinition> change)
+        {
+            var definition = OmsiRoadPieceDefinition.Parse(before.Model.Generated.Sco);
+            change(definition);
+            var spline = OmsiRoadPieceLayoutTests.Spline(120, 0, 2, 2);
+            spline.AssetPath = MainPath;
+            var again = OmsiRoadPieceGenerator.Build(definition, mainSli ?? Sli(OmsiRoadPieceGeneratorTests.VergeStreet), Sli(OmsiRoadPieceLayoutTests.SharedSurface),
+                spline, before.Side, "Test piece");
+            Assert.IsTrue(again.IsBuilt, string.Join(Environment.NewLine, again.Errors));
+            return again;
+        }
+
+        [Test]
+        public void ATurnCutAtACrossingIsGoneForAPieceBuiltBeforeAndBlocksItsTimetable()
+        {
+            var now = Driveway();
+            Assert.IsNotNull(now.Model.Layout.Crossing);
+            var keys = now.Model.Paths.Keys;
+            var pieces = keys.Where(key => key.Contains(".c")).ToList();
+            Assert.IsNotEmpty(pieces, string.Join(" ", keys));
+            // A cut arc's pieces are keyed k.c0, k.c1 … in a row, and k itself is not made.
+            string ArcOf(string key) => key.Substring(0, key.LastIndexOf(".c", StringComparison.Ordinal));
+            foreach (var arc in pieces.Select(ArcOf).Distinct())
+            {
+                Assert.IsFalse(keys.Contains(arc), arc);
+                var count = pieces.Count(key => ArcOf(key) == arc);
+                Assert.Greater(count, 1, arc);
+                for (var piece = 0; piece < count; piece++)
+                    Assert.IsTrue(keys.Contains(OmsiPathKeys.CrossingPart(arc, piece)), arc + " piece " + piece);
+            }
+            // The piece as it was built before crossings: every cut arc under its own key, in its place.
+            var definition = OmsiRoadPieceDefinition.Parse(now.Model.Generated.Sco);
+            var old = new List<string>();
+            foreach (var key in keys)
+            {
+                var plain = key.Contains(".c") ? ArcOf(key) : key;
+                if (!old.Contains(plain))
+                    old.Add(plain);
+            }
+            definition.PathKeys.Clear();
+            definition.PathKeys.AddRange(old);
+            var spline = OmsiRoadPieceLayoutTests.Spline(120, 0, 2, 2);
+            spline.AssetPath = MainPath;
+            var again = OmsiRoadPieceGenerator.Build(definition, Sli(OmsiRoadPieceGeneratorTests.VergeStreet), Sli(OmsiRoadPieceLayoutTests.SharedSurface), spline,
+                now.Side, "Test piece");
+            Assert.IsTrue(again.IsBuilt, string.Join(Environment.NewLine, again.Errors));
+            var mapping = again.Paths.Mapping;
+            var cut = pieces.Select(ArcOf).Distinct().ToList();
+            CollectionAssert.AreEquivalent(cut, mapping.Removed);
+            CollectionAssert.AreEquivalent(pieces, mapping.Added);
+            // A key a piece without the crossing has as well names the same stretch there: the crossing cuts arcs, it does not move them.
+            var plainPiece = Driveway(across: false);
+            Assert.IsNull(plainPiece.Model.Layout.Crossing);
+            var shared = keys.Where(key => plainPiece.Model.Paths.Keys.Contains(key)).ToList();
+            Assert.Greater(shared.Count, 4, string.Join(" ", shared));
+            Assert.IsTrue(shared.Any(key => key.Contains(">")), "turns not over the crossing are kept: " + string.Join(" ", shared));
+            var differing = new List<string>();
+            foreach (var key in shared)
+            {
+                var with = now.Model.Paths[key];
+                var without = plainPiece.Model.Paths[key];
+                if (Math.Abs(with.X - without.X) > 1e-9 || Math.Abs(with.Y - without.Y) > 1e-9 || Math.Abs(with.HeadingDegrees - without.HeadingDegrees) > 1e-9 ||
+                    Math.Abs(with.RadiusMeters - without.RadiusMeters) > 1e-9 || Math.Abs(with.LengthMeters - without.LengthMeters) > 1e-9 ||
+                    Math.Abs(with.Height - without.Height) > 1e-9 || Math.Abs(with.GradientStart - without.GradientStart) > 1e-9 ||
+                    Math.Abs(with.GradientEnd - without.GradientEnd) > 1e-9)
+                    differing.Add(key);
+            }
+            Assert.IsEmpty(differing, "keys naming another stretch with the crossing than without");
+            // A timetable that drove a cut arc stops the change; one on a kept path follows it.
+            var gone = old.IndexOf(cut[0]);
+            var blocked = OmsiPathKeys.RemapTimetable(Track(new[] { PieceId, gone, 0, gone }), "a.ttr", 0, PieceId, mapping, again.Paths.Lengths);
+            Assert.AreEqual(1, blocked.Blockers.Count);
+            StringAssert.Contains(cut[0], blocked.Blockers[0]);
+            Assert.IsNull(blocked.Bytes);
+            var kept = old.IndexOf(old.First(key => !cut.Contains(key) && key.Contains(">")));
+            var follows = OmsiPathKeys.RemapTimetable(Track(new[] { PieceId, kept, 0, kept }), "a.ttr", 0, PieceId, mapping, again.Paths.Lengths);
+            Assert.IsEmpty(follows.Blockers);
+            // A rule on a cut arc moves to the first piece of the same turn, as for any stretch that is gone while its lane is not.
+            Assert.AreEqual(again.Paths.Keys.IndexOf(OmsiPathKeys.CrossingPart(cut[0], 0)), mapping.SameLaneIndexOf(gone));
+        }
+
+        private static int Place(IReadOnlyList<string> keys, string key)
+        {
+            return keys.ToList().IndexOf(key);
+        }
+
+        /// <summary>A tile with the piece (element 9) and one [rule] with a speed limit on each of <paramref name="paths"/>, 30, 31 … km/h.</summary>
+        private static byte[] RuleTile(params int[] paths)
+        {
+            var text = "[object]\r\n0\r\npiece.sco\r\n9\r\n1\r\n2\r\n0\r\n0\r\n0\r\n0\r\n0\r\n\r\n";
+            for (var index = 0; index < paths.Length; index++)
+                text += "[rule]\r\n" + paths[index] + "\r\nspeedlimit\r\n" + (30 + index) + "\r\n0\r\n\r\n";
+            return Encoding.UTF8.GetBytes(text);
+        }
+
+        [Test]
+        public void ARuleOnAPieceOfACutTurnStaysOnTheTurnWhenTheCrossingGoes()
+        {
+            var now = Driveway();
+            Assert.IsNotNull(now.Model.Layout.Crossing);
+            // Set back, the sidewalk is no crossing any more: the turns over it come back whole under their own keys.
+            var again = DrivewayAgain(now, null, definition => SetSidewalkAcross(definition, Sli(OmsiRoadPieceGeneratorTests.VergeStreet), 1.0));
+            Assert.IsNull(again.Layout.Crossing);
+            var mapping = again.Paths.Mapping;
+            var checkedPieces = 0;
+            foreach (var key in now.Model.Paths.Keys.Where(key => key.Contains(">")))
+            {
+                if (OmsiPathKeys.CrossingPieceOf(key, out var whole) < 0)
+                    continue;
+                var place = again.Paths.Keys.IndexOf(whole);
+                Assert.GreaterOrEqual(place, 0, whole + " is made whole again");
+                Assert.AreEqual(place, mapping.SameLaneIndexOf(Place(mapping.OldKeys, key)), key);
+                checkedPieces++;
+            }
+            Assert.Greater(checkedPieces, 2);
+            // A speed limit on the second piece of a cut turn stays on that turn, not on another of the same arm's lane or the first new path.
+            var second = now.Model.Paths.Keys.First(key => key.Contains(">") && key.EndsWith(".c1", StringComparison.Ordinal));
+            OmsiPathKeys.CrossingPieceOf(second, out var turn);
+            var result = OmsiPathKeys.RemapRules(RuleTile(Place(mapping.OldKeys, second)), 0, mapping);
+            Assert.IsEmpty(result.Blockers);
+            Assert.AreEqual(1, result.Changed);
+            Assert.AreEqual(1, result.Warnings.Count, string.Join("\n", result.Warnings));
+            StringAssert.Contains("is moved to path " + again.Paths.Keys.IndexOf(turn) + " (" + turn + ")", result.Warnings[0]);
+            StringAssert.Contains("[rule]\r\n" + again.Paths.Keys.IndexOf(turn) + "\r\nspeedlimit\r\n30", Encoding.UTF8.GetString(result.Bytes));
+        }
+
+        [Test]
+        public void ARuleOnACutPathStaysOnItsOwnPathWhetherTheCutComesOrGoes()
+        {
+            const string first = "0.0.1>0.2.0.0", next = "0.0.1>0.2.0.1", footpath = "f0.0.3.1";
+            string Part(string key, int piece) => OmsiPathKeys.CrossingPart(key, piece);
+            // The cut is gone: each piece goes to its whole path, a turn's and a footpath's.
+            var whole = OmsiPathKeys.Order(new[] { Part(first, 0), Part(first, 1), Part(first, 2), Part(footpath, 0), Part(footpath, 1), "0.0.0.1" },
+                new[] { "0.0.0.1", first, footpath });
+            CollectionAssert.AreEqual(new[] { "0.0.0.1", first, footpath }, whole.Keys);
+            for (var old = 0; old < 3; old++)
+                Assert.AreEqual(1, whole.SameLaneIndexOf(old), whole.OldKeys[old]);
+            Assert.AreEqual(2, whole.SameLaneIndexOf(3));
+            Assert.AreEqual(2, whole.SameLaneIndexOf(4));
+            var rules = OmsiPathKeys.RemapRules(RuleTile(1, 4, 5), 0, whole);
+            Assert.IsEmpty(rules.Blockers);
+            var after = Encoding.UTF8.GetString(rules.Bytes);
+            StringAssert.Contains("[rule]\r\n1\r\nspeedlimit\r\n30", after, "the turn's second piece is the turn again");
+            StringAssert.Contains("[rule]\r\n2\r\nspeedlimit\r\n31", after, "the footpath's second piece is the footpath again");
+            StringAssert.Contains("[rule]\r\n0\r\nspeedlimit\r\n32", after, "the kept lane follows its key");
+            StringAssert.DoesNotContain("removed", string.Join("\n", rules.Warnings));
+            // Both turns of a lane are cut now: each goes to its own first piece, not to the first piece of the lane's first turn.
+            var cut = OmsiPathKeys.Order(new[] { first, next, "f0.0.3.0", footpath },
+                new[] { Part(first, 0), Part(first, 1), Part(next, 0), Part(next, 1), "f0.0.3.0", Part(footpath, 0), Part(footpath, 1) });
+            Assert.AreEqual(Place(cut.Keys, Part(first, 0)), cut.SameLaneIndexOf(0));
+            Assert.AreEqual(Place(cut.Keys, Part(next, 0)), cut.SameLaneIndexOf(1));
+            Assert.AreEqual(Place(cut.Keys, Part(footpath, 0)), cut.SameLaneIndexOf(3));
+            var moved = Encoding.UTF8.GetString(OmsiPathKeys.RemapRules(RuleTile(1, 3), 0, cut).Bytes);
+            StringAssert.Contains("[rule]\r\n" + Place(cut.Keys, Part(next, 0)) + "\r\nspeedlimit\r\n30", moved, "the second turn keeps its rule");
+            StringAssert.Contains("[rule]\r\n" + Place(cut.Keys, Part(footpath, 0)) + "\r\nspeedlimit\r\n31", moved);
+            // Cut into fewer pieces: a piece that is gone goes to the first piece of its own path, not to a piece with its number on another
+            // path; a piece whose number is still there keeps its key.
+            var fewer = OmsiPathKeys.Order(new[] { Part(first, 0), Part(first, 1), Part(first, 2), Part(next, 2) },
+                new[] { Part(next, 0), Part(next, 1), Part(next, 2), Part(first, 0), Part(first, 1) });
+            CollectionAssert.Contains(fewer.Removed, Part(first, 2));
+            Assert.AreEqual(Place(fewer.Keys, Part(first, 0)), fewer.SameLaneIndexOf(2));
+            Assert.AreNotEqual(Place(fewer.Keys, Part(next, 2)), fewer.SameLaneIndexOf(2));
+            Assert.AreEqual(Place(fewer.Keys, Part(next, 2)), fewer.NewIndexOf(3));
+            var fewerRules = OmsiPathKeys.RemapRules(RuleTile(2), 0, fewer);
+            Assert.IsEmpty(fewerRules.Blockers);
+            StringAssert.Contains("[rule]\r\n" + Place(fewer.Keys, Part(first, 0)) + "\r\nspeedlimit\r\n30", Encoding.UTF8.GetString(fewerRules.Bytes));
+            // Keys that are no pieces of a cut.
+            Assert.AreEqual(-1, OmsiPathKeys.CrossingPieceOf(first, out var none));
+            Assert.IsNull(none);
+            Assert.AreEqual(-1, OmsiPathKeys.CrossingPieceOf("0.0.1.c", out _));
+            Assert.AreEqual(12, OmsiPathKeys.CrossingPieceOf(Part(footpath, 12), out var cutPath));
+            Assert.AreEqual(footpath, cutPath);
+        }
+
+        [Test]
+        public void ARuleOnAPieceWhosePathIsGoneWithAllItsPiecesMovesToTheLane()
+        {
+            const string lane = "f0.0.3.";
+            string Part(string key, int piece) => OmsiPathKeys.CrossingPart(key, piece);
+            // Part 1 of the footpath was cut; now it is gone with all its pieces, while part 0 stays and a new part 2 is made.
+            var mapping = OmsiPathKeys.Order(new[] { lane + "0", Part(lane + "1", 0), Part(lane + "1", 1) }, new[] { lane + "0", lane + "2" });
+            CollectionAssert.AreEqual(new[] { lane + "0", lane + "2" }, mapping.Keys);
+            Assert.AreEqual(1, mapping.SameLaneIndexOf(1), "the new part of the lane comes first");
+            Assert.AreEqual(1, mapping.SameLaneIndexOf(2));
+            var result = OmsiPathKeys.RemapRules(RuleTile(2), 0, mapping);
+            Assert.IsEmpty(result.Blockers);
+            Assert.AreEqual(1, result.Warnings.Count, string.Join("\n", result.Warnings));
+            StringAssert.Contains("is moved to path 1 (" + lane + "2)", result.Warnings[0]);
+            StringAssert.DoesNotContain("removed", result.Warnings[0]);
+            StringAssert.Contains("[rule]\r\n1\r\nspeedlimit\r\n30", Encoding.UTF8.GetString(result.Bytes));
+        }
+
+        [Test]
+        public void AFootpathOnACrossingsRampFollowsItInPiecesOfItsOwn()
+        {
+            // The verge street's sidewalk paths moved to 0.25 m from the kerb, onto the ramp up from the lowered kerb.
+            var text = OmsiRoadTypeWriter.Write(OmsiRoadType.Parse(OmsiRoadPieceGeneratorTests.VergeStreet)).Sli;
+            Assert.IsTrue(text.Contains("[path]\r\n1\r\n5.750\r\n"), "the right sidewalk's path is in the profile");
+            text = text.Replace("[path]\r\n1\r\n5.750\r\n", "[path]\r\n1\r\n5.000\r\n");
+            var world = Driveway(OmsiTextFile.Encode(text, OmsiTextEncoding.Windows1252));
+            var layout = world.Model.Layout;
+            var crossing = layout.Crossing;
+            Assert.IsNotNull(crossing);
+            Assert.Less(5.0 - crossing.InnerT, crossing.RampWidth, "the path lies on the ramp");
+            var lane = world.MainProfile.Lanes.FindIndex(item => item.Kind == 1 && Math.Abs(item.X - 5.0) < 1e-6);
+            Assert.GreaterOrEqual(lane, 0);
+            var prefix = "f0.0." + lane + ".";
+            var keys = world.Model.Paths.Keys.Where(key => key.StartsWith(prefix, StringComparison.Ordinal)).ToList();
+            // Part 1 between the corners holds the lowered stretch and is cut; parts that are not cut keep their keys.
+            Assert.IsFalse(keys.Contains(prefix + "1"), string.Join(" ", keys));
+            Assert.IsTrue(keys.Contains(OmsiPathKeys.CrossingPart(prefix + "1", 0)) && keys.Contains(OmsiPathKeys.CrossingPart(prefix + "1", 1)), string.Join(" ", keys));
+            Assert.AreEqual(world.Definition.Length, keys.Sum(key => world.Model.Paths[key].LengthMeters), 1e-6);
+            var frame = layout.Frame;
+            var lowest = 0.0;
+            foreach (var key in keys)
+            {
+                var path = world.Model.Paths[key];
+                var record = new OmsiSplineRecord
+                {
+                    LocalX = path.X, LocalY = path.Y, HeadingDegrees = path.HeadingDegrees, RadiusMeters = path.RadiusMeters, LengthMeters = path.LengthMeters,
+                    Height = path.Height, GradientStartPercent = path.GradientStart * 100.0, GradientEndPercent = path.GradientEnd * 100.0
+                };
+                for (var step = 0; step <= 10; step++)
+                {
+                    var along = path.LengthMeters * step / 10.0;
+                    OmsiMapGeometry.GetLocalFrameAt(record, along, out var point, out _);
+                    frame.ToCurve(point.X, point.Y, out var s, out var t);
+                    var drop = crossing.Drop(s, t);
+                    lowest = Math.Min(lowest, drop);
+                    Assert.AreEqual(frame.SurfaceHeight(s, t) + world.MainProfile.Lanes[lane].Height + drop, record.HeightAt(along), 0.005,
+                        key + " at s " + s.ToString("0.00"));
+                }
+            }
+            Assert.Less(lowest, -0.05, "the path runs down the ramp");
         }
 
         // ---- Keys and remapping ----

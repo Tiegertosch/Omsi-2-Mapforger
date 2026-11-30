@@ -24,7 +24,9 @@ namespace OmsiMapEditor.OMSI
     /// upstream corner, 1 between the corners, 2 after the downstream one; a layer that ends or goes round a corner 3 before it and 5 after;
     /// a layer across the mouth with a setback 6 before its first S-bend, 7 between, 8 after, 10 + k and 20 + k the
     /// <see cref="BendPieces"/> pieces of the upstream and downstream bend; the arm 0 before its ramp, 1 and 2 the ramp's halves, 3 the
-    /// whole arm when its ramp is too short to cut.</para>
+    /// whole arm when its ramp is too short to cut. Over a crossing (ADR 106, M1.9) an arc of a turn, or a part of a footpath on the
+    /// crossing's ramp, is cut where the surface bends; its pieces are keyed <c>key.c0</c>, <c>key.c1</c> … and the uncut key is gone, so a
+    /// part that is not cut keeps its key and its stretch.</para>
     /// </summary>
     public sealed class OmsiRoadPiecePaths
     {
@@ -389,18 +391,38 @@ namespace OmsiMapEditor.OMSI
 
             // ---- Main lanes ----
 
-            /// <summary>A lane along the main road from one station to another at its own t (or <paramref name="t"/>), in its way of travel.</summary>
+            /// <summary>
+            /// A lane along the main road from one station to another at its own t (or <paramref name="t"/>), in its way of travel. A lane
+            /// on a crossing's ramp (a footpath near its lowered kerb, ADR 106 M1.9) lies as low as the ramp there; its stretch is cut where
+            /// the lowering bends, the pieces with keys of their own (<see cref="OmsiPathKeys.CrossingPart"/>, along s), so each follows it.
+            /// </summary>
             private void Through(Lane lane, string key, double from, double to, double? t = null)
             {
                 if (to - from < 0.01)
                     return;
                 var forward = lane.Direction != 1;
-                var piece = MainPiece(from, to, t ?? lane.X, forward);
-                Emit(key, piece, lane, lane.Direction == 2 ? 2 : 0, 0, along =>
+                var at = t ?? lane.X;
+                var crossing = layout.Crossing;
+                var lowered = crossing != null && crossing.Drop((crossing.LoweredFrom + crossing.LoweredTo) * 0.5, at) < -1e-6;
+                var stations = new List<double> { from };
+                if (lowered)
+                    foreach (var bend in new[] { crossing.TransitionFrom, crossing.LoweredFrom, crossing.LoweredTo, crossing.TransitionTo })
+                        if (bend > stations[stations.Count - 1] + MinimumPartMeters && bend < to - MinimumPartMeters)
+                            stations.Add(bend);
+                stations.Add(to);
+                var parts = stations.Count - 1;
+                for (var part = 0; part < parts; part++)
                 {
-                    piece.PointAt(along, out var x, out var y, out _);
-                    return MainHeight(x, y, lane.Height);
-                });
+                    var piece = MainPiece(stations[part], stations[part + 1], at, forward);
+                    Emit(parts == 1 ? key : OmsiPathKeys.CrossingPart(key, part), piece, lane, lane.Direction == 2 ? 2 : 0, 0, along =>
+                    {
+                        piece.PointAt(along, out var x, out var y, out _);
+                        if (!lowered)
+                            return MainHeight(x, y, lane.Height);
+                        frame.ToCurve(x, y, out var station, out var across);
+                        return frame.SurfaceHeight(station, across) + lane.Height + crossing.Drop(station, across);
+                    });
+                }
             }
 
             /// <summary>
@@ -837,19 +859,31 @@ namespace OmsiMapEditor.OMSI
                     return;
                 }
                 var lane = new Lane { Index = main.Index, Kind = 0, Width = main.Width, Height = main.Height, Direction = 0 };
-                if (layout.Crossing != null)
-                    arcs = SplitAtCrossing(arcs, layout.Crossing);
-                EmitChain(arcs, keyOf, lane, 0, Blinker(startHeading, endHeading), (x, y) => TurnHeight(x, y, main.Height, side.Height), startHeight, endHeight, way);
+                // Over a crossing each arc is cut at its lines. The pieces get keys of their own (k.c0, k.c1 …): an arc cut now names
+                // another stretch than its uncut key did, so that key is gone rather than kept for a part of it.
+                var pieces = new List<OmsiSplinePiece>();
+                var keys = new List<string>();
+                for (var index = 0; index < arcs.Count; index++)
+                {
+                    var parts = layout.Crossing != null ? SplitAtCrossing(arcs[index], layout.Crossing) : new List<OmsiSplinePiece> { arcs[index] };
+                    for (var part = 0; part < parts.Count; part++)
+                    {
+                        pieces.Add(parts[part]);
+                        keys.Add(parts.Count == 1 ? keyOf(index) : OmsiPathKeys.CrossingPart(keyOf(index), part));
+                    }
+                }
+                EmitChain(pieces, piece => keys[piece], lane, 0, Blinker(startHeading, endHeading), (x, y) => TurnHeight(x, y, main.Height, side.Height), startHeight,
+                    endHeight, way);
             }
 
             /// <summary>Pieces shorter than this are not split off at a crossing's lines.</summary>
             private const double CrossingSplitMinimum = 0.2;
 
             /// <summary>
-            /// The turn's arcs cut where they cross the lines along which a crossing's surface bends (its kerb, the top of its ramp, its outer
+            /// An arc of a turn cut where it crosses the lines along which a crossing's surface bends (its kerb, the top of its ramp, its outer
             /// edge, the end of the ramp beyond it), so each path runs over one even part and lies on the surface (ADR 106, M1.9).
             /// </summary>
-            private List<OmsiSplinePiece> SplitAtCrossing(List<OmsiSplinePiece> arcs, OmsiRoadPieceCrossing crossing)
+            private List<OmsiSplinePiece> SplitAtCrossing(OmsiSplinePiece arc, OmsiRoadPieceCrossing crossing)
             {
                 var sign = crossing.Sigma;
                 var inner = sign * crossing.InnerT;
@@ -862,57 +896,54 @@ namespace OmsiMapEditor.OMSI
                     return sign * t;
                 }
                 var result = new List<OmsiSplinePiece>();
-                foreach (var arc in arcs)
+                var cuts = new List<double>();
+                const double probe = 0.05;
+                var count = Math.Max(1, (int)Math.Ceiling(arc.LengthMeters / probe));
+                var previous = U(arc, 0.0);
+                for (var index = 1; index <= count; index++)
                 {
-                    var cuts = new List<double>();
-                    const double probe = 0.05;
-                    var count = Math.Max(1, (int)Math.Ceiling(arc.LengthMeters / probe));
-                    var previous = U(arc, 0.0);
-                    for (var index = 1; index <= count; index++)
+                    var along = arc.LengthMeters * index / count;
+                    var current = U(arc, along);
+                    foreach (var line in lines)
                     {
-                        var along = arc.LengthMeters * index / count;
-                        var current = U(arc, along);
-                        foreach (var line in lines)
-                        {
-                            if ((previous - line) * (current - line) > 0.0 || Math.Abs(previous - current) < 1e-12)
-                                continue;
-                            double low = arc.LengthMeters * (index - 1) / count, high = along;
-                            for (var step = 0; step < 30; step++)
-                            {
-                                var middle = (low + high) * 0.5;
-                                if ((U(arc, low) - line) * (U(arc, middle) - line) <= 0.0)
-                                    high = middle;
-                                else
-                                    low = middle;
-                            }
-                            var cut = (low + high) * 0.5;
-                            if (cut > CrossingSplitMinimum && cut < arc.LengthMeters - CrossingSplitMinimum &&
-                                (cuts.Count == 0 || cut - cuts[cuts.Count - 1] > CrossingSplitMinimum))
-                                cuts.Add(cut);
-                        }
-                        previous = current;
-                    }
-                    cuts.Sort();
-                    var start = 0.0;
-                    var piece = arc;
-                    foreach (var cut in cuts)
-                    {
-                        if (cut - start < CrossingSplitMinimum)
+                        if ((previous - line) * (current - line) > 0.0 || Math.Abs(previous - current) < 1e-12)
                             continue;
-                        piece.PointAt(cut - start, out var x, out var y, out _);
-                        var first = new OmsiSplinePiece
+                        double low = arc.LengthMeters * (index - 1) / count, high = along;
+                        for (var step = 0; step < 30; step++)
                         {
-                            StartX = piece.StartX, StartY = piece.StartY, HeadingDegrees = piece.HeadingDegrees, RadiusMeters = piece.RadiusMeters, LengthMeters = cut - start
-                        };
-                        result.Add(first);
-                        piece = new OmsiSplinePiece
-                        {
-                            StartX = x, StartY = y, HeadingDegrees = OmsiRoadPlanner.EndHeading(first), RadiusMeters = arc.RadiusMeters, LengthMeters = arc.LengthMeters - cut
-                        };
-                        start = cut;
+                            var middle = (low + high) * 0.5;
+                            if ((U(arc, low) - line) * (U(arc, middle) - line) <= 0.0)
+                                high = middle;
+                            else
+                                low = middle;
+                        }
+                        var cut = (low + high) * 0.5;
+                        if (cut > CrossingSplitMinimum && cut < arc.LengthMeters - CrossingSplitMinimum &&
+                            (cuts.Count == 0 || cut - cuts[cuts.Count - 1] > CrossingSplitMinimum))
+                            cuts.Add(cut);
                     }
-                    result.Add(piece);
+                    previous = current;
                 }
+                cuts.Sort();
+                var start = 0.0;
+                var piece = arc;
+                foreach (var cut in cuts)
+                {
+                    if (cut - start < CrossingSplitMinimum)
+                        continue;
+                    piece.PointAt(cut - start, out var x, out var y, out _);
+                    var first = new OmsiSplinePiece
+                    {
+                        StartX = piece.StartX, StartY = piece.StartY, HeadingDegrees = piece.HeadingDegrees, RadiusMeters = piece.RadiusMeters, LengthMeters = cut - start
+                    };
+                    result.Add(first);
+                    piece = new OmsiSplinePiece
+                    {
+                        StartX = x, StartY = y, HeadingDegrees = OmsiRoadPlanner.EndHeading(first), RadiusMeters = arc.RadiusMeters, LengthMeters = arc.LengthMeters - cut
+                    };
+                    start = cut;
+                }
+                result.Add(piece);
                 return result;
             }
         }

@@ -12,6 +12,7 @@ namespace OmsiMapEditor.OMSI
     public sealed class OmsiPathKeyMapping
     {
         private readonly int[] newIndexOfOld;
+        private Dictionary<string, int> placeOfKey;
 
         internal OmsiPathKeyMapping(List<string> oldKeys, List<string> keys)
         {
@@ -64,18 +65,36 @@ namespace OmsiMapEditor.OMSI
         }
 
         /// <summary>
-        /// For a path that is gone: the index of the first path of the same lane (the key without its last part number, <c>node.arm.lane.</c>),
-        /// preferring paths that are new, in the order they were made (the direction of travel); -1 when no path of that lane is left.
+        /// For a path that is gone: the path that now carries its stretch, looked for in this order so a rule stays on its own way:
+        /// <list type="number">
+        /// <item>a piece of a crossing's cut (<c>key.c1</c>) whose path is whole again: the whole path <c>key</c>;</item>
+        /// <item>a whole path that is cut now: its first piece <c>key.c0</c>;</item>
+        /// <item>a piece of a cut that is cut into fewer pieces now: the first piece of its path, <c>key.c0</c> (a piece whose number is still
+        /// there keeps its key and is never looked for here);</item>
+        /// <item>else the first path of the same lane (the key without its last part number, <c>node.arm.lane.</c>; for a piece of a cut that of
+        /// the cut path, so a piece whose path is gone with all its pieces finds the lane's other parts), preferring paths that are new, in the
+        /// order they were made (the direction of travel).</item>
+        /// </list>
+        /// -1 when no path of that lane is left.
         /// </summary>
         public int SameLaneIndexOf(int oldIndex)
         {
             if (oldIndex < 0 || oldIndex >= OldKeys.Count)
                 return -1;
             var old = OldKeys[oldIndex];
-            var dot = old.LastIndexOf('.');
+            var piece = OmsiPathKeys.CrossingPieceOf(old, out var whole);
+            if (piece >= 0 && TryPlace(whole, out var place))
+                return place;
+            if (TryPlace(OmsiPathKeys.CrossingPart(old, 0), out place))
+                return place;
+            if (piece >= 0 && TryPlace(OmsiPathKeys.CrossingPart(whole, 0), out place))
+                return place;
+            // The lane: for a piece of a cut, that of the cut path, so a piece whose path is gone with all its pieces finds the lane's other parts.
+            var lanePart = whole ?? old;
+            var dot = lanePart.LastIndexOf('.');
             if (dot <= 0)
                 return -1;
-            var prefix = old.Substring(0, dot + 1);
+            var prefix = lanePart.Substring(0, dot + 1);
             var added = new HashSet<string>(Added, StringComparer.Ordinal);
             var first = -1;
             for (var index = 0; index < Keys.Count; index++)
@@ -88,6 +107,17 @@ namespace OmsiMapEditor.OMSI
                     first = index;
             }
             return first;
+        }
+
+        private bool TryPlace(string key, out int place)
+        {
+            if (placeOfKey == null)
+            {
+                placeOfKey = new Dictionary<string, int>(StringComparer.Ordinal);
+                for (var index = 0; index < Keys.Count; index++)
+                    placeOfKey[Keys[index]] = index;
+            }
+            return placeOfKey.TryGetValue(key, out place);
         }
     }
 
@@ -114,6 +144,8 @@ namespace OmsiMapEditor.OMSI
     /// <item>A lane of an arm: <c>node.arm.lane.part</c>, arm 0 the piece's start, 1 its end, 2 the mouth; the lane is the [path]'s place in
     /// the arm's profile; the part counts from the lane's start in fixed places.</item>
     /// <item>A turn from one arm's lane to another's: <c>node.arm.lane&gt;node.arm.lane.part</c>, the lane connection's key with nodes.</item>
+    /// <item>A path cut where a crossing's surface bends (ADR 106, M1.9): its key and <c>.c</c> with the piece's number, <c>key.c0</c>, <c>key.c1</c> …
+    /// (<see cref="CrossingPart"/>). <see cref="OmsiPathKeyMapping.SameLaneIndexOf"/> reads the pieces as parts of the cut path.</item>
     /// <item>Pedestrian paths start with <c>f</c>.</item>
     /// </list>
     /// </summary>
@@ -151,6 +183,40 @@ namespace OmsiMapEditor.OMSI
         public static string Turn(int kind, int node, int fromArm, int fromLane, int toArm, int toLane, int part)
         {
             return Prefix(kind) + Int(node) + "." + Int(fromArm) + "." + Int(fromLane) + ">" + Int(node) + "." + Int(toArm) + "." + Int(toLane) + "." + Int(part);
+        }
+
+        /// <summary>
+        /// The <paramref name="piece"/>-th piece (from 0) of the path <paramref name="key"/> where a crossing cuts it (ADR 106, M1.9):
+        /// <c>key.c0</c>, <c>key.c1</c> … The cut path's own key is not made then, so a piece built before with that key counts as gone.
+        /// </summary>
+        public static string CrossingPart(string key, int piece)
+        {
+            if (string.IsNullOrEmpty(key))
+                throw new ArgumentException("A path key is needed.", nameof(key));
+            if (piece < 0)
+                throw new ArgumentOutOfRangeException(nameof(piece), piece, "A piece is counted from 0.");
+            return key + ".c" + Int(piece);
+        }
+
+        /// <summary>
+        /// The piece number of a key made by <see cref="CrossingPart"/> and the cut path's key in <paramref name="whole"/>; -1 (and
+        /// <paramref name="whole"/> null) for any other key.
+        /// </summary>
+        public static int CrossingPieceOf(string key, out string whole)
+        {
+            whole = null;
+            if (string.IsNullOrEmpty(key))
+                return -1;
+            var at = key.LastIndexOf(".c", StringComparison.Ordinal);
+            if (at <= 0 || at + 2 >= key.Length)
+                return -1;
+            for (var index = at + 2; index < key.Length; index++)
+                if (key[index] < '0' || key[index] > '9')
+                    return -1;
+            if (!int.TryParse(key.Substring(at + 2), NumberStyles.None, CultureInfo.InvariantCulture, out var piece))
+                return -1;
+            whole = key.Substring(0, at);
+            return piece;
         }
 
         /// <summary>

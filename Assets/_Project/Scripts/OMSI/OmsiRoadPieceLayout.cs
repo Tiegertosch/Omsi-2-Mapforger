@@ -348,16 +348,27 @@ namespace OmsiMapEditor.OMSI
 
         public double OuterT { get; internal set; }
 
-        /// <summary>The layer's height over the main carriageway.</summary>
+        /// <summary>The layer's height over the main carriageway (the mouth's surface in front of the lowered kerb).</summary>
         public double Rise { get; internal set; }
+
+        /// <summary>
+        /// The layer's profile height over the main carriageway at t (as the main spline shows it, crossfall included); null: flat at
+        /// <see cref="Rise"/>. <see cref="Drop"/> lowers from this height, so the lowered kerb's top lies at <see cref="LoweredRise"/> over the
+        /// carriageway whatever the layer's crossfall.
+        /// </summary>
+        internal Func<double, double> ProfileRiseAt { get; set; }
 
         public double RampWidth { get; internal set; }
 
         /// <summary>
-        /// The layer's height over the mouth's base level, and the width beyond its outer edge over which the mouth ramps down from it at
-        /// 1 in 10 (0 where the mouth starts at the layer's level, a sidewalk next to the carriageway).
+        /// The layer's height at its outer edge (as its profile strips draw it there, crossfall included) over the mouth's base level, and
+        /// the width beyond that edge over which the mouth ramps down from it at 1 in 10 (0 where the mouth starts at the layer's level, a
+        /// sidewalk next to the carriageway). The arm starts no nearer than the ramp's end, so arm, corners and side road never see it.
         /// </summary>
         public double OuterRise { get; internal set; }
+
+        /// <summary>The layer's profile height over the mouth's base level at t (as the main spline shows it); null: flat at <see cref="OuterRise"/>.</summary>
+        internal Func<double, double> RiseAt { get; set; }
 
         public double OuterRampWidth { get; internal set; }
 
@@ -382,8 +393,10 @@ namespace OmsiMapEditor.OMSI
         }
 
         /// <summary>
-        /// How far the layer (and at its inner edge its kerb's top) lies below its own height at piece station <paramref name="s"/> and
-        /// <paramref name="t"/> (as the main spline shows it); 0 or negative, 0 off the layer.
+        /// How far the layer (and at its inner edge its kerb's top) lies below its own profile height (<see cref="ProfileRiseAt"/>) at piece
+        /// station <paramref name="s"/> and <paramref name="t"/> (as the main spline shows it); 0 or negative, 0 off the layer. Where lowered,
+        /// the top lies at <see cref="LoweredRise"/> over the carriageway at the kerb and rises in a straight line to the profile's height
+        /// where the ramp ends, <see cref="RampWidth"/> further out.
         /// </summary>
         public double Drop(double s, double t)
         {
@@ -394,8 +407,13 @@ namespace OmsiMapEditor.OMSI
             if (lowering <= 0.0)
                 return 0.0;
             var share = RampWidth > 1e-9 ? Math.Max(0.0, Math.Min(1.0, (u - inner) / RampWidth)) : 1.0;
-            var level = LoweredRise + (Rise - LoweredRise) * share;
-            return lowering * Math.Min(0.0, level - Rise);
+            // Past the ramp the layer lies at its own height.
+            if (share >= 1.0)
+                return 0.0;
+            var rise = ProfileRiseAt?.Invoke(t) ?? Rise;
+            var rampEnd = ProfileRiseAt?.Invoke(InnerT + Sigma * RampWidth) ?? Rise;
+            var level = LoweredRise + (rampEnd - LoweredRise) * share;
+            return lowering * Math.Min(0.0, level - rise);
         }
 
         /// <summary>
@@ -409,7 +427,7 @@ namespace OmsiMapEditor.OMSI
             if (u < inner - 1e-6)
                 return 0.0;
             if (u <= outer + 1e-6)
-                return OuterRise + Drop(s, t);
+                return (RiseAt?.Invoke(t) ?? OuterRise) + Drop(s, t);
             return OuterRampWidth > 1e-9 ? OuterRise * Math.Max(0.0, 1.0 - (u - outer) / OuterRampWidth) : 0.0;
         }
     }
@@ -522,11 +540,12 @@ namespace OmsiMapEditor.OMSI
         /// as the splines show them (mirrored as the definition says, with the user's kinds). <paramref name="mainSpline"/> is the spline
         /// the piece replaces from <see cref="OmsiRoadPieceDefinition.StartStation"/> to <see cref="OmsiRoadPieceDefinition.EndStation"/>;
         /// <paramref name="sideSpline"/>, when given, starts at the port and sets its height, gradient and cant; without it the side road
-        /// continues the main road's surface.
+        /// continues the main road's surface. <paramref name="mainProfileHeight"/> gives a main layer's height at t (as the spline shows it)
+        /// as its profile strips draw it, crossfall included; without it every layer is flat at its <see cref="OmsiCrossSectionLayer.Height"/>.
         /// </summary>
         public static OmsiRoadPieceLayout Build(OmsiRoadPieceDefinition definition, OmsiCrossSectionLayers mainLayers, OmsiCrossSectionLayers sideLayers,
             OmsiSplineRecord mainSpline, OmsiSplineRecord sideSpline = null, double mainHalfCantWidth = OmsiSplineRecord.DefaultHalfCantWidth,
-            double sideHalfCantWidth = OmsiSplineRecord.DefaultHalfCantWidth)
+            double sideHalfCantWidth = OmsiSplineRecord.DefaultHalfCantWidth, Func<OmsiCrossSectionLayer, double, double> mainProfileHeight = null)
         {
             if (definition == null)
                 throw new ArgumentNullException(nameof(definition));
@@ -539,7 +558,7 @@ namespace OmsiMapEditor.OMSI
             var layout = new OmsiRoadPieceLayout();
             try
             {
-                new Builder(layout, definition, mainLayers, sideLayers, mainSpline, sideSpline, mainHalfCantWidth, sideHalfCantWidth).Run();
+                new Builder(layout, definition, mainLayers, sideLayers, mainSpline, sideSpline, mainHalfCantWidth, sideHalfCantWidth, mainProfileHeight).Run();
             }
             catch (ArithmeticException exception)
             {
@@ -636,16 +655,28 @@ namespace OmsiMapEditor.OMSI
             private int crossingKerb = -1;
             private double crossingInner, crossingOuter;
 
+            /// <summary>Whether the crossing's kerb runs across only because of the crossing (not with a layer beside the carriageway, A3).</summary>
+            private bool crossingKerbOwn;
+
+            /// <summary>Layers whose "does not meet the side road" is already said by the crossing's one warning.</summary>
+            private readonly HashSet<int> reportedMisses = new HashSet<int>();
+
+            /// <summary>Where the ramp down beyond a crossing ends along the arm; the arm starts no nearer (0 without one).</summary>
+            private double crossingReach;
+
             /// <summary>Kerbs at the carriageway's edge that run across the mouth with the layer beyond them.</summary>
             private readonly HashSet<int> kerbsAcross = new HashSet<int>();
             private double sideUpEdge, sideDownEdge;
             private double armStart, rampStart, armEnd;
             private readonly Corner[] corners = new Corner[2];
             private readonly List<Pending> pending = new List<Pending>();
+            private readonly Func<OmsiCrossSectionLayer, double, double> profileHeight;
 
             public Builder(OmsiRoadPieceLayout layout, OmsiRoadPieceDefinition definition, OmsiCrossSectionLayers mainLayers, OmsiCrossSectionLayers sideLayers,
-                OmsiSplineRecord mainSpline, OmsiSplineRecord sideSpline, double mainHalfCant, double sideHalfCant)
+                OmsiSplineRecord mainSpline, OmsiSplineRecord sideSpline, double mainHalfCant, double sideHalfCant,
+                Func<OmsiCrossSectionLayer, double, double> profileHeight)
             {
+                this.profileHeight = profileHeight ?? ((layer, t) => layer.Height);
                 this.layout = layout;
                 this.definition = definition;
                 this.mainLayers = mainLayers;
@@ -673,6 +704,8 @@ namespace OmsiMapEditor.OMSI
                     return;
                 armStart = Math.Max(corners[0].ArmDistance, corners[1].ArmDistance);
                 PlaceCrossing();
+                // The mouth reaches past the ramp down beyond a crossing, so the arm, its paths and the side road start at the base level.
+                armStart = Math.Max(armStart, crossingReach);
                 var mouthSide = sigma > 0 ? mainLayers.RightSide : mainLayers.LeftSide;
                 foreach (var layer in mainLayers.Layers)
                     if (!mouthSide.Contains(layer))
@@ -816,7 +849,7 @@ namespace OmsiMapEditor.OMSI
                         crossingLayer = layer;
                         crossingInner = inner;
                         crossingOuter = outer;
-                        kerbsAcross.Add(crossingKerb);
+                        crossingKerbOwn = kerbsAcross.Add(crossingKerb);
                         return;
                     }
                     if (raised)
@@ -827,7 +860,8 @@ namespace OmsiMapEditor.OMSI
 
             /// <summary>
             /// Where the crossing's kerb meets the corners' kerb lines: between them it is lowered, over a transition before and after
-            /// it comes up to its full height again. Without a meeting on both corners there is no crossing.
+            /// it comes up to its full height again. Without a meeting on both corners, or with one outside the piece, there is no crossing:
+            /// the layer and its kerb do what they would do without one, and one warning says so.
             /// </summary>
             private void PlaceCrossing()
             {
@@ -838,23 +872,104 @@ namespace OmsiMapEditor.OMSI
                 var downPath = KerbPath(corners[1], ReachFar());
                 if (!Meet(upPath, crossingInner, None, out var upIndex, out var upShare) || !Meet(downPath, crossingInner, None, out var downIndex, out var downShare))
                 {
-                    Warnings.Add(LayerName(crossingLayer) + " does not meet the side road; its kerb is lowered without transitions.");
-                    crossingLayer = null;
+                    // The layer and its kerb then find no meeting either; their own warnings would say the same again.
+                    Warnings.Add(LayerName(crossingLayer) + " does not meet the side road at both corners, so it does not cross the mouth and its kerb is " +
+                                 "not lowered there; both keep their full height.");
+                    reportedMisses.Add(crossingLayer.Index);
+                    reportedMisses.Add(crossingKerb);
+                    DropCrossing();
                     return;
                 }
                 var from = PathAlong(upPath, upIndex, upShare);
                 var to = PathAlong(downPath, downIndex, downShare);
+                var loweredFrom = from + mouthStation;
+                var loweredTo = to + mouthStation;
+                if (loweredFrom < -1e-6 || loweredTo > length + 1e-6)
+                {
+                    // The layer then meets the side road outside the piece as well (its inner edge is the kerb's line) and is left out
+                    // across the mouth; its kerb, on the same line, meets that corner outside the piece too and is left out on that side
+                    // when it ends there. This one warning says all of that.
+                    Warnings.Add(LayerName(crossingLayer) + " meets the side road's " + SideName(loweredFrom < -1e-6) + " corner outside the piece: it is " +
+                                 "left out across the mouth, and its kerb is not lowered there and is left out where it meets that corner outside the " +
+                                 "piece too; make the piece longer on that side.");
+                    reportedMisses.Add(crossingLayer.Index);
+                    if (crossingKerb >= 0)
+                        reportedMisses.Add(crossingKerb);
+                    DropCrossing();
+                    return;
+                }
+                var transitionFrom = loweredFrom - OmsiRoadPieceCrossing.TransitionLength;
+                var transitionTo = loweredTo + OmsiRoadPieceCrossing.TransitionLength;
+                var kerbName = "The lowered kerb before " + LayerName(crossingLayer).Replace("Layer", "layer");
+                if (transitionFrom < 0.0)
+                    Warnings.Add(kerbName + " has only " + Metres(loweredFrom) + " before the mouth, up to the piece's start, for its transition of " +
+                                 Metres(OmsiRoadPieceCrossing.TransitionLength) + "; it rises that much steeper.");
+                if (transitionTo > length)
+                    Warnings.Add(kerbName + " has only " + Metres(length - loweredTo) + " after the mouth, up to the piece's end, for its transition of " +
+                                 Metres(OmsiRoadPieceCrossing.TransitionLength) + "; it rises that much steeper.");
                 var width = crossingOuter - crossingInner;
-                var above = Math.Max(0.0, crossingLayer.Height - baseHeight);
-                layout.Crossing = new OmsiRoadPieceCrossing
+                // The mouth beyond starts at the layer's outer edge as its strips draw it there, crossfall included, so no step opens.
+                var layer = crossingLayer;
+                var outerT = sigma * crossingOuter;
+                var above = Math.Max(0.0, profileHeight(layer, outerT) - baseHeight);
+                var crossing = new OmsiRoadPieceCrossing
                 {
                     OuterRise = above, OuterRampWidth = above / RampGradient,
-                    LayerIndex = crossingLayer.Index, KerbIndex = crossingKerb, Sigma = sigma, InnerT = sigma * crossingInner, OuterT = sigma * crossingOuter,
+                    RiseAt = t => profileHeight(layer, t) - baseHeight,
+                    ProfileRiseAt = t => profileHeight(layer, t) - mainRoadHeight,
+                    LayerIndex = crossingLayer.Index, KerbIndex = crossingKerb, Sigma = sigma, InnerT = sigma * crossingInner, OuterT = outerT,
                     Rise = crossingLayer.Height - mainRoadHeight, RampWidth = Math.Min(OmsiRoadPieceCrossing.MaximumRampWidth, OmsiRoadPieceCrossing.RampShare * width),
-                    LoweredFrom = from + mouthStation, LoweredTo = to + mouthStation,
-                    TransitionFrom = Math.Max(0.0, from - OmsiRoadPieceCrossing.TransitionLength + mouthStation),
-                    TransitionTo = Math.Min(length, to + OmsiRoadPieceCrossing.TransitionLength + mouthStation)
+                    LoweredFrom = loweredFrom, LoweredTo = loweredTo, TransitionFrom = Math.Max(0.0, transitionFrom), TransitionTo = Math.Min(length, transitionTo)
                 };
+                layout.Crossing = crossing;
+                if (crossing.OuterRampWidth > 1e-9)
+                    crossingReach = ReachOf(crossingOuter + crossing.OuterRampWidth);
+            }
+
+            /// <summary>No crossing after all: its kerb runs across only if it did so without it (beside a layer across the mouth, A3).</summary>
+            private void DropCrossing()
+            {
+                if (crossingKerbOwn)
+                    kerbsAcross.Remove(crossingKerb);
+                crossingLayer = null;
+            }
+
+            /// <summary>
+            /// How far along the arm the line u = <paramref name="level"/> reaches within the arm's corridor (between the side road's
+            /// edges): past it every point of the arm lies beyond that line.
+            /// </summary>
+            private double ReachOf(double level)
+            {
+                var far = 0.0;
+                var limit = ReachFar();
+                const int samples = 8;
+                for (var index = 0; index <= samples; index++)
+                {
+                    var offset = sideDownEdge + (sideUpEdge - sideDownEdge) * index / samples;
+                    double U(double distance)
+                    {
+                        ArmPoint(distance, offset, out var x, out var y);
+                        Curve(x, y, out _, out var u);
+                        return u;
+                    }
+                    if (U(0.0) >= level)
+                        continue;
+                    double low = 0.0, high = 1.0;
+                    while (U(high) < level && high < limit)
+                        high *= 2.0;
+                    if (U(high) < level)
+                        continue;
+                    for (var step = 0; step < 50; step++)
+                    {
+                        var middle = (low + high) * 0.5;
+                        if (U(middle) < level)
+                            low = middle;
+                        else
+                            high = middle;
+                    }
+                    far = Math.Max(far, high);
+                }
+                return far;
             }
 
             private bool InCrossing(OmsiCrossSectionLayer layer)
@@ -1463,7 +1578,8 @@ namespace OmsiMapEditor.OMSI
                 var pieceEnd = corner.Up ? -mouthStation : length - mouthStation;
                 if (!Meet(path, inner, None, out var innerIndex, out var innerShare) || !Meet(path, outer, None, out var outerIndex, out var outerShare))
                 {
-                    Warnings.Add(LayerName(layer) + " does not meet the side road at the " + SideName(corner.Up) + " corner; it runs on unchanged.");
+                    if (!reportedMisses.Contains(layer.Index))
+                        Warnings.Add(LayerName(layer) + " does not meet the side road at the " + SideName(corner.Up) + " corner; it runs on unchanged.");
                     var whole = new List<double[]>();
                     EdgeRun(whole, pieceEnd, 0.0, inner, None);
                     if (!line)
@@ -1475,7 +1591,8 @@ namespace OmsiMapEditor.OMSI
                 var outerAlong = PathAlong(path, outerIndex, outerShare);
                 if (corner.Up ? Math.Min(innerAlong, outerAlong) < pieceEnd - 1e-6 : Math.Max(innerAlong, outerAlong) > pieceEnd + 1e-6)
                 {
-                    Warnings.Add(LayerName(layer) + " meets the side road outside the piece at the " + SideName(corner.Up) + " corner; it is left out there.");
+                    if (!reportedMisses.Contains(layer.Index))
+                        Warnings.Add(LayerName(layer) + " meets the side road outside the piece at the " + SideName(corner.Up) + " corner; it is left out there.");
                     return;
                 }
                 var points = new List<double[]>();
@@ -1550,7 +1667,8 @@ namespace OmsiMapEditor.OMSI
                 if (!Meet(upPath, inner, offset, out var upInner, out var upInnerShare) || !Meet(upPath, outer, offset, out var upOuter, out var upOuterShare) ||
                     !Meet(downPath, inner, offset, out var downInner, out var downInnerShare) || !Meet(downPath, outer, offset, out var downOuter, out var downOuterShare))
                 {
-                    Warnings.Add(LayerName(layer) + " does not meet the side road; it runs on unchanged.");
+                    if (!reportedMisses.Contains(layer.Index))
+                        Warnings.Add(LayerName(layer) + " does not meet the side road; it runs on unchanged.");
                     var whole = new List<double[]>();
                     EdgeRun(whole, start, end, inner, offset);
                     if (!line)
@@ -1565,7 +1683,8 @@ namespace OmsiMapEditor.OMSI
                 var downOuterAlong = PathAlong(downPath, downOuter, downOuterShare);
                 if (Math.Min(upInnerAlong, upOuterAlong) < start - 1e-6 || Math.Max(downInnerAlong, downOuterAlong) > end + 1e-6)
                 {
-                    Warnings.Add(LayerName(layer) + " crosses the side road outside the piece; it is left out across the mouth.");
+                    if (!reportedMisses.Contains(layer.Index))
+                        Warnings.Add(LayerName(layer) + " crosses the side road outside the piece; it is left out across the mouth.");
                     return;
                 }
 
@@ -1862,7 +1981,9 @@ namespace OmsiMapEditor.OMSI
                     armEnd = mouth.ArmLength.Value;
                     if (armEnd < armStart - 1e-6)
                     {
-                        Errors.Add("The arm of " + Metres(armEnd) + " is shorter than its corners reach along it, " + Metres(armStart) + ".");
+                        Errors.Add("The arm of " + Metres(armEnd) + " is shorter than " +
+                                   (crossingReach >= Math.Max(corners[0].ArmDistance, corners[1].ArmDistance) ? "the ramp beyond the crossing" : "its corners") +
+                                   " reach along it, " + Metres(armStart) + ".");
                         return false;
                     }
                     var ramp = armEnd - rampStart;
