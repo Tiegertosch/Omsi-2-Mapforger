@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using NUnit.Framework;
 using OmsiMapEditor.OMSI;
@@ -455,6 +456,405 @@ namespace OmsiMapEditor.Tests
             Assert.AreEqual("1.1.2", back.Arrows[1].To);
             Assert.IsTrue(back.Arrows[1].Outward);
             Assert.AreEqual(0, back.Areas.Count);
+        }
+
+        [Test]
+        public void TheJunctionFrameGivesTheAnchorsReachAndLanesOfItsLayout()
+        {
+            var layout = OmsiJunctionLayout.Build(Tee(), null);
+
+            var frame = new OmsiJunctionMarkingFrame(layout);
+
+            Assert.AreSame(layout, frame.Layout);
+            Assert.AreEqual(3, frame.ArmCount);
+            // Arm by arm, the end before the mouth, each left to right.
+            var keys = new List<string>();
+            for (var arm = 0; arm < 3; arm++)
+                for (var row = 0; row < 2; row++)
+                    for (var index = 0; index < 3; index++)
+                        keys.Add(arm + "." + row + "." + index);
+            CollectionAssert.AreEqual(keys, frame.ArmAnchors.Select(anchor => anchor.Key));
+            // Arm 0 runs north: its left edge lies west, 12 m out at its end.
+            var northEnd = frame.ArmAnchors[0];
+            Assert.AreEqual(-4.0, northEnd.X, 1e-9);
+            Assert.AreEqual(12.0, northEnd.Y, 1e-9);
+            Assert.AreEqual(0.1, northEnd.Height, 1e-9);
+            Assert.AreEqual(180.0, northEnd.InwardDegrees, 1e-9);
+            Assert.AreEqual("edge", northEnd.Kind);
+            // Arm 2 runs west: the right edge at its mouth lies north, 10 m out.
+            var westMouth = frame.ArmAnchors.Single(anchor => anchor.Key == "2.1.2");
+            Assert.AreEqual(-10.0, westMouth.X, 1e-9);
+            Assert.AreEqual(4.0, westMouth.Y, 1e-9);
+            Assert.AreEqual(450.0, westMouth.InwardDegrees, 1e-9);
+            Assert.AreEqual("lane", frame.ArmAnchors.Single(anchor => anchor.Key == "1.1.1").Kind);
+            // A junction is flat and its lines take the usual ways.
+            Assert.IsNull(frame.Route(frame.ArmAnchors[0], frame.ArmAnchors[7]));
+            Assert.IsNull(frame.SurfaceHeight(3.0, 4.0));
+            // Arms no longer than their mouth and the extension let arrows lie 15 m beyond the mouth.
+            for (var arm = 0; arm < frame.ArmCount; arm++)
+                Assert.AreEqual(15.0, frame.ArrowReach(arm), 1e-9);
+            var lane = OmsiJunctionMarkings.LaneAt(frame, frame.ArmAnchors, 13.0, 2.0);
+            CollectionAssert.AreEqual(new[] { "1.1.0", "1.1.1" }, lane.Select(anchor => anchor.Key));
+            Assert.IsTrue(frame.RunsIn(lane[0], lane[1]));
+            var outbound = OmsiJunctionMarkings.LaneAt(frame, frame.ArmAnchors, 13.0, -2.0);
+            Assert.IsFalse(frame.RunsIn(outbound[0], outbound[1]));
+            Assert.Throws<ArgumentNullException>(() => new OmsiJunctionMarkingFrame(null));
+            Assert.Throws<ArgumentNullException>(() => OmsiJunctionMarkings.AddMeshes((IOmsiMarkingFrame)null, new OmsiMarkingLine[0], new List<OmsiGeneratedMesh>()));
+        }
+
+        [Test]
+        public void TheJunctionFrameKeepsTheAnchorsAndArmCountItTookFirst()
+        {
+            var layout = OmsiJunctionLayout.Build(Tee(), null);
+            var frame = new OmsiJunctionMarkingFrame(layout);
+            var anchors = frame.ArmAnchors;
+
+            layout.Arms.Add(layout.Arms[0]);
+
+            Assert.AreSame(anchors, frame.ArmAnchors);
+            Assert.AreEqual(3, frame.ArmCount);
+            Assert.AreEqual(18, frame.ArmAnchors.Count);
+            Assert.AreEqual(4, new OmsiJunctionMarkingFrame(layout).ArmCount);
+        }
+
+        [Test]
+        public void MarkingsThroughTheJunctionFrameAreBuiltExactlyAsFromItsAnchors()
+        {
+            var layout = OmsiJunctionLayout.Build(Tee(), null);
+            var frame = new OmsiJunctionMarkingFrame(layout);
+            var through = new OmsiMarkingLine { From = "1.0.1", To = "2.0.1", Style = OmsiMarkingStyle.LaneLine };
+            through.Pieces.Add(new OmsiMarkingPieceSetting { At = 0.75, Style = OmsiMarkingStyle.YellowBoundary });
+            var lines = new List<OmsiMarkingLine>
+            {
+                through,
+                new OmsiMarkingLine { From = "0.0.1", To = "1.0.2", Style = OmsiMarkingStyle.DoubleBoundary, Curvature = 0.6 },
+                new OmsiMarkingLine { From = "0.1.0", To = "0.1.2", Style = OmsiMarkingStyle.Crosswalk },
+                new OmsiMarkingLine { From = "x0.0.1~1.0.2~1.0.1~2.0.1~0", To = "2.0.0", Style = OmsiMarkingStyle.BrokenEdgeLine },
+                new OmsiMarkingLine { From = "0.0.0", To = "5.0.0", Style = OmsiMarkingStyle.EdgeLine }
+            };
+            var area = new OmsiMarkingArea { Fill = OmsiMarkingFill.YellowHatched, Angle = 20.0 };
+            area.Corners.AddRange(new[] { "1.0.0", "1.0.2", "x0.0.1~1.0.2~1.0.1~2.0.1~0" });
+            var arrows = new[] { new OmsiMarkingArrow { From = "1.1.0", To = "1.1.1", Kind = OmsiMarkingArrowKind.StraightLeft, Distance = 2.0 } };
+
+            var all = OmsiJunctionMarkings.AllAnchors(frame, lines);
+            var fromFrame = new List<OmsiGeneratedMesh>();
+            OmsiJunctionMarkings.AddMeshes(frame, lines, fromFrame, new[] { area }, arrows);
+
+            var expected = OmsiJunctionMarkings.AllAnchors(layout, lines);
+            CollectionAssert.AreEqual(expected.Select(anchor => anchor.Key), all.Select(anchor => anchor.Key));
+            foreach (var line in lines)
+            {
+                var path = OmsiJunctionMarkings.Path(frame, all, line);
+                var before = OmsiJunctionMarkings.Path(expected, line);
+                Assert.AreEqual(before == null, path == null);
+                if (path != null)
+                    CollectionAssert.AreEqual(before.SelectMany(point => point), path.SelectMany(point => point));
+            }
+            var pieces = OmsiJunctionMarkings.Pieces(frame, all, lines);
+            var piecesBefore = OmsiJunctionMarkings.Pieces(expected, lines);
+            CollectionAssert.AreEqual(piecesBefore.Select(piece => piece.Line + " " + piece.From + " " + piece.To + " " + piece.Hidden + " " + piece.Style),
+                pieces.Select(piece => piece.Line + " " + piece.From + " " + piece.To + " " + piece.Hidden + " " + piece.Style));
+            CollectionAssert.AreEqual(OmsiJunctionMarkings.Outline(expected, lines, area).SelectMany(point => point),
+                OmsiJunctionMarkings.Outline(frame, all, lines, area).SelectMany(point => point));
+            var fromAnchors = new List<OmsiGeneratedMesh>();
+            OmsiJunctionMarkings.AddMeshes(OmsiJunctionMarkings.Anchors(layout), lines, fromAnchors, new[] { area }, arrows);
+            Assert.AreEqual(2, fromFrame.Count);
+            Assert.AreEqual(fromAnchors.Count, fromFrame.Count);
+            for (var index = 0; index < fromFrame.Count; index++)
+            {
+                Assert.AreEqual(fromAnchors[index].Texture, fromFrame[index].Texture);
+                CollectionAssert.AreEqual(fromAnchors[index].Positions, fromFrame[index].Positions);
+                CollectionAssert.AreEqual(fromAnchors[index].Uvs, fromFrame[index].Uvs);
+                CollectionAssert.AreEqual(fromAnchors[index].Triangles, fromFrame[index].Triangles);
+            }
+        }
+
+        /// <summary>
+        /// A frame over the T junction whose surface rises 5 cm per metre eastwards and whose lines between the east and the
+        /// west arm run through a point 1 m north of the centre. It hands out the same route each time it is asked.
+        /// </summary>
+        private sealed class SlopedFrame : IOmsiMarkingFrame
+        {
+            private readonly OmsiJunctionMarkingFrame junction;
+
+            public SlopedFrame(OmsiJunctionLayout layout)
+            {
+                junction = new OmsiJunctionMarkingFrame(layout);
+            }
+
+            public Dictionary<string, List<double[]>> Routes { get; } = new Dictionary<string, List<double[]>>();
+
+            public int ArmCount => junction.ArmCount;
+            public IReadOnlyList<OmsiMarkingAnchor> ArmAnchors => junction.ArmAnchors;
+
+            public List<double[]> Route(OmsiMarkingAnchor from, OmsiMarkingAnchor to)
+            {
+                if (from.IsCrossing || to.IsCrossing || from.Arm + to.Arm != 3 || from.Arm == to.Arm)
+                    return null;
+                var key = from.Key + "-" + to.Key;
+                if (!Routes.TryGetValue(key, out var route))
+                    Routes[key] = route = new List<double[]> { new[] { from.X, from.Y, from.Height }, new[] { 0.0, 1.0, 0.0 }, new[] { to.X, to.Y, to.Height } };
+                return route;
+            }
+
+            public double? SurfaceHeight(double x, double y)
+            {
+                return x < -100.0 ? (double?)null : 0.1 + 0.05 * x;
+            }
+
+            public bool RunsIn(OmsiMarkingAnchor from, OmsiMarkingAnchor to)
+            {
+                return junction.RunsIn(from, to);
+            }
+
+            public double ArrowReach(int arm)
+            {
+                return junction.ArrowReach(arm);
+            }
+        }
+
+        [Test]
+        public void MarkingsFollowTheRouteAndLieOnTheSurfaceOfTheirFrame()
+        {
+            var frame = new SlopedFrame(OmsiJunctionLayout.Build(Tee(), null));
+            var through = new OmsiMarkingLine { From = "1.0.1", To = "2.0.1", Style = OmsiMarkingStyle.LaneBoundary };
+
+            // The line takes the frame's route, each point on the surface.
+            var path = OmsiJunctionMarkings.Path(frame, frame.ArmAnchors, through);
+            Assert.AreEqual(3, path.Count);
+            Assert.AreEqual(1.0, path[1][1], 1e-12);
+            foreach (var point in path)
+                Assert.AreEqual(0.1 + 0.05 * point[0], point[2], 1e-12);
+            // Without a route, the usual curve, still on the surface.
+            var corner = OmsiJunctionMarkings.Path(frame, frame.ArmAnchors, new OmsiMarkingLine { From = "0.0.1", To = "1.0.1" });
+            Assert.Greater(corner.Count, 3);
+            foreach (var point in corner)
+                Assert.AreEqual(0.1 + 0.05 * point[0], point[2], 1e-12);
+
+            // Strips, areas and arrows lie on the surface at every corner.
+            var area = new OmsiMarkingArea { Fill = OmsiMarkingFill.Hatched };
+            area.Corners.AddRange(new[] { "1.0.0", "1.0.2", "1.1.2", "1.1.0" });
+            var arrow = new OmsiMarkingArrow { From = "1.1.0", To = "1.1.1", Kind = OmsiMarkingArrowKind.Straight };
+            var lines = new List<OmsiGeneratedMesh>();
+            OmsiJunctionMarkings.AddMeshes(frame, new[] { through }, lines);
+            var areas = new List<OmsiGeneratedMesh>();
+            OmsiJunctionMarkings.AddMeshes(frame, new OmsiMarkingLine[0], areas, new[] { area });
+            var arrows = new List<OmsiGeneratedMesh>();
+            OmsiJunctionMarkings.AddMeshes(frame, new OmsiMarkingLine[0], arrows, null, new[] { arrow });
+            foreach (var (meshes, lift) in new[] { (lines, OmsiJunctionMarkings.Lift), (areas, OmsiJunctionMarkings.AreaLift), (arrows, OmsiJunctionMarkings.Lift) })
+            {
+                var mesh = meshes.Single();
+                Assert.Greater(mesh.Positions.Count, 0);
+                for (var index = 0; index < mesh.Positions.Count; index += 3)
+                    Assert.AreEqual(0.1 + 0.05 * mesh.Positions[index] + lift, mesh.Positions[index + 1], 1e-9);
+            }
+            // The strip bends through the route's middle point.
+            var strip = lines.Single();
+            Assert.IsTrue(Enumerable.Range(0, strip.Positions.Count / 3).Any(index =>
+                Math.Abs(strip.Positions[index * 3]) < 1e-9 && Math.Abs(strip.Positions[index * 3 + 2] - 1.0) < 0.1));
+
+            // A line from the north arm into the east arm crosses the route on it, on the surface.
+            var corner2 = new OmsiMarkingLine { From = "0.0.0", To = "1.0.2", Style = OmsiMarkingStyle.LaneLine };
+            var crossing = OmsiJunctionMarkings.AllAnchors(frame, new List<OmsiMarkingLine> { through, corner2 }).Single(anchor => anchor.IsCrossing);
+            Assert.Greater(crossing.X, 0.0);
+            Assert.AreEqual(1.0 - crossing.X / 12.0, crossing.Y, 1e-9);
+            Assert.AreEqual(0.1 + 0.05 * crossing.X, crossing.Height, 1e-9);
+            // The side of an area between the two ends of the route follows it.
+            var beside = new OmsiMarkingArea { Fill = OmsiMarkingFill.Hatched };
+            beside.Corners.AddRange(new[] { "1.0.1", "2.0.1", "2.0.2", "1.0.0" });
+            var outline = OmsiJunctionMarkings.Outline(frame, frame.ArmAnchors, new[] { through }, beside);
+            Assert.IsTrue(outline.Any(point => Math.Abs(point[0]) < 1e-9 && Math.Abs(point[1] - 1.0) < 1e-9 && Math.Abs(point[2] - 0.1) < 1e-9));
+            var sideMeshes = new List<OmsiGeneratedMesh>();
+            OmsiJunctionMarkings.AddMeshes(frame, new[] { through }, sideMeshes, new[] { beside });
+            var both = sideMeshes.Single();
+            Assert.Greater(both.Positions.Count, lines.Single().Positions.Count);
+            for (var index = 0; index < both.Positions.Count; index += 3)
+            {
+                var surface = 0.1 + 0.05 * both.Positions[index];
+                var height = both.Positions[index + 1];
+                Assert.IsTrue(Math.Abs(height - surface - OmsiJunctionMarkings.Lift) < 1e-9 || Math.Abs(height - surface - OmsiJunctionMarkings.AreaLift) < 1e-9,
+                    "vertex " + index / 3 + " lies off the surface");
+            }
+        }
+
+        [Test]
+        public void TheMarkingsCopyARouteTheFrameHandsOutAgain()
+        {
+            var frame = new SlopedFrame(OmsiJunctionLayout.Build(Tee(), null));
+            var through = new OmsiMarkingLine { From = "1.0.1", To = "2.0.1", Style = OmsiMarkingStyle.LaneBoundary };
+            var area = new OmsiMarkingArea { Fill = OmsiMarkingFill.Hatched };
+            area.Corners.AddRange(new[] { "1.0.1", "2.0.1", "2.0.2", "1.0.0" });
+
+            var meshes = new List<OmsiGeneratedMesh>();
+            OmsiJunctionMarkings.AddMeshes(frame, new[] { through }, meshes, new[] { area });
+            var path = OmsiJunctionMarkings.Path(frame, frame.ArmAnchors, through);
+
+            // The route stays as the frame gave it, without the surface's heights.
+            var route = frame.Routes.Values.Single();
+            Assert.AreEqual(3, route.Count);
+            CollectionAssert.AreEqual(new[] { 12.0, 0.0, 0.1, 0.0, 1.0, 0.0, -12.0, 0.0, 0.1 }, route.SelectMany(point => point).Select(value => Math.Round(value, 9)));
+            Assert.AreNotSame(route, path);
+            for (var index = 0; index < route.Count; index++)
+                Assert.AreNotSame(route[index], path[index]);
+            Assert.AreEqual(0.1, path[1][2], 1e-12);
+        }
+
+        /// <summary>A frame over the T junction that gives one fixed route for every line between two arms.</summary>
+        private sealed class FixedRouteFrame : IOmsiMarkingFrame
+        {
+            private readonly OmsiJunctionMarkingFrame junction;
+            private readonly List<double[]> route;
+
+            public FixedRouteFrame(OmsiJunctionLayout layout, List<double[]> route)
+            {
+                junction = new OmsiJunctionMarkingFrame(layout);
+                this.route = route;
+            }
+
+            public int ArmCount => junction.ArmCount;
+            public IReadOnlyList<OmsiMarkingAnchor> ArmAnchors => junction.ArmAnchors;
+            public List<double[]> Route(OmsiMarkingAnchor from, OmsiMarkingAnchor to) => route;
+            public double? SurfaceHeight(double x, double y) => null;
+            public bool RunsIn(OmsiMarkingAnchor from, OmsiMarkingAnchor to) => junction.RunsIn(from, to);
+            public double ArrowReach(int arm) => junction.ArrowReach(arm);
+        }
+
+        [Test]
+        public void ARouteThatIsEmptyOrMissesItsAnchorsIsRefused()
+        {
+            var layout = OmsiJunctionLayout.Build(Tee(), null);
+            var through = new OmsiMarkingLine { From = "1.0.1", To = "2.0.1", Style = OmsiMarkingStyle.LaneBoundary };
+            var routes = new[]
+            {
+                new List<double[]>(),
+                new List<double[]> { new[] { 12.0, 0.0, 0.1 } },
+                new List<double[]> { new[] { 12.0, 0.0, 0.1 }, new[] { -11.0, 0.0, 0.1 } },
+                new List<double[]> { new[] { 12.0, 0.5, 0.1 }, new[] { -12.0, 0.0, 0.1 } },
+                new List<double[]> { new[] { 12.0, 0.0 }, new[] { -12.0, 0.0 } }
+            };
+
+            foreach (var route in routes)
+            {
+                var frame = new FixedRouteFrame(layout, route);
+                var error = Assert.Throws<InvalidOperationException>(() => OmsiJunctionMarkings.Path(frame, frame.ArmAnchors, through));
+                StringAssert.Contains("1.0.1", error.Message);
+                Assert.Throws<InvalidOperationException>(() => OmsiJunctionMarkings.AddMeshes(frame, new[] { through }, new List<OmsiGeneratedMesh>()));
+            }
+            // Within the tolerance a route is taken.
+            var close = new FixedRouteFrame(layout, new List<double[]> { new[] { 12.0 + 5e-7, 0.0, 0.1 }, new[] { -12.0, -5e-7, 0.1 } });
+            Assert.AreEqual(2, OmsiJunctionMarkings.Path(close, close.ArmAnchors, through).Count);
+        }
+
+        private const string MedianProfilePath = @"Splines\Test\median.sli";
+
+        // A dual carriageway: two lanes each way, 10 m either side of the spline, with a 3 m grass median between them.
+        private const string MedianProfile =
+            "[texture]\r\nside.bmp\r\n[texture]\r\nasphalt.bmp\r\n[texture]\r\ngrass.bmp\r\n" +
+            "[profile]\r\n0\r\n[profilepnt]\r\n-13\r\n0.25\r\n0\r\n0.2\r\n[profilepnt]\r\n-10\r\n0.25\r\n1\r\n0.2\r\n" +
+            "[profile]\r\n1\r\n[profilepnt]\r\n-10\r\n0.1\r\n0\r\n0.1\r\n[profilepnt]\r\n-1.5\r\n0.1\r\n1\r\n0.1\r\n" +
+            "[profile]\r\n2\r\n[profilepnt]\r\n-1.5\r\n0.25\r\n0\r\n0.2\r\n[profilepnt]\r\n1.5\r\n0.25\r\n1\r\n0.2\r\n" +
+            "[profile]\r\n1\r\n[profilepnt]\r\n1.5\r\n0.1\r\n0\r\n0.1\r\n[profilepnt]\r\n10\r\n0.1\r\n1\r\n0.1\r\n" +
+            "[profile]\r\n0\r\n[profilepnt]\r\n10\r\n0.25\r\n0\r\n0.2\r\n[profilepnt]\r\n13\r\n0.25\r\n1\r\n0.2\r\n" +
+            "[path]\r\n0\r\n-8\r\n0.1\r\n3.5\r\n1\r\n[path]\r\n0\r\n-4.5\r\n0.1\r\n3.5\r\n1\r\n" +
+            "[path]\r\n0\r\n4.5\r\n0.1\r\n3.5\r\n0\r\n[path]\r\n0\r\n8\r\n0.1\r\n3.5\r\n0\r\n";
+
+        private static OmsiJunctionArm GoldenArm(double heading, bool median, bool main = false, bool mirrored = false, bool crossing = false)
+        {
+            var path = median ? MedianProfilePath : ProfilePath;
+            return new OmsiJunctionArm
+            {
+                HeadingDegrees = heading, ProfilePath = path, Profile = OmsiSplineProfile.Parse(Encoding.ASCII.GetBytes(median ? MedianProfile : Profile), path),
+                Main = main, Mirrored = mirrored, Crossing = crossing ? new OmsiCrossing() : null
+            };
+        }
+
+        /// <summary>
+        /// Three star junctions with markings that together cover areas, arrows, anchors at crossings of lines, a double line,
+        /// a zebra crossing, styles and hidden parts per piece of a line and a median, as the generator builds them.
+        /// </summary>
+        private static List<KeyValuePair<string, OmsiGeneratedObject>> GoldenJunctions()
+        {
+            var made = new List<KeyValuePair<string, OmsiGeneratedObject>>();
+
+            // A T junction with the suggested markings, a restricted area on the west arm and two arrows on the east arm.
+            var tee = new List<OmsiJunctionArm> { GoldenArm(90.0, false, true), GoldenArm(270.0, false, true), GoldenArm(0.0, false) };
+            var teeLines = OmsiJunctionMarkings.Suggest(OmsiJunctionLayout.Build(tee, null));
+            var teeArea = new OmsiMarkingArea { Fill = OmsiMarkingFill.Hatched, Angle = 30.0 };
+            teeArea.Corners.AddRange(new[] { "1.0.0", "1.0.1", "1.1.1", "1.1.0" });
+            var teeArrows = new List<OmsiMarkingArrow>
+            {
+                new OmsiMarkingArrow { From = "0.1.0", To = "0.1.1", Kind = OmsiMarkingArrowKind.StraightLeft, Distance = 2.5 },
+                new OmsiMarkingArrow { From = "0.1.1", To = "0.1.2", Kind = OmsiMarkingArrowKind.Right, Outward = true }
+            };
+            made.Add(new KeyValuePair<string, OmsiGeneratedObject>("tee", OmsiJunctionGenerator.Junction(tee, null, "Golden tee", teeLines,
+                new[] { teeArea }, teeArrows)));
+
+            // A crossing of a dual carriageway with a median and a road with a zebra crossing, a double line and a yellow area.
+            var median = new List<OmsiJunctionArm>
+            {
+                GoldenArm(0.0, true, true), GoldenArm(180.0, true, true, true), GoldenArm(90.0, false, false, false, true), GoldenArm(270.0, false)
+            };
+            var medianLines = OmsiJunctionMarkings.Suggest(OmsiJunctionLayout.Build(median, null));
+            medianLines.Add(new OmsiMarkingLine { From = "3.1.0", To = "3.1.2", Style = OmsiMarkingStyle.Crosswalk });
+            medianLines.Add(new OmsiMarkingLine { From = "0.0.2", To = "2.0.3", Style = OmsiMarkingStyle.DoubleBoundary, Curvature = 0.4 });
+            var medianArea = new OmsiMarkingArea { Fill = OmsiMarkingFill.YellowHatched, Angle = -20.0 };
+            medianArea.Corners.AddRange(new[] { "0.0.2", "0.0.3", "0.1.3", "0.1.2" });
+            var medianArrows = new List<OmsiMarkingArrow>
+            {
+                new OmsiMarkingArrow { From = "0.1.0", To = "0.1.1", Kind = OmsiMarkingArrowKind.Left, Distance = 1.0 },
+                new OmsiMarkingArrow { From = "0.1.1", To = "0.1.2", Kind = OmsiMarkingArrowKind.StraightRight }
+            };
+            made.Add(new KeyValuePair<string, OmsiGeneratedObject>("median", OmsiJunctionGenerator.Junction(median, null, "Golden median", medianLines,
+                new[] { medianArea }, medianArrows)));
+
+            // Four arms with crossing lines, a line and an area from their crossing, and styles and gaps on pieces of the lines.
+            var cross = new List<OmsiJunctionArm> { GoldenArm(0.0, false), GoldenArm(90.0, false), GoldenArm(180.0, false), GoldenArm(270.0, false) };
+            var first = new OmsiMarkingLine { From = "0.0.1", To = "2.0.1", Style = OmsiMarkingStyle.LaneLine };
+            first.Pieces.Add(new OmsiMarkingPieceSetting { At = 0.3, Style = OmsiMarkingStyle.YellowBoundary });
+            first.Pieces.Add(new OmsiMarkingPieceSetting { At = 0.8, Hidden = true });
+            var second = new OmsiMarkingLine { From = "1.0.1", To = "3.0.1", Style = OmsiMarkingStyle.BrokenEdgeLine, Curvature = 0.2 };
+            second.Pieces.Add(new OmsiMarkingPieceSetting { At = 0.6, Style = OmsiMarkingStyle.GiveWayLine });
+            var crossLines = new List<OmsiMarkingLine>
+            {
+                first, second, new OmsiMarkingLine { From = "0.0.0", To = "1.0.2", Style = OmsiMarkingStyle.EdgeLine },
+                new OmsiMarkingLine { From = "2.1.0", To = "2.1.2", Style = OmsiMarkingStyle.StopLine }
+            };
+            var crossing = OmsiJunctionMarkings.AllAnchors(OmsiJunctionLayout.Build(cross, null), crossLines).First(anchor => anchor.IsCrossing).Key;
+            crossLines.Add(new OmsiMarkingLine { From = crossing, To = "3.0.0", Style = OmsiMarkingStyle.DoubleBoundary });
+            var crossArea = new OmsiMarkingArea { Fill = OmsiMarkingFill.Hatched };
+            crossArea.Corners.AddRange(new[] { crossing, "0.0.1", "1.0.1" });
+            var crossArrows = new List<OmsiMarkingArrow> { new OmsiMarkingArrow { From = "1.1.0", To = "1.1.1", Kind = OmsiMarkingArrowKind.All, Distance = 3.0 } };
+            made.Add(new KeyValuePair<string, OmsiGeneratedObject>("crossing", OmsiJunctionGenerator.Junction(cross, null, "Golden crossing", crossLines,
+                new[] { crossArea }, crossArrows)));
+            return made;
+        }
+
+        private static string Sha256(string text)
+        {
+            using (var sha = SHA256.Create())
+                return string.Concat(sha.ComputeHash(Encoding.UTF8.GetBytes(text)).Select(value => value.ToString("x2")));
+        }
+
+        [Test]
+        public void StarJunctionsWithMarkingsAreBuiltAsBeforeTheMarkingFrame()
+        {
+            // The SHA-256 of model.x and of the .sco as revision 0616144 wrote them, before the markings went through a frame.
+            var expected = new Dictionary<string, string[]>
+            {
+                ["tee"] = new[] { "ff792ff52263a5900ca4aa215ae6ba217cb97b3cd7c1146da397de4067d59473", "d963dd8ff8214d0bf4eb3bc8f57ef17b42bd4622dff0d78297e2ae6987a30b55" },
+                ["median"] = new[] { "62300f9e8737d62be94419ede890b06562541076a852efdfc0ba2fc3f7cfb396", "dc3790bfeb9b0018fc83bf60971961fc418817c2a6ffe2ca9e954c922f9e1f24" },
+                ["crossing"] = new[] { "fc26c89812f41aeb391a407e958e310d384838137f95ae1624701a80cc8c0d6d", "7c07a5572491b0cd641e9b25c063514bbfbb6bdaacfbdd483f9aebbac5024b8d" }
+            };
+
+            var made = GoldenJunctions();
+
+            CollectionAssert.AreEqual(expected.Keys, made.Select(each => each.Key));
+            foreach (var each in made)
+            {
+                StringAssert.Contains(OmsiJunctionMarkings.WhiteTexture, each.Value.Model, each.Key);
+                Assert.AreEqual(expected[each.Key][0], Sha256(each.Value.Model), each.Key + ": model.x");
+                Assert.AreEqual(expected[each.Key][1], Sha256(each.Value.Sco), each.Key + ": .sco");
+            }
         }
 
         [Test]

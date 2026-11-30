@@ -243,7 +243,7 @@ namespace OmsiMapEditor.OMSI
             areas = areas ?? new List<OmsiMarkingArea>();
             arrows = arrows ?? new List<OmsiMarkingArrow>();
             if (markings.Count > 0 || areas.Count > 0 || arrows.Count > 0)
-                OmsiJunctionMarkings.AddMeshes(OmsiJunctionMarkings.Anchors(layout), markings, meshes, areas, arrows);
+                OmsiJunctionMarkings.AddMeshes(new OmsiJunctionMarkingFrame(layout), markings, meshes, areas, arrows);
             var generated = new OmsiGeneratedObject { Model = OmsiXWriter.Write(meshes) };
             generated.Textures.AddRange(layout.Textures.Values);
             foreach (var mesh in meshes)

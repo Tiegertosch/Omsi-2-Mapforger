@@ -2860,7 +2860,9 @@ Gesamt etwa 16 bis 19 Arbeitstage [A]. Die Logik kommt zuerst mit EditMode-Tests
   - „Record Reviewed Player Assets“ für `MapObjectSurface.shader`, `EditorShell.uss` und `EditorShell.uxml` vor dem Release.
 - **Validierung:** Unity EditMode **1774 von 1774** grün (nach der Arm-/Layout-Korrektur). Nach den Review-Korrekturen schneller Lauf 148 von 148 und Unity EditMode **1777 von 1777** grün; Löschen eines Stücks per Kommandozeile schließt die Straße sauber, Berlin-Spandau öffnet ohne Fehler. Player-Build erfolgreich. Screenshots `seam3` und `seam5` geprüft. Projektinhaber in openOMSI: Lücken weg; die Funktionen aus M1.8b sind von ihm getestet (Stücke über Stöße, Löschen, Reihen).
 
-**Nachtrag M1.9 – Befunde und Gehwegüberfahrt (29. November 2026, Zweig `feature/junction-builder`; Stand `035cac5` committet, die Korrekturen aus drei Review-Runden sind nicht committet; M1.9):**
+**Nachtrag M1.9 – Befunde und Gehwegüberfahrt (29. November 2026, Zweig `feature/junction-builder`; WIP `035cac5`, Korrekturen aus drei Review-Runden in `320160c`, vom Projektinhaber am 30. November 2026 in openOMSI getestet; M1.9):**
+
+- **Status:** Vom Projektinhaber am 30. November 2026 in openOMSI getestet (Stück #926 in Bremerhaven, neu gebaut auf Stand `320160c`; Urteil: „sieht gut aus“).
 
 - **Handtest des Projektinhabers in Bremerhaven:** Die Grundfunktion des Straßenstücks funktioniert. Zum Vergleich hat der Projektinhaber die Mündungen in Google Maps angesehen; daraus folgen die Befunde unten.
   - Driftweg: Gehweg- und Radwegpflaster laufen über die Mündung durch.
@@ -2882,17 +2884,17 @@ Gesamt etwa 16 bis 19 Arbeitstage [A]. Die Logik kommt zuerst mit EditMode-Tests
 - **Pfade (`OmsiRoadPiecePaths`):** Die Wendehöhe folgt der Überfahrt. Abbiegepfade werden an den Bruchlinien der Überfahrt geteilt (`SplitAtCrossing`). Die Teile heißen `k.c0`, `k.c1` … (`OmsiPathKeys.CrossingPart`); der ungeteilte Schlüssel `k` entfällt. Gebliebene Schlüssel behalten ihre Strecke. Für Stücke, die vor M1.9 gebaut wurden, heißt das beim Neubau: Fahrpläne auf geteilten Bögen werden blockiert, Regeln wandern auf `k.c0`. Begründung: Schlüssel wechseln nie ihre Strecke.
 - **Bordsteine (`Owners()`):** Schräge Bordsteinstreifen, die schmaler als `OmsiSplineSurface.MinimumWidth` sind, gehören jetzt zum Bordstein. Das betrifft alle Profile mit schrägen Bordsteinen, nicht nur die Überfahrt.
 - **Dateien:** `OmsiRoadPieceLayout.cs` (`OmsiRoadPieceCrossing`, `layout.Crossing`, `SurfaceAt`), `OmsiRoadPieceGenerator.cs` (`CrossingShape`, `KerbFace` mit variabler Höhe, `Split`, `StripParts`), `OmsiRoadPiecePaths.cs` (`SplitAtCrossing`). Tests: `OmsiRoadPieceGeneratorTests.cs` (`ASidewalkAcrossTheMouthKeepsItsKerbLoweredWithTransitions`, `TurnsOverACrossingFollowItsSurface`, links und rechts), `OmsiRoadPiecePathsTests.cs` (angepasst).
-- **Korrekturen nach dem Review, Runde 1 (uncommittet):**
+- **Korrekturen nach dem Review, Runde 1 (in `320160c`):**
   - Armanfang: Der Arm beginnt mindestens am Ende der äußeren 1:10-Rampe (`ReachOf`, `crossingReach`), nicht nur am Eckende. Arm, Anschlüsse und Eckschichten sehen die Rampe dadurch nie, auch bei kleinem Eckradius. Ist die vom Nutzer gesetzte Armlänge kürzer als dieser Anfang, meldet der Planer einen Fehler (Text nennt die Rampe, wenn sie den Ausschlag gibt).
   - Höhe: `OuterRise` und die Fläche auf dem Gehwegband folgen der Profilhöhe am Außenrand (Quergefälle, `RiseAt`). Neu ist der optionale Parameter `mainProfileHeight` von `OmsiRoadPieceLayout.Build` (Höhe je Schicht und Stelle, vom Generator über `ProfileHeightOf` gegeben; ohne ihn flach auf `Height`).
   - Bordstirn: Zwischen den Ecken reicht sie bis zur Mündung auf Fahrbahnhöhe, außerhalb bis zum eigenen Fuß des Bordsteins. Die Stirn wird an den Bruchstationen geteilt (`WithStations`). Wo keine Höhe übrig bleibt, entsteht keine Fläche.
   - Fußgängerspuren im abgesenkten Bereich folgen der Absenkung und werden an den Knickstationen geteilt (`Through`, Schlüssel `k.c0` …).
   - Warnungen: Ein am Stückende gekürzter Übergang wird gewarnt. Liegt die Absenkung außerhalb des Stücks oder trifft der Gehweg die Ecken nicht, entsteht keine Überfahrt und genau eine Warnung (`DropCrossing`; Doppelwarnungen von Schicht und Bordstein unterdrückt `reportedMisses`).
-- **Korrekturen nach dem Review, Runde 2 (uncommittet):**
+- **Korrekturen nach dem Review, Runde 2 (in `320160c`):**
   - **Schlüsselsuche für weggefallene Pfade (`OmsiPathKeys.SameLaneIndexOf`, neu `CrossingPieceOf`):** 1. Ein Teilstück `k.cN`, dessen Pfad wieder ganz ist, geht auf `k`. 2. Ein ganzer Pfad `k`, der jetzt geteilt ist, geht auf `k.c0`. 3. Ein Teilstück eines in weniger Stücke geteilten Pfads geht auf `k.c0`; ein Stück, dessen Nummer erhalten bleibt, behält seinen Schlüssel. 4. Sonst die Spur per Präfix; bei Teilstücken wird der Präfix aus dem Schlüssel des geteilten Pfads gebildet, neue Pfade haben Vorrang. Damit bleibt eine Regel auf ihrer eigenen Abbiegung bzw. ihrem eigenen Fußweg, auch wenn die Überfahrt wegfällt (Einrückung, Straßentypwechsel) oder beide Bögen geteilt sind. Fahrpläne auf geteilten Bögen blockieren weiterhin.
   - **Bordhöhe bei Quergefälle:** Die Absenkung bezieht sich auf die Profilhöhe der Schicht (`ProfileRiseAt`), nicht auf ihre Nennhöhe. An der Bordlinie liegt die Oberkante genau bei Fahrbahn + `LoweredRise` (3 cm). Bis zum Rampenende (`InnerT ± RampWidth`) steigt sie linear auf die Profilhöhe, dahinter gibt es keine Absenkung.
   - **`ProfileHeightOf` im Generator** wirkt auch ohne Überfahrt: Liegt `t` weniger als 0,02 m (`OmsiSplineSurface.MinimumWidth`) vor dem ersten Streifen, gilt die Höhe des nächsten Streifenendes statt `layer.Height`. Die Gehwegkante auf der Bordlinie liegt damit auf der Bordoberkante. Bei nominalen Profilen ist das Ergebnis bytegleich.
-- **Korrekturen nach dem Review, Runde 3 (uncommittet):** Trifft die Überfahrtschicht eine Ecke außerhalb des Stücks, gibt es genau eine gemeinsame Warnung für Schicht und Bord. Die Schicht entfällt über der Mündung, der Bord wird nicht abgesenkt und entfällt dort, wo er dieselbe Ecke außerhalb trifft. Die Einzelwarnungen von Schicht und Bord werden unterdrückt; andere Schichten, z. B. Parken, behalten ihre eigene Warnung.
+- **Korrekturen nach dem Review, Runde 3 (in `320160c`):** Trifft die Überfahrtschicht eine Ecke außerhalb des Stücks, gibt es genau eine gemeinsame Warnung für Schicht und Bord. Die Schicht entfällt über der Mündung, der Bord wird nicht abgesenkt und entfällt dort, wo er dieselbe Ecke außerhalb trifft. Die Einzelwarnungen von Schicht und Bord werden unterdrückt; andere Schichten, z. B. Parken, behalten ihre eigene Warnung.
 - **Validierung (Prüfstand final):**
   - Unity EditMode auf `035cac5`: **1781 von 1781** grün (vollständiger Lauf).
   - Unity EditMode nach Runde 1: **1797 von 1797**, nach Runde 2: **1806 von 1806**, nach Runde 3 (final, Arbeitsbaum): **1807 von 1807** grün.
@@ -2901,16 +2903,68 @@ Gesamt etwa 16 bis 19 Arbeitstage [A]. Die Logik kommt zuerst mit EditMode-Tests
   - Probe mit echten Profilen Debstedter Str_ und Holzhackerweg: Überfahrt erkannt, Bordsteinstirn 15 → 3 → 15 cm, Abbiegepfade innerhalb 2 mm. Player-Build erfolgreich. Screenshots `cross1` (seitlich, Hauptansicht, diagonal, von oben) geprüft: durchgehendes Pflaster, keine Wand, Bordsteine laufen aus.
   - Drei Review-Runden; die Befunde der Runden 1 bis 3 sind behoben.
 - **Offen:**
-  - Fahrt in openOMSI durch den Projektinhaber. Vorher das bestehende Stück #926 in Bremerhaven neu bauen („Rewrite road types“ bzw. Neuerzeugen), damit die Überfahrt greift.
   - Fußweg auf der Rampe eines geneigten Gehwegs rechnet `lane.Height + Drop`.
   - `CrossingHeight(layer.Height)` ist nur bei nominalen Profilen genau.
   - Scheiterndes `Meet` ist mit baubaren Formen nicht erreichbar (2.574 Varianten durchsucht), daher ohne Test.
   - Spitze Winkel: Die Teilung an den Übergängen ist nur vorbeugend; eine Lücke ließ sich nicht nachweisen.
-  - Die Übergänge sind nicht aus der Nähe gesehen.
 
 **Entscheidungen des Projektinhabers (30. November 2026, ADR 106, Nachtrag M1.9):**
 
 Der Projektinhaber hat drei offene Punkte der Gehwegüberfahrt entschieden. Die innere Rampe der Gehwegüberfahrt (etwa 15 % auf 0,8 m) bleibt so; die Länge 0,8 m ist damit bestätigt. Die Gehwegkante liegt auch ohne Überfahrt bündig auf der Bordoberkante (`ProfileHeightOf` nimmt das nächste Streifenende, wenn es weniger als 0,02 m entfernt ist); das ist bestätigt. Die Stufe von bis zu 4 cm am Außenrand bei nach außen abfallendem Gehweg (`OuterRise` auf 0 begrenzt) wird im Schritt „Mündungsdetails“ behoben. Dort gibt es noch keine eigene Liste, daher steht der Punkt als Vermerk hier.
+
+**Nachtrag „Mündungsdetails, Schritt 1: Markierungen an Straßenstücken und freie Markierungspunkte“ (30. November 2026, in Umsetzung; E1 umgesetzt, nicht committet):**
+
+Ergänzt ADR 044 (Fahrbahnmarkierungen an erzeugten Kreuzungen) und ADR 045 (Markierungsmenü). Entwurf mit Befunden am Code (Stand `0616144`): `.omc/handoffs/junctions/M2-markings/DESIGN.md`.
+
+- **Ziel:** Markierungen an der Mündung (Wartelinie bzw. Haifischzähne, Breitstrich, Randlinien, Radfurt) und freie Markierungspunkte statt nur fester Anker. Anlass ist der Vergleich des Projektinhabers mit Google Maps in Bremerhaven (ADR 106, Nachtrag M1.9).
+- **Entscheidungen des Projektinhabers (30. November 2026):**
+  1. Freie Punkte gibt es an Straßenstücken und an den bestehenden erzeugten Kreuzungen.
+  2. Ein Punkt hängt an einem Arm, gespeichert als Abstand entlang und Abstand quer. Er wandert beim Neuerzeugen oder bei Änderungen des Arms mit.
+  3. Ein Klick setzt einen Punkt mit Einrasten auf Fahrstreifengrenzen und Kanten, Shift setzt ihn frei. Punkte lassen sich ziehen und löschen. Linien an einem Punkt sind gerade.
+  4. Löscht man einen Punkt, verschwinden die Linien und Flächen an ihm.
+  5. F1–F6 nach den Empfehlungen des Entwurfs (Abschnitt 7):
+     - F1 Klick ins Leere: Bei begonnener Linie oder Fläche setzt ein Klick immer einen Punkt. Ohne Begonnenes setzt er einen Punkt und beginnt dort eine Linie. Ist ein Element gewählt, wählt der erste Klick nur ab. In einer Fläche wählt der Klick die Fläche, außer eine Linie oder Fläche ist begonnen.
+     - F2 Einrasten auch auf bestehende Markierungslinien und ihre Schnittpunkte, mit niedrigerem Vorrang. Linien zu Punkten erzeugen dafür keine eigenen Schnittpunkt-Anker.
+     - F3 Ein eingerasteter Punkt merkt die Querlage (`@Index`) und wandert bei geänderter Straßenbreite mit. Freie Punkte behalten ihre Meter.
+     - F4 Auto setzt standardmäßig eine Wartelinie. Haifischzähne oder beides sind im Panel wählbar und werden je Benutzer gemerkt.
+     - F5 Radfurt weiß. Rot ist ein Schalter (Beuthener Straße).
+     - F6 Setzt „Auto“ einen Breitstrich, schneidet der Generator die eigene Randlinie des Straßentyps an der Mündung (Token `edgeline=cut`, im Panel umschaltbar). Bestehende Stücke bleiben unverändert, bis Auto oder der Schalter es setzt.
+- **Technik in Kürze:**
+  - `IOmsiMarkingFrame` mit den Umsetzungen `OmsiJunctionMarkingFrame` (Sternkreuzung, bytegleich zum heutigen Verhalten) und `OmsiRoadPieceMarkingFrame` (Straßenstück). Der einzige Netzweg ist `AddMeshes(frame, …)`.
+  - `OmsiMarkingPoint` mit Schlüssel `p<Ganzzahl>` (`IsPointKey`: `p` und nur Ziffern), Felder Arm, Along, Across und optional `@SnapIndex`.
+  - Speicherzeilen: `MapWorks marking points: p0 2 1.5 -1.75; p1 0 12 3.2 @3` an der Sternkreuzung. Am Straßenstück `MapWorks piece markings:`, `MapWorks piece marking areas:`, `MapWorks piece marking arrows:` und `MapWorks piece marking points:`, jeweils nur mit Inhalt. Token der Mündungszeile `edgeline=cut|keep`, Voreinstellung `keep`.
+  - Neue Stile `sharkteeth` (Zeichen 342) und `cyclecrossing` (Radfurt), neue Füllung `red` mit Textur `MapWorks_marking_red.bmp`.
+- **Etappen:** Reihenfolge E1 → E2 → E3 → (E4 ∥ E5) → E6 → E7 → E8 → E9.
+  - E1 Rahmen-Abstraktion ohne Verhaltensänderung (Goldtest: 12 Sternkreuzungen bytegleich)
+  - E2 Datenmodell freie Punkte am Stern (Speichern, Rundlauf, Löschen mit Kaskade)
+  - E3 Einrasten und Verorten als reine Logik
+  - E4 Oberfläche der Punkte am Stern (Setzen, Ziehen, Löschen, Panel, Kommandozeile, Texte)
+  - E5 Rahmen des Straßenstücks und Speicherung
+  - E6 Neue Stile `sharkteeth`, `cyclecrossing`, Füllung `red`
+  - E7 „Auto markings“ für Straßenstücke und Randlinienschnitt
+  - E8 Oberfläche der Straßenstücke (Ziel, Sperre aufheben, Auto-Optionen)
+  - E9 Prüfung: Player-Build, Handtest in Bremerhaven, Fahrt in openOMSI, Doku
+- **Risiken:**
+  - Ältere Versionen (z. B. 1.2.1) verlieren die Punktzeile der Sternkreuzung beim Neuerzeugen. Linien an Punkten bleiben dort unsichtbar. Am Straßenstück bleiben unbekannte Zeilen erhalten.
+  - Ankerindizes hängen am Profil. Abhilfe: eigene Reihe für Furten, `SnapIndex` für Punkte.
+  - Neubau bis etwa 150 ms bei jeder Änderung am Straßenstück.
+  - Einsinken auf Rampen und bei Querneigung (2 cm Lift, Unterteilung höchstens 0,5 m).
+  - Mögliche Namenskollision der Markierungstextur mit der des Straßentyps (`name_2.ext`), in openOMSI zu prüfen.
+  - Eingebackene Linien fremder Profile lassen sich nicht schneiden (Warnung).
+  - Maße von Zähnen, Furt und roter Fläche sind angenähert.
+  - Unbeabsichtigte Punkte durch den Klick ins Leere (F1); Undo bleibt der Ausweg.
+- **Status:** In Umsetzung. E1 ist umgesetzt und geprüft (nicht committet, Review erledigt); E2 bis E9 stehen aus.
+- **E1 umgesetzt (30. November 2026):**
+  - Neue Datei `OmsiMarkingFrames.cs` mit `IOmsiMarkingFrame`. Mitglieder: `ArmCount`, `ArmAnchors`, `Route(from, to)` (null = bisheriger Weg), `SurfaceHeight(x, y)` (null = Ankerhöhen), `RunsIn`, `ArrowReach`.
+  - `OmsiJunctionMarkingFrame` für die Sternkreuzung: Anker werden einmal berechnet, `Route` und `SurfaceHeight` liefern immer null.
+  - `OmsiJunctionMarkings` bekommt Rahmen-Überladungen (`AllAnchors`, `CrossingAnchors`, `Path`, `Pieces`, `Outline`, `AddMeshes`, `LaneAt`). Die alten Überladungen bleiben und laufen über dieselben Kernmethoden.
+  - Linien, Flächen und Pfeile fragen die Oberflächenhöhe je Vertex über den Rahmen ab.
+  - Abweichungen vom Entwurf: `OmsiMarkingSet` kommt erst mit E2. `Places`, `Locate` und `Place` kommen mit E3. Die Unterteilung auf 0,5 m kommt mit E5. `ArrowReach(null, …)` wirft jetzt `ArgumentNullException`.
+  - Review ohne blockierende Befunde. Verträge nach den Nacharbeiten geschärft:
+    - `SurfaceHeight` liefert die Höhe der Fahrbahnoberfläche ohne Bordstein und Gehweg und setzt sie bis etwa eine halbe Streifenbreite jenseits der Fahrbahnkante fort, damit Randlinien nicht kippen. Das ist verbindlich für E5.
+    - `Route` gibt eine Liste mit mindestens 2 Punkten zurück, deren Anfang und Ende auf den Ankern liegen. Der Kern kopiert die Liste und lehnt Verstöße mit `InvalidOperationException` ab.
+    - `OmsiJunctionMarkingFrame` hält die Anker und `ArmCount` als Momentaufnahme beim ersten Zugriff. Ändert sich das Layout, braucht es einen neuen Rahmen (wichtig für E4).
+  - Dauerhafter Goldtest `StarJunctionsWithMarkingsAreBuiltAsBeforeTheMarkingFrame`: 3 Sternkreuzungen, SHA-256 von `model.x` und `.sco` gegen `0616144`. Ändert sich die Sternausgabe später bewusst, werden die Hashes mit Begründung neu gesetzt.
 
 ## ADR 107: Gelände unter Straßen für openOMSI – anpassen statt ausschneiden
 

@@ -139,7 +139,18 @@ Ersetzt das Sternmodell der Kreuzungen durch Bausteine. Fälle A1–A3, B1–B2,
   - [x] M1.7 – Einsetzen: Plan, Schnitt, Höhenfilter (3 m und 0,5 m), ein Undo, Chrono (umgesetzt, Handtest bestanden 29. November 2026; 28. November 2026; `OmsiRoadPieceInsertion.cs`, `OmsiMapSessionRoadPieces.cs`, ADR 106, Nachtrag M1 Schritt 7; Stück nur innerhalb eines Splines, Geländeanpassung über die Oberfläche des Stücks)
   - [x] M1.8 – Oberfläche: Schalter im Straßenwerkzeug, Vorschau, Stück-Inspector (Ecken, Schichtverhalten, Schichtart), Neuerzeugen mit einem Undo, Befunde, Werkzeugweichen (Markierungen, Fahrstreifen/Überwege und Ampeln gesperrt), Sprachen, `CommandLine.md` (umgesetzt, Handtest bestanden 29. November 2026; 28. November 2026; `EditorShellRoadPieces.cs`, `EditorShellRoadPieceInspector.cs`, `OmsiRoadPieceEditing.cs`, ADR 106, Nachtrag M1 Schritt 8; offen: Griffe auf der Karte, Lage/Winkel/Seite ändern, spitze Winkel unter 45° auf breiten Gehwegen; Fahrstreifen für Stücke in M2, Stücke über Splinestöße in M1.8b)
   - [x] M1.8b – Stücke über Spline-Stöße (Schnitt nimmt gleiche Folgesplines mit, sonst Meldung), längere Voreinstellung bei eingeschaltetem Schalter „Junction piece“ (60 m, sonst 25 m), Löschen mit Ersatz-Spline (Hauptstraße schließt, ein Undo, Blocker bei Fahrplan-Pfaden), Reihen blockieren das Einsetzen nicht mehr (vorn bleiben, dahinter wandern, im Stück entfallen; Statuszeile meldet die Zahl; ein Undo) (umgesetzt, Handtest bestanden 29. November 2026; `OmsiMapSessionRoadPieceRows.cs`; ADR 106, Nachtrag M1.8b; Nahtkorrekturen am selben Tag, Abschnitt „Nahtkorrekturen“ im Nachtrag, Projektinhaber in openOMSI: Lücken weg)
-  - [ ] M1.9 – Prüfung: Player-Build, Bremerhaven A1–A3 beim Projektinhaber, openOMSI-Fahrt, Doku (in Arbeit, 29. November 2026; Grundfunktion im Handtest bestätigt; Gehwegüberfahrt umgesetzt, ADR 106 Nachtrag M1.9; Plan „Mündungsdetails“ nach M1 offen)
+  - [x] M1.9 – Prüfung: Gehwegüberfahrt, Bremerhaven, openOMSI-Fahrt, Doku (abgeschlossen 30. November 2026; vom Projektinhaber in openOMSI getestet, Stück #926 in Bremerhaven neu gebaut auf `320160c`, Urteil „sieht gut aus“; ADR 106 Nachtrag M1.9)
+  - [ ] Mündungsdetails (nächster Schritt, ADR 106 Nachtrag M1.9), in dieser Reihenfolge: 1. Markierungen (Radfurt, Wartelinie/Haifischzähne, durchgezogene Randlinien), 2. asymmetrische Seitenprofile der Seitenstraße, 3. Stufe bis 4 cm am Außenrand bei nach außen abfallendem Gehweg. Der Radstreifen auf der Fahrbahn kommt mit M3.
+    - [ ] Schritt 1 „Markierungen und freie Punkte“ (ADR 106, Nachtrag „Mündungsdetails, Schritt 1“, Entwurf):
+      - [x] E1 – Rahmen-Abstraktion ohne Verhaltensänderung (30. November 2026; bytegleich, Review erledigt)
+      - [ ] E2 – Datenmodell freie Punkte am Stern
+      - [ ] E3 – Einrasten und Verorten (reine Logik)
+      - [ ] E4 – Oberfläche der Punkte am Stern
+      - [ ] E5 – Rahmen des Straßenstücks und Speicherung
+      - [ ] E6 – Neue Stile `sharkteeth`, `cyclecrossing`, Füllung `red`
+      - [ ] E7 – „Auto markings“ für Straßenstücke und Randlinienschnitt
+      - [ ] E8 – Oberfläche der Straßenstücke
+      - [ ] E9 – Prüfung (Player-Build, Bremerhaven, openOMSI, Doku)
 - [ ] M2 – Mehrere Einmündungen gegenüber oder hintereinander (Fälle B1, C2)
   - [ ] Fahrstreifen an Straßenstücken (Lanes; Entscheidung vom 29. November 2026, ADR 106 Nachtrag M1.8b, Punkt 2)
 - [ ] M3 – Spurplan entlang jeder Straße mit Spurarten: Verbreiterung, Abbiegespuren, Busbuchten, Mittelstreifen, Versatz (Fälle B2, C1)
