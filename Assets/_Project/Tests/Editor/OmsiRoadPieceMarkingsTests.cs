@@ -324,14 +324,9 @@ namespace OmsiMapEditor.Tests
         /// triangle, so no strip sinks between its points where the surface bends. Over a step of the surface, such as a lowered kerb,
         /// which no flat triangle can follow, the middle only has to stay above it. Returns how many vertices were checked.
         /// </summary>
-        /// <param name="holes">
-        /// Places without any surface under them that are let pass, counted in <paramref name="skipped"/>: the strip of carriageway the
-        /// piece leaves open before a lowered kerb on a bend (found with stage E5; reported, not part of the markings).
-        /// </param>
-        private static int AssertOnTheSurface(OmsiRoadPieceModel model, string what, bool holes, out int skipped)
+        private static int AssertOnTheSurface(OmsiRoadPieceModel model, string what)
         {
             var checkedVertices = 0;
-            skipped = 0;
             foreach (var mesh in model.Meshes.Where(each => model.Generated.Files.Keys.Any(key => key.EndsWith("\\" + each.Texture, StringComparison.OrdinalIgnoreCase))))
             {
                 var p = mesh.Positions;
@@ -339,12 +334,7 @@ namespace OmsiMapEditor.Tests
                 for (var index = 0; index < p.Count; index += 3)
                 {
                     var where = what + ": vertex " + index / 3 + " at " + p[index].ToString("0.000") + ", " + p[index + 2].ToString("0.000");
-                    surface[index / 3] = SurfaceUnder(model, p[index], p[index + 2], p[index + 1], !holes);
-                    if (!surface[index / 3].HasValue && holes)
-                    {
-                        skipped++;
-                        continue;
-                    }
+                    surface[index / 3] = SurfaceUnder(model, p[index], p[index + 2], p[index + 1], true);
                     Assert.IsTrue(surface[index / 3].HasValue, where + ": nothing built under it");
                     var lift = p[index + 1] - surface[index / 3].Value;
                     Assert.IsTrue(Lifted(lift), where + " lies " + lift.ToString("0.0000") + " m above the surface");
@@ -353,13 +343,10 @@ namespace OmsiMapEditor.Tests
                 for (var index = 0; index < mesh.Triangles.Count; index += 3)
                 {
                     int a = mesh.Triangles[index], b = mesh.Triangles[index + 1], c = mesh.Triangles[index + 2];
-                    if (!surface[a].HasValue || !surface[b].HasValue || !surface[c].HasValue)
-                        continue;
                     double x = (p[a * 3] + p[b * 3] + p[c * 3]) / 3.0, y = (p[a * 3 + 2] + p[b * 3 + 2] + p[c * 3 + 2]) / 3.0;
                     var height = (p[a * 3 + 1] + p[b * 3 + 1] + p[c * 3 + 1]) / 3.0;
-                    var under = SurfaceUnder(model, x, y, height, !holes);
-                    if (!under.HasValue)
-                        continue;
+                    var under = SurfaceUnder(model, x, y, height, true);
+                    Assert.IsTrue(under.HasValue, what + ": nothing built under triangle " + index / 3);
                     var where = what + ": triangle " + index / 3 + " at " + x.ToString("0.000") + ", " + y.ToString("0.000");
                     var step = Math.Abs(under.Value - (surface[a].Value + surface[b].Value + surface[c].Value) / 3.0) > Centimetre;
                     var lift = height - under.Value;
@@ -404,7 +391,7 @@ namespace OmsiMapEditor.Tests
 
             var model = Build(LinedStreet, NarrowSide, definition, spline);
 
-            Assert.Greater(AssertOnTheSurface(model, "sloped", false, out _), 500);
+            Assert.Greater(AssertOnTheSurface(model, "sloped"), 500);
             // The surface does rise: 5 % along the piece.
             var frame = FrameOf(model);
             Assert.AreEqual(80.0 * 0.05, Anchor(frame, "1.0.2").Height - Anchor(frame, "0.0.2").Height, 0.05);
@@ -438,9 +425,7 @@ namespace OmsiMapEditor.Tests
 
             var model = Build(VergeStreet, SharedSurface, definition, spline);
 
-            var vertices = AssertOnTheSurface(model, "crossing", true, out var overHoles);
-            Assert.Greater(vertices, 200);
-            Assert.Less(overHoles, vertices / 20, "only where the line crosses the open strip before the lowered kerb");
+            Assert.Greater(AssertOnTheSurface(model, "crossing"), 200);
             // The straight line from the point is cut into stretches of at most half a metre, each point on the surface.
             var markingFrame = FrameOf(model);
             var anchors = OmsiJunctionMarkings.AllAnchors(markingFrame, set);
@@ -479,14 +464,16 @@ namespace OmsiMapEditor.Tests
         [Test]
         public void PiecesWithoutMarkingsAreBuiltAsBeforeTheMarkingFrame()
         {
-            // One hash over all files of each piece as revision 742d1e5 wrote them, before road pieces had markings.
+            // One hash over all files of each piece as revision 742d1e5 wrote them, before road pieces had markings. Except "crossing":
+            // its mouth, in a bend, is now cut along the curve where the sidewalk crosses it, which closes the lens it left open there
+            // (TheMouthMeetsTheLayersAcrossItAlongTheBend); 742d1e5 wrote 7d01f51d2077093bc3e025bf8eadd558990981185045135217c6b175da2a835c.
             var expected = new Dictionary<string, string>
             {
                 ["a1right"] = "38dd28f41440f5ffff9007b21924fbd8e0ce768db954b2f63b9b034c09e24ebc",
                 ["a1left"] = "8778e85f446eed1f07c7106afc85698673ce6b84b57a8a0904bb13ec2217451c",
                 ["a2"] = "ec9c671bac7f976d068a71a06cba799ac0877846614b9436c122b5ba4af0d988",
                 ["a3left"] = "0f41225be2f4b8b66c5b0e074751ed77db175f344b690d7531bbecfee99c48fa",
-                ["crossing"] = "7d01f51d2077093bc3e025bf8eadd558990981185045135217c6b175da2a835c",
+                ["crossing"] = "131908e456f30cab12ae25726e55a3e7363987a28be7dc8e20b620c76282ea07",
                 ["curve135"] = "707fcfa8d5211e6fa74c4b87b00cac97d9cb97c5faa908e0aae2c8493754a107"
             };
             var made = new Dictionary<string, OmsiRoadPieceModel>

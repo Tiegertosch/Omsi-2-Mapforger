@@ -933,8 +933,9 @@ namespace OmsiMapEditor.OMSI
                     var next = new List<List<OmsiPiecePoint>>();
                     foreach (var piece in pieces)
                     {
-                        var below = Clip(piece, point => low - point.T, height, true);
-                        var above = Clip(piece, point => point.T - high, height, true);
+                        // The layer's edges follow the bend, so the cuts do as well; a chord would leave a lens open on one side.
+                        var below = Clip(piece, point => low - point.T, height, true, true);
+                        var above = Clip(piece, point => point.T - high, height, true, true);
                         if (below.Count >= 3 && Math.Abs(OmsiRoadPieceLayout.SignedArea(below)) > 1e-6)
                             next.Add(below);
                         if (above.Count >= 3 && Math.Abs(OmsiRoadPieceLayout.SignedArea(above)) > 1e-6)
@@ -1632,12 +1633,16 @@ namespace OmsiMapEditor.OMSI
 
             /// <summary>
             /// The part of a ring where <paramref name="side"/> is not negative (Sutherland–Hodgman); new points lie on the edges, heights from
-            /// <paramref name="height"/> where given. With <paramref name="curved"/> the cut runs along the curve coordinate exactly.
+            /// <paramref name="height"/> where given. With <paramref name="curved"/> the cut points lie on the curve coordinate exactly; with
+            /// <paramref name="alongCurve"/> as well the new edge between them (where the ring leaves the kept side and comes back) follows the
+            /// curve too, in points <see cref="OmsiRoadPieceLayout.Step"/> apart, instead of running straight across a bend. That needs a
+            /// <paramref name="side"/> linear in s and t, such as a line of constant t.
             /// </summary>
             private List<OmsiPiecePoint> Clip(List<OmsiPiecePoint> ring, Func<OmsiPiecePoint, double> side, Func<double, double, double, double, double> height,
-                bool curved = true)
+                bool curved = true, bool alongCurve = false)
             {
                 var result = new List<OmsiPiecePoint>();
+                var exits = alongCurve ? new List<int>() : null;
                 for (var index = 0; index < ring.Count; index++)
                 {
                     var a = ring[index];
@@ -1647,9 +1652,66 @@ namespace OmsiMapEditor.OMSI
                     if (da >= 0.0)
                         result.Add(a);
                     if (da >= 0.0 != db >= 0.0 && Math.Abs(da - db) > 1e-12)
+                    {
+                        if (exits != null && da >= 0.0)
+                            exits.Add(result.Count);
                         result.Add(Between(a, b, da / (da - db), height, curved));
+                    }
                 }
-                return result;
+                if (exits == null || exits.Count == 0 || result.Count < 3)
+                    return result;
+                var followed = new List<OmsiPiecePoint>(result.Count);
+                var exit = 0;
+                for (var index = 0; index < result.Count; index++)
+                {
+                    followed.Add(result[index]);
+                    if (exit < exits.Count && exits[exit] == index)
+                    {
+                        exit++;
+                        AlongCurve(result[index], result[(index + 1) % result.Count], side, height, followed);
+                    }
+                }
+                return followed;
+            }
+
+            /// <summary>
+            /// Adds the points between two points of a cut, without either, along the straight line between them in curve coordinates, so
+            /// the edge follows the bend; nothing where that line is straight in plan as well (on a straight piece, or across a bend). Their
+            /// heights are taken a millimetre into the kept side across t: where the surface steps on the cut, such as at the foot of a
+            /// lowered kerb, the edge keeps the height of its own side.
+            /// </summary>
+            private void AlongCurve(OmsiPiecePoint from, OmsiPiecePoint to, Func<OmsiPiecePoint, double> side,
+                Func<double, double, double, double, double> height, List<OmsiPiecePoint> into)
+            {
+                var count = OmsiRoadPieceLayout.StepCount(Math.Abs(to.S - from.S) / OmsiRoadPieceLayout.Step - 1e-9);
+                if (count < 2)
+                    return;
+                frame.ToLocal((from.S + to.S) * 0.5, (from.T + to.T) * 0.5, out var middleX, out var middleY);
+                var bulge = Math.Sqrt(Math.Pow(middleX - (from.X + to.X) * 0.5, 2) + Math.Pow(middleY - (from.Y + to.Y) * 0.5, 2));
+                if (bulge < MergeDistance * 0.1)
+                    return;
+                const double inside = MergeDistance * 0.1;
+                for (var step = 1; step < count; step++)
+                {
+                    var share = (double)step / count;
+                    var s = from.S + (to.S - from.S) * share;
+                    var t = from.T + (to.T - from.T) * share;
+                    frame.ToLocal(s, t, out var x, out var y);
+                    var kept = t;
+                    if (side(new OmsiPiecePoint(s, t + inside, x, y, 0.0)) > 0.0)
+                        kept = t + inside;
+                    else if (side(new OmsiPiecePoint(s, t - inside, x, y, 0.0)) > 0.0)
+                        kept = t - inside;
+                    double h;
+                    if (height == null)
+                        h = from.H + (to.H - from.H) * share;
+                    else
+                    {
+                        frame.ToLocal(s, kept, out var keptX, out var keptY);
+                        h = height(keptX, keptY, s, kept);
+                    }
+                    into.Add(new OmsiPiecePoint(s, t, x, y, h));
+                }
             }
 
             private OmsiPiecePoint Between(OmsiPiecePoint a, OmsiPiecePoint b, double share, Func<double, double, double, double, double> height, bool curved)
