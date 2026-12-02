@@ -144,7 +144,7 @@ namespace OmsiMapEditor.OMSI
         /// <summary>The direction into the junction along the arm; NaN for a crossing.</summary>
         public double InwardDegrees { get; internal set; }
 
-        /// <summary>"edge", "lane", "median", "crossing" or "point".</summary>
+        /// <summary>"edge", "lane", "median", "line" (a road piece's own line strips), "crossing" or "point".</summary>
         public string Kind { get; internal set; }
 
         public bool IsCrossing => Kind == "crossing";
@@ -692,9 +692,11 @@ namespace OmsiMapEditor.OMSI
                 snap.SnapPlace = set?.Points.Find(point => point != null && string.Equals(point.Key, anchor.Key, StringComparison.Ordinal))?.SnapPlace;
             else if (anchor.Row >= 0)
             {
+                // Only an anchor on one of the places across the arm keeps it; a road piece's row 2 (the corners of a cycle
+                // crossing) lies elsewhere across and counts its anchors on its own.
                 var places = frame.Places(arm);
                 for (var index = 0; index < places.Count; index++)
-                    if (places[index].Index == anchor.Index)
+                    if (places[index].Index == anchor.Index && Math.Abs(places[index].Lateral - anchor.Lateral) <= OmsiMarkingPlace.OnAxis)
                         snap.SnapPlace = OmsiMarkingPlace.KeyOf(places, index);
             }
             var height = anchor.Height;
@@ -984,14 +986,100 @@ namespace OmsiMapEditor.OMSI
             // Lines from or to a free point run straight in plan, whatever way the frame would lead them.
             var route = from.IsFree || to.IsFree ? null : frame?.Route(from, to);
             var points = route == null ? UsualPath(from, to, line) : CheckedCopy(route, from, to);
-            if (frame != null)
-                for (var index = 0; index < points.Count; index++)
+            if (frame == null)
+                return points;
+            var surfaced = false;
+            for (var index = 0; index < points.Count; index++)
+            {
+                var surface = frame.SurfaceHeight(points[index][0], points[index][1]);
+                if (surface.HasValue)
                 {
-                    var surface = frame.SurfaceHeight(points[index][0], points[index][1]);
-                    if (surface.HasValue)
-                        points[index] = new[] { points[index][0], points[index][1], surface.Value };
+                    points[index] = new[] { points[index][0], points[index][1], surface.Value };
+                    surfaced = true;
                 }
-            return points;
+            }
+            // On a frame's surface, which may slope, cant and bend, a straight stretch lies on it only point by point.
+            return surfaced ? OnSurface(frame, points) : points;
+        }
+
+        /// <summary>Where a frame's surface under a line is not a plane, its points lie this far apart at most, each at the surface's height.</summary>
+        public const double SurfaceStep = 0.5;
+
+        /// <summary>A surface leaving the straight line between two points of a line by more than this puts points in between.</summary>
+        public const double SurfaceTolerance = 0.001;
+
+        /// <summary>Stretches are halved down to this length at the least.</summary>
+        private const double SurfaceShortest = 0.05;
+
+        /// <summary>
+        /// A path on a frame's surface, which may slope, cant, bend and step. Each stretch is cut into equal parts of at most
+        /// <see cref="SurfaceStep"/>, each new point at the surface's height, and a part within which the surface kinks (the foot of a
+        /// ramp, a lowered kerb) is halved until its middle lies on the straight line between its ends to <see cref="SurfaceTolerance"/>,
+        /// down to <see cref="SurfaceShortest"/>. Where none of these points leaves the straight line between the stretch's ends by more
+        /// than <see cref="SurfaceTolerance"/>, the surface under it is a plane, its strips lie on it anyway and the stretch keeps only
+        /// its ends. The points of the path itself stay as they are.
+        /// </summary>
+        private static List<double[]> OnSurface(IOmsiMarkingFrame frame, List<double[]> points)
+        {
+            var result = new List<double[]>(points.Count) { points[0] };
+            var stretch = new List<double[]>();
+            for (var index = 1; index < points.Count; index++)
+            {
+                var a = points[index - 1];
+                var b = points[index];
+                var length = Math.Sqrt(Square(b[0] - a[0]) + Square(b[1] - a[1]));
+                var count = Math.Max(1, OmsiRoadPieceLayout.StepCount(length / SurfaceStep - 1e-9));
+                stretch.Clear();
+                var previous = a;
+                for (var step = 1; step <= count; step++)
+                {
+                    var next = step == count ? b : OnSurfaceAt(frame, a, b, (double)step / count);
+                    Refine(frame, stretch, previous, next, 0);
+                    if (step < count)
+                        stretch.Add(next);
+                    previous = next;
+                }
+                if (stretch.Exists(point => Math.Abs(point[2] - StraightHeight(a, b, point)) > SurfaceTolerance))
+                    result.AddRange(stretch);
+                result.Add(b);
+            }
+            return result;
+        }
+
+        /// <summary>The height of the straight line from <paramref name="a"/> to <paramref name="b"/> above a point between them in plan.</summary>
+        private static double StraightHeight(double[] a, double[] b, double[] point)
+        {
+            var lengthSquared = Square(b[0] - a[0]) + Square(b[1] - a[1]);
+            if (lengthSquared < 1e-18)
+                return a[2];
+            var share = ((point[0] - a[0]) * (b[0] - a[0]) + (point[1] - a[1]) * (b[1] - a[1])) / lengthSquared;
+            return a[2] + (b[2] - a[2]) * share;
+        }
+
+        /// <summary>The point a share of the way from <paramref name="a"/> to <paramref name="b"/> in plan, at the surface's height there.</summary>
+        private static double[] OnSurfaceAt(IOmsiMarkingFrame frame, double[] a, double[] b, double share)
+        {
+            var x = a[0] + (b[0] - a[0]) * share;
+            var y = a[1] + (b[1] - a[1]) * share;
+            return new[] { x, y, frame.SurfaceHeight(x, y) ?? a[2] + (b[2] - a[2]) * share };
+        }
+
+        /// <summary>
+        /// Adds the points strictly between <paramref name="a"/> and <paramref name="b"/>, neither of which it adds itself, that bring
+        /// the stretch onto the surface: its middle where the surface there leaves the straight line by more than
+        /// <see cref="SurfaceTolerance"/>, and so on for each half.
+        /// </summary>
+        private static void Refine(IOmsiMarkingFrame frame, List<double[]> result, double[] a, double[] b, int depth)
+        {
+            var length = Math.Sqrt(Square(b[0] - a[0]) + Square(b[1] - a[1]));
+            if (length < 2.0 * SurfaceShortest || depth > 8)
+                return;
+            var middle = OnSurfaceAt(frame, a, b, 0.5);
+            if (Math.Abs(middle[2] - (a[2] + b[2]) / 2.0) <= SurfaceTolerance)
+                return;
+            Refine(frame, result, a, middle, depth + 1);
+            result.Add(middle);
+            Refine(frame, result, middle, b, depth + 1);
         }
 
         /// <summary>
@@ -1260,8 +1348,8 @@ namespace OmsiMapEditor.OMSI
                     mesh.Uvs.Add(0.0);
                     mesh.Uvs.Add(0.0);
                 }
-                foreach (var triangle in OmsiJunctionLayout.Triangulate(ring))
-                    OmsiJunctionLayout.AddUpward(mesh, first + triangle[0], first + triangle[1], first + triangle[2]);
+                var triangles = OmsiJunctionLayout.Triangulate(ring).ConvertAll(triangle => new[] { first + triangle[0], first + triangle[1], first + triangle[2] });
+                AddOnSurface(frame, mesh, triangles, Lift);
             }
         }
 
@@ -1791,8 +1879,8 @@ namespace OmsiMapEditor.OMSI
                             AddAreaPoint(frame, mesh, outline, ux, uy, before[pair + 1], next - stroke / steps);
                             AddAreaPoint(frame, mesh, outline, ux, uy, after[pair + 1], next);
                             AddAreaPoint(frame, mesh, outline, ux, uy, after[pair], next);
-                            OmsiJunctionLayout.AddUpward(mesh, corner, corner + 1, corner + 2);
-                            OmsiJunctionLayout.AddUpward(mesh, corner, corner + 2, corner + 3);
+                            AddOnSurface(frame, mesh, new List<int[]> { new[] { corner, corner + 1, corner + 2 }, new[] { corner, corner + 2, corner + 3 } },
+                                AreaLift);
                         }
                     before = after;
                 }
@@ -1824,6 +1912,173 @@ namespace OmsiMapEditor.OMSI
             mesh.Positions.Add(y);
             mesh.Uvs.Add(0.0);
             mesh.Uvs.Add(0.0);
+        }
+
+        /// <summary>
+        /// Adds triangles over vertices already in the mesh, each <paramref name="lift"/> above the frame's surface where it has one. Where
+        /// that surface is not a plane under a triangle (the foot of a ramp, a lowered kerb, a crowned carriageway, a changing crossfall),
+        /// the triangles are split first, as a line's stretches are (<see cref="OnSurface"/>): an edge whose points every
+        /// <see cref="SurfaceStep"/>, or its halves' middles, leave its straight line by more than <see cref="SurfaceTolerance"/> is
+        /// split in both its triangles, and so is the longest edge of a triangle whose middle does, down to edges of
+        /// 2 × <see cref="SurfaceShortest"/>; each new point lies on the surface. An edge over a step of the surface (a lowered kerb) is
+        /// split on the step, its point at the top's edge, so the triangles on either side lie on their own level and none sinks into
+        /// the step. Without a surface (a star junction) or over a plane the triangles are added as given.
+        /// </summary>
+        private static void AddOnSurface(IOmsiMarkingFrame frame, OmsiGeneratedMesh mesh, List<int[]> triangles, double lift)
+        {
+            if (frame != null)
+                FollowSurface(frame, mesh, triangles, lift);
+            foreach (var triangle in triangles)
+                OmsiJunctionLayout.AddUpward(mesh, triangle[0], triangle[1], triangle[2]);
+        }
+
+        /// <summary>Stops splitting a marking's triangles, whatever the surface; far more than a hatched band or an arrow needs.</summary>
+        private const int MostSurfaceSplits = 4000;
+
+        /// <summary>The surface jumping by more than this within a split's last tenth of a millimetre is a step, such as a kerb's face.</summary>
+        private const double SurfaceJump = 0.01;
+
+        private static void FollowSurface(IOmsiMarkingFrame frame, OmsiGeneratedMesh mesh, List<int[]> triangles, double lift)
+        {
+            var p = mesh.Positions;
+            double X(int vertex) => p[vertex * 3];
+            double Y(int vertex) => p[vertex * 3 + 2];
+            double Length(int a, int b) => Math.Sqrt(Square(X(b) - X(a)) + Square(Y(b) - Y(a)));
+            // Points put on a step lie at its top; seen from the foot, the surface there is the foot's, a millimetre towards it.
+            var onSteps = new HashSet<int>();
+            double H(int vertex, double towardX, double towardY)
+            {
+                var own = p[vertex * 3 + 1] - lift;
+                if (!onSteps.Contains(vertex))
+                    return own;
+                var distance = Math.Sqrt(Square(towardX - X(vertex)) + Square(towardY - Y(vertex)));
+                if (distance < 1e-9)
+                    return own;
+                return frame.SurfaceHeight(X(vertex) + (towardX - X(vertex)) / distance * 0.001, Y(vertex) + (towardY - Y(vertex)) / distance * 0.001) ?? own;
+            }
+            // Off the surface: the straight line between two vertices is as good as anything.
+            bool Leaves(double x, double y, double straight)
+            {
+                var surface = frame.SurfaceHeight(x, y);
+                return surface.HasValue && Math.Abs(surface.Value - straight) > SurfaceTolerance;
+            }
+            bool LeavesBetween(int a, int b, double ha, double hb, double from, double to, int depth)
+            {
+                if (Length(a, b) * (to - from) < 2.0 * SurfaceShortest || depth > 8)
+                    return false;
+                var share = (from + to) / 2.0;
+                return Leaves(X(a) + (X(b) - X(a)) * share, Y(a) + (Y(b) - Y(a)) * share, ha + (hb - ha) * share) ||
+                       LeavesBetween(a, b, ha, hb, from, share, depth + 1) || LeavesBetween(a, b, ha, hb, share, to, depth + 1);
+            }
+            var bends = new Dictionary<long, bool>();
+            bool Bends(int a, int b)
+            {
+                var key = (long)Math.Min(a, b) * 0x100000000L + Math.Max(a, b);
+                if (bends.TryGetValue(key, out var known))
+                    return known;
+                var result = false;
+                var length = Length(a, b);
+                if (length >= 2.0 * SurfaceShortest)
+                {
+                    double ha = H(a, X(b), Y(b)), hb = H(b, X(a), Y(a));
+                    var count = Math.Max(1, OmsiRoadPieceLayout.StepCount(length / SurfaceStep - 1e-9));
+                    for (var step = 1; step <= count && !result; step++)
+                    {
+                        double from = (double)(step - 1) / count, to = (double)step / count;
+                        result = step < count && Leaves(X(a) + (X(b) - X(a)) * to, Y(a) + (Y(b) - Y(a)) * to, ha + (hb - ha) * to) ||
+                                 LeavesBetween(a, b, ha, hb, from, to, 0);
+                    }
+                }
+                bends[key] = result;
+                return result;
+            }
+            // A triangle whose middle leaves its plane gets its longest edge split.
+            bool MiddleLeaves(int[] triangle)
+            {
+                var x = (X(triangle[0]) + X(triangle[1]) + X(triangle[2])) / 3.0;
+                var y = (Y(triangle[0]) + Y(triangle[1]) + Y(triangle[2])) / 3.0;
+                return Leaves(x, y, (H(triangle[0], x, y) + H(triangle[1], x, y) + H(triangle[2], x, y)) / 3.0);
+            }
+            for (var split = 0; split < MostSurfaceSplits; split++)
+            {
+                int bestA = -1, bestB = -1;
+                var bestLength = 0.0;
+                foreach (var triangle in triangles)
+                {
+                    int longestA = -1, longestB = -1;
+                    var longest = 0.0;
+                    for (var corner = 0; corner < 3; corner++)
+                    {
+                        int a = triangle[corner], b = triangle[(corner + 1) % 3];
+                        var length = Length(a, b);
+                        if (length > longest)
+                        {
+                            longest = length;
+                            longestA = a;
+                            longestB = b;
+                        }
+                        if (length > bestLength && Bends(a, b))
+                        {
+                            bestLength = length;
+                            bestA = a;
+                            bestB = b;
+                        }
+                    }
+                    if (longest > bestLength && longest >= 2.0 * SurfaceShortest && MiddleLeaves(triangle))
+                    {
+                        bestLength = longest;
+                        bestA = longestA;
+                        bestB = longestB;
+                    }
+                }
+                if (bestA < 0)
+                    return;
+                // Where the surface jumps along the edge, the point goes on the jump, at its top; else in the middle.
+                double low = 0.0, high = 1.0;
+                double lowHeight = H(bestA, X(bestB), Y(bestB)), highHeight = H(bestB, X(bestA), Y(bestA));
+                for (var halving = 0; halving < 40 && (high - low) * bestLength > 1e-4; halving++)
+                {
+                    var share = (low + high) / 2.0;
+                    var middleHeight = frame.SurfaceHeight(X(bestA) + (X(bestB) - X(bestA)) * share, Y(bestA) + (Y(bestB) - Y(bestA)) * share) ??
+                                       lowHeight + (highHeight - lowHeight) * 0.5;
+                    if (Math.Abs(middleHeight - lowHeight) > Math.Abs(highHeight - middleHeight))
+                    {
+                        high = share;
+                        highHeight = middleHeight;
+                    }
+                    else
+                    {
+                        low = share;
+                        lowHeight = middleHeight;
+                    }
+                }
+                var jump = Math.Abs(highHeight - lowHeight) > SurfaceJump;
+                // On the top's side of the jump, by at most a tenth of a millimetre.
+                var at = !jump ? 0.5 : highHeight > lowHeight ? high : low;
+                double x = X(bestA) + (X(bestB) - X(bestA)) * at, y = Y(bestA) + (Y(bestB) - Y(bestA)) * at;
+                var middle = p.Count / 3;
+                p.Add(x);
+                p.Add((jump ? Math.Max(lowHeight, highHeight) : frame.SurfaceHeight(x, y) ?? (H(bestA, x, y) + H(bestB, x, y)) / 2.0) + lift);
+                p.Add(y);
+                mesh.Uvs.Add(mesh.Uvs[bestA * 2] + (mesh.Uvs[bestB * 2] - mesh.Uvs[bestA * 2]) * at);
+                mesh.Uvs.Add(mesh.Uvs[bestA * 2 + 1] + (mesh.Uvs[bestB * 2 + 1] - mesh.Uvs[bestA * 2 + 1]) * at);
+                if (jump)
+                    onSteps.Add(middle);
+                for (var index = triangles.Count - 1; index >= 0; index--)
+                {
+                    var triangle = triangles[index];
+                    for (var corner = 0; corner < 3; corner++)
+                    {
+                        int a = triangle[corner], b = triangle[(corner + 1) % 3];
+                        if (!(a == bestA && b == bestB || a == bestB && b == bestA))
+                            continue;
+                        var c = triangle[(corner + 2) % 3];
+                        triangles[index] = new[] { a, middle, c };
+                        triangles.Add(new[] { middle, b, c });
+                        break;
+                    }
+                }
+            }
         }
 
         /// <summary>The height of an outline round a point, weighted by nearness.</summary>

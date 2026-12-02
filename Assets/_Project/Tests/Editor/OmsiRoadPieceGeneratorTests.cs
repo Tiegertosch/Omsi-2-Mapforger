@@ -975,6 +975,131 @@ namespace OmsiMapEditor.Tests
             Assert.Greater(arm.Start, layout.Corners.Max(corner => corner.ArmDistance) + 0.1);
         }
 
+        /// <summary>
+        /// A crossing behind a parking verge in a bend, the mouth on the outside and on the inside: the mouth's carriageway is cut where the
+        /// layers run across it along the curve, as those layers' own edges do, so no lens of the mouth is left without a surface on one
+        /// side of a layer and none lies twice on the other.
+        /// </summary>
+        [TestCase(150.0)]
+        [TestCase(-150.0)]
+        public void TheMouthMeetsTheLayersAcrossItAlongTheBend(double mainRadius)
+        {
+            var model = Driveway(OmsiRoadPieceSide.Right, mainRadius: mainRadius).Model;
+            var layout = model.Layout;
+            var frame = layout.Frame;
+            Assert.IsNotNull(layout.Crossing, "the sidewalk behind the verge is a crossing");
+            AssertSoundMeshes(model, "radius " + mainRadius);
+            // The flat triangles of everything built, sorted into cells of a metre in plan.
+            var cells = new Dictionary<long, List<double[]>>();
+            long Cell(int i, int j) => (long)i * 100000L + j;
+            foreach (var mesh in model.Meshes)
+            {
+                var p = mesh.Positions;
+                for (var index = 0; index < mesh.Triangles.Count; index += 3)
+                {
+                    int a = mesh.Triangles[index] * 3, b = mesh.Triangles[index + 1] * 3, c = mesh.Triangles[index + 2] * 3;
+                    var triangle = new[] { p[a], p[a + 2], p[b], p[b + 2], p[c], p[c + 2] };
+                    if (Math.Abs((triangle[2] - triangle[0]) * (triangle[5] - triangle[1]) - (triangle[3] - triangle[1]) * (triangle[4] - triangle[0])) < 1e-9)
+                        continue;
+                    var minX = (int)Math.Floor(Math.Min(triangle[0], Math.Min(triangle[2], triangle[4])));
+                    var maxX = (int)Math.Floor(Math.Max(triangle[0], Math.Max(triangle[2], triangle[4])));
+                    var minY = (int)Math.Floor(Math.Min(triangle[1], Math.Min(triangle[3], triangle[5])));
+                    var maxY = (int)Math.Floor(Math.Max(triangle[1], Math.Max(triangle[3], triangle[5])));
+                    for (var i = minX; i <= maxX; i++)
+                        for (var j = minY; j <= maxY; j++)
+                        {
+                            if (!cells.TryGetValue(Cell(i, j), out var list))
+                                cells[Cell(i, j)] = list = new List<double[]>();
+                            list.Add(triangle);
+                        }
+                }
+            }
+            // How far inside each triangle around a point the point lies (negative: outside), the deepest first.
+            List<double> Depths(double x, double y)
+            {
+                var depths = new List<double>();
+                if (!cells.TryGetValue(Cell((int)Math.Floor(x), (int)Math.Floor(y)), out var list))
+                    return depths;
+                foreach (var triangle in list)
+                {
+                    var depth = double.MaxValue;
+                    for (var corner = 0; corner < 3; corner++)
+                    {
+                        double ax = triangle[corner * 2], ay = triangle[corner * 2 + 1];
+                        double bx = triangle[(corner + 1) % 3 * 2], by = triangle[(corner + 1) % 3 * 2 + 1];
+                        double cx = triangle[(corner + 2) % 3 * 2], cy = triangle[(corner + 2) % 3 * 2 + 1];
+                        var length = Math.Sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
+                        var sideOfPoint = ((bx - ax) * (y - ay) - (by - ay) * (x - ax)) / length;
+                        var sideOfCorner = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+                        depth = Math.Min(depth, sideOfCorner > 0.0 ? sideOfPoint : -sideOfPoint);
+                    }
+                    depths.Add(depth);
+                }
+                depths.Sort((one, other) => other.CompareTo(one));
+                return depths;
+            }
+            // The mouth's outline in plan: rastered points lie inside it, more than 3 cm from its edge.
+            var outline = layout.MouthSurface.Points;
+            bool InsideOutline(double x, double y)
+            {
+                var inside = false;
+                for (int index = 0, previous = outline.Count - 1; index < outline.Count; previous = index++)
+                {
+                    OmsiPiecePoint a = outline[index], b = outline[previous];
+                    double dx = b.X - a.X, dy = b.Y - a.Y, square = dx * dx + dy * dy;
+                    var share = square < 1e-12 ? 0.0 : Math.Max(0.0, Math.Min(1.0, ((x - a.X) * dx + (y - a.Y) * dy) / square));
+                    if (Math.Pow(a.X + dx * share - x, 2) + Math.Pow(a.Y + dy * share - y, 2) < 0.03 * 0.03)
+                        return false;
+                    if (a.Y > y != b.Y > y && x < (b.X - a.X) * (y - a.Y) / (b.Y - a.Y) + a.X)
+                        inside = !inside;
+                }
+                return inside;
+            }
+            var lowS = outline.Min(point => point.S);
+            var highS = outline.Max(point => point.S);
+            // Around every line where a layer across the mouth begins or ends: there the mouth is cut.
+            var cuts = new SortedSet<double>();
+            foreach (var shape in layout.Shapes.Where(shape => shape.Part == OmsiRoadPieceShapePart.AcrossMouth && !shape.IsLine))
+            {
+                cuts.Add(shape.Points.Min(point => point.T));
+                cuts.Add(shape.Points.Max(point => point.T));
+            }
+            Assert.IsNotEmpty(cuts);
+            int rastered = 0, holes = 0, twice = 0;
+            var widestHole = 0.0;
+            foreach (var cut in cuts)
+                for (var s = lowS; s <= highS; s += 0.1)
+                    for (var t = cut - 0.3; t <= cut + 0.3; t += 0.01)
+                    {
+                        frame.ToLocal(s, t, out var x, out var y);
+                        if (!InsideOutline(x, y))
+                            continue;
+                        rastered++;
+                        var depths = Depths(x, y);
+                        // Nothing within 5 mm: a hole, as wide as the way across to the nearest surface.
+                        if (depths.Count == 0 || depths[0] < -0.005)
+                        {
+                            holes++;
+                            var reach = 0.005;
+                            while (reach < 1.0 && !new[] { -1.0, 1.0 }.Any(sign =>
+                                   {
+                                       frame.ToLocal(s, t + sign * reach, out var nearX, out var nearY);
+                                       var near = Depths(nearX, nearY);
+                                       return near.Count > 0 && near[0] >= 0.0;
+                                   }))
+                                reach += 0.005;
+                            widestHole = Math.Max(widestHole, reach);
+                        }
+                        // Two surfaces, each more than 5 mm around the point: they overlap.
+                        if (depths.Count > 1 && depths[1] > 0.005)
+                            twice++;
+                    }
+            Assert.Greater(rastered, 1000);
+            Assert.AreEqual(0, holes, holes + " of " + rastered + " points have no surface within 5 mm, up to " + widestHole.ToString("0.000") +
+                                      " m from the nearest, " + twice + " under two surfaces; radius " + mainRadius);
+            Assert.AreEqual(0, twice, twice + " of " + rastered + " points lie under two surfaces; radius " + mainRadius);
+        }
+
         private static OmsiSplineRecord Record(OmsiJunctionPath path)
         {
             return new OmsiSplineRecord

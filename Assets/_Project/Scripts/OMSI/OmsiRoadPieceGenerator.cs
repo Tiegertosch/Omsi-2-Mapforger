@@ -43,8 +43,26 @@ namespace OmsiMapEditor.OMSI
         public OmsiGeneratedObject Generated { get; internal set; }
 
         public List<string> Warnings { get; } = new List<string>();
+
+        /// <summary>
+        /// Findings about the markings that are not warnings to the user: how many of their places got the carriageway's computed height
+        /// because no surface of the piece is built under them below a kerb's top
+        /// (<see cref="OmsiRoadPieceMarkingFrame.ComputedHeightPlaces"/>). Expected beyond the carriageway's edge; within it they point
+        /// to a gap in the piece's surfaces.
+        /// </summary>
+        public List<string> MarkingFindings { get; } = new List<string>();
+
         public List<string> Errors { get; } = new List<string>();
         public bool IsBuilt => Errors.Count == 0 && Generated != null;
+
+        /// <summary>The main and the side profile as their splines show them (mirrored as they say); the main one classified with the user's kinds.</summary>
+        internal OmsiSplineProfile MainShown { get; set; }
+
+        internal OmsiSplineProfile SideShown { get; set; }
+        internal OmsiCrossSectionLayers MainLayers { get; set; }
+
+        /// <summary>The mouth the piece was built with.</summary>
+        internal OmsiRoadPieceMouth Mouth { get; set; }
     }
 
     /// <summary>
@@ -148,6 +166,10 @@ namespace OmsiMapEditor.OMSI
             var layout = OmsiRoadPieceLayout.Build(definition, mainLayers, sideLayers, mainSpline, sideSpline, mainHalfCant, sideHalfCant,
                 (layer, t) => Builder.ProfileHeightOf(mainShown, mainOwners, layer, t));
             model.Layout = layout;
+            model.MainShown = mainShown;
+            model.SideShown = definition.Mouths.Count > 0 && definition.Mouths[0].Mirrored ? sideProfile.Mirrored() : sideProfile;
+            model.MainLayers = mainLayers;
+            model.Mouth = definition.Mouths.Count > 0 ? definition.Mouths[0] : null;
             model.Warnings.AddRange(layout.Warnings);
             model.Errors.AddRange(layout.Errors);
             if (!layout.IsBuilt)
@@ -156,6 +178,18 @@ namespace OmsiMapEditor.OMSI
             builder.Run();
             if (model.Errors.Count > 0)
                 return model;
+            // The markings lie on the surfaces just built; a piece without them is written as before, byte for byte.
+            var markings = definition.Markings;
+            if (markings.Lines.Count > 0 || markings.Areas.Count > 0 || markings.Arrows.Count > 0)
+            {
+                var markingFrame = new OmsiRoadPieceMarkingFrame(model);
+                // The anchors on the carriageway's edges take the computed height; only the markings' own places are counted.
+                markingFrame.ForgetComputedHeights();
+                builder.AddMarkings(markingFrame, markings);
+                if (markingFrame.ComputedHeightPlaces > 0)
+                    model.MarkingFindings.Add(markingFrame.ComputedHeightPlaces.ToString(CultureInfo.InvariantCulture) +
+                                              " places of the markings have no surface built under them below a kerb's top; they lie on the carriageway's computed height.");
+            }
             var paths = OmsiRoadPiecePaths.Build(layout, definition, mainProfile, mainLayers, sideProfile, sideLayers, connections);
             model.Paths = paths;
             model.Warnings.AddRange(paths.Warnings);
@@ -916,8 +950,9 @@ namespace OmsiMapEditor.OMSI
                     var next = new List<List<OmsiPiecePoint>>();
                     foreach (var piece in pieces)
                     {
-                        var below = Clip(piece, point => low - point.T, height, true);
-                        var above = Clip(piece, point => point.T - high, height, true);
+                        // The layer's edges follow the bend, so the cuts do as well; a chord would leave a lens open on one side.
+                        var below = Clip(piece, point => low - point.T, height, true, true);
+                        var above = Clip(piece, point => point.T - high, height, true, true);
                         if (below.Count >= 3 && Math.Abs(OmsiRoadPieceLayout.SignedArea(below)) > 1e-6)
                             next.Add(below);
                         if (above.Count >= 3 && Math.Abs(OmsiRoadPieceLayout.SignedArea(above)) > 1e-6)
@@ -1615,12 +1650,16 @@ namespace OmsiMapEditor.OMSI
 
             /// <summary>
             /// The part of a ring where <paramref name="side"/> is not negative (Sutherland–Hodgman); new points lie on the edges, heights from
-            /// <paramref name="height"/> where given. With <paramref name="curved"/> the cut runs along the curve coordinate exactly.
+            /// <paramref name="height"/> where given. With <paramref name="curved"/> the cut points lie on the curve coordinate exactly; with
+            /// <paramref name="alongCurve"/> as well the new edge between them (where the ring leaves the kept side and comes back) follows the
+            /// curve too, in points <see cref="OmsiRoadPieceLayout.Step"/> apart, instead of running straight across a bend. That needs a
+            /// <paramref name="side"/> linear in s and t, such as a line of constant t.
             /// </summary>
             private List<OmsiPiecePoint> Clip(List<OmsiPiecePoint> ring, Func<OmsiPiecePoint, double> side, Func<double, double, double, double, double> height,
-                bool curved = true)
+                bool curved = true, bool alongCurve = false)
             {
                 var result = new List<OmsiPiecePoint>();
+                var exits = alongCurve ? new List<int>() : null;
                 for (var index = 0; index < ring.Count; index++)
                 {
                     var a = ring[index];
@@ -1630,9 +1669,66 @@ namespace OmsiMapEditor.OMSI
                     if (da >= 0.0)
                         result.Add(a);
                     if (da >= 0.0 != db >= 0.0 && Math.Abs(da - db) > 1e-12)
+                    {
+                        if (exits != null && da >= 0.0)
+                            exits.Add(result.Count);
                         result.Add(Between(a, b, da / (da - db), height, curved));
+                    }
                 }
-                return result;
+                if (exits == null || exits.Count == 0 || result.Count < 3)
+                    return result;
+                var followed = new List<OmsiPiecePoint>(result.Count);
+                var exit = 0;
+                for (var index = 0; index < result.Count; index++)
+                {
+                    followed.Add(result[index]);
+                    if (exit < exits.Count && exits[exit] == index)
+                    {
+                        exit++;
+                        AlongCurve(result[index], result[(index + 1) % result.Count], side, height, followed);
+                    }
+                }
+                return followed;
+            }
+
+            /// <summary>
+            /// Adds the points between two points of a cut, without either, along the straight line between them in curve coordinates, so
+            /// the edge follows the bend; nothing where that line is straight in plan as well (on a straight piece, or across a bend). Their
+            /// heights are taken a millimetre into the kept side across t: where the surface steps on the cut, such as at the foot of a
+            /// lowered kerb, the edge keeps the height of its own side.
+            /// </summary>
+            private void AlongCurve(OmsiPiecePoint from, OmsiPiecePoint to, Func<OmsiPiecePoint, double> side,
+                Func<double, double, double, double, double> height, List<OmsiPiecePoint> into)
+            {
+                var count = OmsiRoadPieceLayout.StepCount(Math.Abs(to.S - from.S) / OmsiRoadPieceLayout.Step - 1e-9);
+                if (count < 2)
+                    return;
+                frame.ToLocal((from.S + to.S) * 0.5, (from.T + to.T) * 0.5, out var middleX, out var middleY);
+                var bulge = Math.Sqrt(Math.Pow(middleX - (from.X + to.X) * 0.5, 2) + Math.Pow(middleY - (from.Y + to.Y) * 0.5, 2));
+                if (bulge < MergeDistance * 0.1)
+                    return;
+                const double inside = MergeDistance * 0.1;
+                for (var step = 1; step < count; step++)
+                {
+                    var share = (double)step / count;
+                    var s = from.S + (to.S - from.S) * share;
+                    var t = from.T + (to.T - from.T) * share;
+                    frame.ToLocal(s, t, out var x, out var y);
+                    var kept = t;
+                    if (side(new OmsiPiecePoint(s, t + inside, x, y, 0.0)) > 0.0)
+                        kept = t + inside;
+                    else if (side(new OmsiPiecePoint(s, t - inside, x, y, 0.0)) > 0.0)
+                        kept = t - inside;
+                    double h;
+                    if (height == null)
+                        h = from.H + (to.H - from.H) * share;
+                    else
+                    {
+                        frame.ToLocal(s, kept, out var keptX, out var keptY);
+                        h = height(keptX, keptY, s, kept);
+                    }
+                    into.Add(new OmsiPiecePoint(s, t, x, y, h));
+                }
             }
 
             private OmsiPiecePoint Between(OmsiPiecePoint a, OmsiPiecePoint b, double share, Func<double, double, double, double, double> height, bool curved)
@@ -1778,6 +1874,41 @@ namespace OmsiMapEditor.OMSI
                 return Math.Abs(result - 360.0) < 1e-9 ? 0.0 : result;
             }
 
+            /// <summary>
+            /// Adds the markings of a set as meshes after the piece's own, on the surface of the frame, with plain textures of their own
+            /// written into the object's folder (as a star junction has them). A profile texture of the same name, such as the road
+            /// builder's own marking texture, keeps its name; the markings' file then takes the next free one (<c>_2</c>, ...).
+            /// </summary>
+            public void AddMarkings(IOmsiMarkingFrame markingFrame, OmsiMarkingSet set)
+            {
+                var added = new List<OmsiGeneratedMesh>();
+                OmsiJunctionMarkings.AddMeshes(markingFrame, set, added);
+                foreach (var mesh in added)
+                {
+                    var yellow = string.Equals(mesh.Texture, OmsiJunctionMarkings.YellowTexture, StringComparison.OrdinalIgnoreCase);
+                    var name = mesh.Texture;
+                    if (!ownFiles.TryGetValue(name, out var file))
+                    {
+                        var stem = Path.GetFileNameWithoutExtension(name);
+                        var extension = Path.GetExtension(name);
+                        file = name;
+                        for (var number = 2; usedStems.Contains(Path.GetFileNameWithoutExtension(file)); number++)
+                            file = stem + "_" + number.ToString(CultureInfo.InvariantCulture) + extension;
+                        usedStems.Add(Path.GetFileNameWithoutExtension(file));
+                        ownFiles.Add(name, file);
+                        ownFileBytes.Add(file, yellow ? OmsiJunctionMarkings.PlainBitmap(245, 190, 30) : OmsiJunctionMarkings.PlainBitmap(240, 240, 235));
+                    }
+                    mesh.Texture = file;
+                    meshes.Add(mesh);
+                    model.Meshes.Add(mesh);
+                }
+            }
+
+            /// <summary>The textures of the markings by the name the markings give them, and the files they are written to.</summary>
+            private readonly Dictionary<string, string> ownFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            private readonly Dictionary<string, byte[]> ownFileBytes = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+
             public OmsiGeneratedObject Write(string friendlyName, OmsiRoadPieceDefinition written, IEnumerable<OmsiJunctionPath> paths)
             {
                 var generated = new OmsiGeneratedObject { Model = OmsiXWriter.Write(meshes) };
@@ -1785,6 +1916,8 @@ namespace OmsiMapEditor.OMSI
                 foreach (var path in textures)
                     if (!string.Equals(textureNames[path], Path.GetFileName(path), StringComparison.Ordinal))
                         generated.TextureNames.Add(path, textureNames[path]);
+                foreach (var pair in ownFileBytes)
+                    generated.Files["texture\\" + pair.Key] = pair.Value;
                 var sco = new StringBuilder();
                 sco.Append("Made by OMSI MapWorks: a road piece in the profile ").Append((definition.ProfilePath ?? string.Empty).Trim())
                     .Append(" with one mouth.\r\n");
