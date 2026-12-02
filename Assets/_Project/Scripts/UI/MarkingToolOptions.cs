@@ -23,7 +23,8 @@ namespace OmsiMapEditor.UI
         {
             Line,
             Area,
-            Arrow
+            Arrow,
+            Point
         }
 
         private enum Tab
@@ -94,6 +95,9 @@ namespace OmsiMapEditor.UI
         private readonly TextField angleField;
         private readonly VisualElement distanceRow;
         private readonly TextField distanceField;
+        private readonly VisualElement pointRow;
+        private readonly Label pointLabel;
+        private OmsiMarkingPoint shownPoint;
         private readonly VisualElement deleteRow;
         private readonly Button deleteButton;
 
@@ -160,6 +164,13 @@ namespace OmsiMapEditor.UI
             distanceRow = OptionControls.Row(options, "markings.distance");
             distanceField = Field(OptionControls.Value(distanceRow, "ruler", OmsiMarkingArrow.DefaultDistance.ToString(CultureInfo.InvariantCulture), "m", "markings.distance", "markings.distance.tooltip"),
                 () => DistanceCommitted?.Invoke());
+
+            // A selected free point: where it lies, in words; it has nothing to set, only to delete.
+            pointRow = OptionControls.Row(options, "markings.row.point", false, true);
+            pointLabel = new Label();
+            pointLabel.AddToClassList("option-row-text");
+            pointLabel.style.whiteSpace = WhiteSpace.Normal;
+            pointRow.Add(pointLabel);
 
             deleteRow = OptionControls.Row(options, "markings.delete");
             deleteButton = OptionControls.Choice(OptionControls.Group(deleteRow), "trash-2", "markings.delete.line", "markings.delete.tooltip", () => DeleteRequested?.Invoke());
@@ -336,10 +347,28 @@ namespace OmsiMapEditor.UI
             ShowChoice(new Item { Kind = Kind.Arrow, Arrow = arrow.Kind });
         }
 
+        /// <summary>Shows a selected free point: its arm, how far along and across it lies, and whether it snapped to a place.</summary>
+        public void ShowPoint(OmsiMarkingPoint point)
+        {
+            selected = Kind.Point;
+            pieceSelected = false;
+            shownPoint = point;
+            WritePointDetails();
+            ShowContext();
+        }
+
+        private void WritePointDetails()
+        {
+            if (shownPoint != null)
+                pointLabel.text = Loc.T("markings.point.details", ("arm", shownPoint.Arm + 1), ("along", shownPoint.Along), ("across", shownPoint.Across),
+                    ("snapped", shownPoint.SnapPlace != null ? "yes" : "no"));
+        }
+
         /// <summary>The language changed: what the options wrote from the language files is written again.</summary>
         public void RefreshTexts()
         {
             ShowChoice(choice);
+            WritePointDetails();
         }
 
         /// <summary>The junction's line is the tooltip of the junction row, and the status hint while there is no plan.</summary>
@@ -357,6 +386,9 @@ namespace OmsiMapEditor.UI
             planProblem = problem;
             ShowHint();
         }
+
+        /// <summary>What the next click does, as shown in the status hint; for the command-line checks.</summary>
+        public string PlanText => planText;
 
         private void ShowHint()
         {
@@ -391,6 +423,19 @@ namespace OmsiMapEditor.UI
         /// <summary>Shows the settings that belong to the selected marking, or to the next one of the chosen kind.</summary>
         private void ShowContext()
         {
+            DisplayStyle Shown(bool shown) => shown ? DisplayStyle.Flex : DisplayStyle.None;
+            pointRow.style.display = Shown(selected == Kind.Point);
+            if (selected == Kind.Point)
+            {
+                contextTitle.text = Loc.T("markings.context.selected.point");
+                scopeRow.style.display = DisplayStyle.None;
+                curvatureRow.style.display = DisplayStyle.None;
+                angleRow.style.display = DisplayStyle.None;
+                distanceRow.style.display = DisplayStyle.None;
+                deleteRow.style.display = DisplayStyle.Flex;
+                LocBindings.TitledTooltip(deleteButton, "markings.delete.point", "markings.delete.point.tooltip");
+                return;
+            }
             var kind = selected ?? choice.Kind;
             var pieceNoun = kind == Kind.Line && pieceSelected && PieceScope;
             if (selected.HasValue)
@@ -399,7 +444,6 @@ namespace OmsiMapEditor.UI
             else
                 contextTitle.text = Loc.T(pieceNoun ? "markings.context.next.piece" : kind == Kind.Line ? "markings.context.next.line" // i18n:keys
                     : kind == Kind.Area ? "markings.context.next.area" : "markings.context.next.arrow"); // i18n:keys
-            DisplayStyle Shown(bool shown) => shown ? DisplayStyle.Flex : DisplayStyle.None;
             scopeRow.style.display = Shown(selected == Kind.Line);
             curvatureRow.style.display = Shown(kind == Kind.Line);
             angleRow.style.display = Shown(kind == Kind.Area);

@@ -53,8 +53,9 @@ namespace OmsiMapEditor.UI
             markingOptions.style.display = DisplayStyle.None;
             markingOptions.StyleChosen += style =>
             {
-                // A line style ends outlining an area and lets go of a selected area or arrow.
+                // A line style ends outlining an area and lets go of a selected point, area or arrow.
                 markingCorners.Clear();
+                ReleaseMarkingPoint();
                 if (markingArea >= 0 || markingArrow >= 0)
                 {
                     markingArea = -1;
@@ -87,6 +88,7 @@ namespace OmsiMapEditor.UI
             {
                 // A fill starts outlining an area; with an area selected it changes that area.
                 markingFrom = -1;
+                ReleaseMarkingPoint();
                 markingArrow = -1;
                 if (markingSelected >= 0)
                 {
@@ -118,6 +120,7 @@ namespace OmsiMapEditor.UI
             {
                 // An arrow kind lays arrows on clicked lanes; with an arrow selected it changes that arrow.
                 markingFrom = -1;
+                ReleaseMarkingPoint();
                 markingCorners.Clear();
                 markingArea = -1;
                 if (markingSelected >= 0)
@@ -221,9 +224,15 @@ namespace OmsiMapEditor.UI
             markingJunction = null;
             markingMade = null;
             markingLayout = null;
+            markingFrame = null;
+            markingSet = null;
+            markingPointKey = null;
+            markingDragKey = null;
+            markingDragMoved = false;
             markingAnchors = new List<OmsiMarkingAnchor>();
             markingAnchorPoints.Clear();
             markingAnchorHeights.Clear();
+            markingAnchorKinds.Clear();
             markingPieces = new List<OmsiMarkingPiece>();
             markingFrom = -1;
             markingHover = -1;
@@ -269,16 +278,13 @@ namespace OmsiMapEditor.UI
             markingJunction = record;
             markingMade = made;
             markingLayout = layout;
-            markingAnchors = OmsiJunctionMarkings.AllAnchors(layout, made.Markings);
-            markingPieces = OmsiJunctionMarkings.Pieces(markingAnchors, made.Markings);
+            markingFrame = new OmsiJunctionMarkingFrame(layout);
+            markingSet = made.MarkingSet();
             markingPiece = -1;
-            markingAnchorPoints.Clear();
-            markingAnchorHeights.Clear();
-            foreach (var anchor in markingAnchors)
-            {
-                markingAnchorPoints.Add(ObjectToWorld(tile, record, anchor.X, anchor.Y));
-                markingAnchorHeights.Add(record.Height + anchor.Height + OmsiJunctionMarkings.Lift);
-            }
+            LoadMarkingAnchors(markingSet);
+            markingPointKey = null;
+            markingDragKey = null;
+            markingDragMoved = false;
             markingFrom = -1;
             // Anchors are counted anew, so an outline begun is let go.
             markingCorners.Clear();
@@ -306,7 +312,7 @@ namespace OmsiMapEditor.UI
         /// <summary>An area's outline in world metres, closed, or null when its corners are gone.</summary>
         private OmsiMapPoint[] AreaPolygon(OmsiMarkingArea area)
         {
-            var outline = OmsiJunctionMarkings.Outline(markingAnchors, markingMade.Markings, area);
+            var outline = OmsiJunctionMarkings.Outline(markingFrame, markingAnchors, markingMade.Markings, area);
             if (outline == null)
                 return null;
             var points = new OmsiMapPoint[outline.Count + 1];
@@ -441,10 +447,8 @@ namespace OmsiMapEditor.UI
             if (markingMade == null || !markingOptions.ArrowKind.HasValue)
                 return null;
             var local = WorldToObject(point);
-            // Up to the end of an arm's approach with a left-turn lane, else a little beyond its mouth.
-            var layout = markingLayout;
-            var lane = OmsiJunctionMarkings.LaneAt(markingAnchors, local[0], local[1],
-                arm => layout != null && arm < layout.Arms.Count ? OmsiJunctionMarkings.ArrowReach(layout, arm) : OmsiJunctionMarkings.ArrowReachMeters);
+            // Up to the end of an arm's approach with a left-turn lane, else a little beyond its mouth (the frame says how far).
+            var lane = OmsiJunctionMarkings.LaneAt(markingFrame, markingAnchors, local[0], local[1]);
             if (lane == null)
                 return null;
             var outX = -Math.Sin(lane[0].InwardDegrees * Math.PI / 180.0);
@@ -501,13 +505,57 @@ namespace OmsiMapEditor.UI
         /// <summary>A line's centre in world metres, or null when its anchors are gone.</summary>
         private OmsiMapPoint[] MarkingPolyline(OmsiMarkingLine line)
         {
-            var path = OmsiJunctionMarkings.Path(markingAnchors, line);
+            var path = OmsiJunctionMarkings.Path(markingFrame, markingAnchors, line);
             if (path == null)
                 return null;
             var points = new OmsiMapPoint[path.Count];
             for (var index = 0; index < path.Count; index++)
                 points[index] = ObjectToWorld(markingTile, markingJunction, path[index][0], path[index][1]);
             return points;
+        }
+
+        // World polylines of the junction's lines and of the pieces of its lines, kept while nothing they derive from changes: the
+        // set (a new anchor list at every change, also while a point is dragged), the junction's place and the pieces.
+        private OmsiGeneratedJunction markingCacheMade;
+        private List<OmsiMarkingAnchor> markingCacheAnchors;
+        private List<OmsiMarkingPiece> markingCachePieces;
+        private double markingCacheX;
+        private double markingCacheY;
+        private double markingCacheHeading;
+        private OmsiMapPoint[][] markingLineCache;
+        private bool[] markingLineCached;
+        private OmsiMapPoint[][] markingPieceCache;
+        private bool[] markingPieceCached;
+
+        /// <summary>Drops the polylines kept when the set, the junction or its place is another than they were made from.</summary>
+        private void EnsureMarkingCache()
+        {
+            if (markingLineCache != null && ReferenceEquals(markingCacheMade, markingMade) && ReferenceEquals(markingCacheAnchors, markingAnchors) &&
+                ReferenceEquals(markingCachePieces, markingPieces) && markingCacheX == markingJunction.LocalX && markingCacheY == markingJunction.LocalY &&
+                markingCacheHeading == markingJunction.HeadingDegrees && markingLineCache.Length == markingMade.Markings.Count && markingPieceCache.Length == markingPieces.Count)
+                return;
+            markingCacheMade = markingMade;
+            markingCacheAnchors = markingAnchors;
+            markingCachePieces = markingPieces;
+            markingCacheX = markingJunction.LocalX;
+            markingCacheY = markingJunction.LocalY;
+            markingCacheHeading = markingJunction.HeadingDegrees;
+            markingLineCache = new OmsiMapPoint[markingMade.Markings.Count][];
+            markingLineCached = new bool[markingLineCache.Length];
+            markingPieceCache = new OmsiMapPoint[markingPieces.Count][];
+            markingPieceCached = new bool[markingPieceCache.Length];
+        }
+
+        /// <summary>A line of the junction by its place in the markings, in world metres (kept), or null when its anchors are gone.</summary>
+        private OmsiMapPoint[] MarkingPolylineAt(int line)
+        {
+            EnsureMarkingCache();
+            if (!markingLineCached[line])
+            {
+                markingLineCache[line] = MarkingPolyline(markingMade.Markings[line]);
+                markingLineCached[line] = true;
+            }
+            return markingLineCache[line];
         }
 
         private double MarkingPickReach()
@@ -543,7 +591,7 @@ namespace OmsiMapEditor.UI
             var bestDistance = MarkingPickReach();
             for (var piece = 0; piece < markingPieces.Count; piece++)
             {
-                var points = PiecePolyline(markingPieces[piece]);
+                var points = PiecePolylineAt(piece);
                 if (points == null)
                     continue;
                 for (var index = 1; index < points.Length; index++)
@@ -559,10 +607,22 @@ namespace OmsiMapEditor.UI
             return best;
         }
 
+        /// <summary>A piece of a line by its place in markingPieces, in world metres (kept), or null when the line's anchors are gone.</summary>
+        private OmsiMapPoint[] PiecePolylineAt(int piece)
+        {
+            EnsureMarkingCache();
+            if (!markingPieceCached[piece])
+            {
+                markingPieceCache[piece] = PiecePolyline(markingPieces[piece]);
+                markingPieceCached[piece] = true;
+            }
+            return markingPieceCache[piece];
+        }
+
         /// <summary>A piece of a line in world metres, or null when the line's anchors are gone.</summary>
         private OmsiMapPoint[] PiecePolyline(OmsiMarkingPiece piece)
         {
-            var path = OmsiJunctionMarkings.Path(markingAnchors, markingMade.Markings[piece.Line]);
+            var path = OmsiJunctionMarkings.Path(markingFrame, markingAnchors, markingMade.Markings[piece.Line]);
             if (path == null)
                 return null;
             var cut = OmsiJunctionMarkings.Cut(path, piece.From, piece.To);
@@ -604,7 +664,10 @@ namespace OmsiMapEditor.UI
             }
             var replaced = markingMade.Markings.Count;
             // Areas stay where their corners still are; those at crossings of lines that go, go too.
-            var anchors = OmsiJunctionMarkings.AllAnchors(markingLayout, lines);
+            var trial = markingSet.Copy();
+            trial.Lines.Clear();
+            trial.Lines.AddRange(lines);
+            var anchors = OmsiJunctionMarkings.AllAnchors(markingFrame, trial);
             var areas = CopyAreas();
             var gone = areas.RemoveAll(area => area.Corners.Exists(corner => !anchors.Exists(anchor => anchor.Key == corner)));
             // With ways through chosen with the lanes tool, the arrows show them; otherwise the arrows stay.
@@ -656,6 +719,14 @@ namespace OmsiMapEditor.UI
         /// <summary>Shows the anchors, the junction's lines, the selected one and the line being drawn to the pointer.</summary>
         private void UpdateMarkingPreview()
         {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            ShowMarkingPreview();
+            watch.Stop();
+            RecordMarkingPreviewCost(watch.Elapsed.TotalMilliseconds);
+        }
+
+        private void ShowMarkingPreview()
+        {
             if (mapCanvas == null || activeTool != EditorTool.Markings)
                 return;
             RefreshMarkingTarget();
@@ -665,12 +736,26 @@ namespace OmsiMapEditor.UI
                 markingOptions?.ShowPlan(string.Empty, false);
                 return;
             }
-            markingHover = roadPointer.HasValue ? MarkingAnchorAt(roadPointer.Value) : -1;
-            mapCanvas.SetMarkingAnchors(markingAnchorPoints, markingAnchorHeights, markingHover, markingFrom);
+            var dragging = MarkingDragging;
+            var shiftHeld = MarkingShiftHeld;
+            // An anchor under the pointer lights up with Shift too: a click there still takes it, Shift only turns the snapping off.
+            markingHover = roadPointer.HasValue && !dragging ? MarkingAnchorAt(roadPointer.Value) : -1;
+            // A click on free carriageway would set a point (or take the anchor it snaps onto), unless it selects something or a line or area is not begun.
+            OmsiMarkingSnap placeSnap = null;
+            var begun = markingFrom >= 0 || markingCorners.Count > 0;
+            if (!dragging && markingHover < 0 && roadPointer.HasValue && !markingOptions.ArrowKind.HasValue && markingSelected < 0 && markingArea < 0 && markingArrow < 0 &&
+                (begun || MarkingPieceAt(roadPointer.Value) < 0 && MarkingArrowAt(roadPointer.Value) < 0 && MarkingAreaAt(roadPointer.Value) < 0))
+            {
+                placeSnap = SnapMarking(roadPointer.Value, shiftHeld, markingSet);
+                if (placeSnap != null && placeSnap.AnchorKey != null)
+                    markingHover = markingAnchors.FindIndex(candidate => candidate.Key == placeSnap.AnchorKey);
+            }
+            ShowMarkingSnapTarget(dragging ? markingDragSnap : markingHover < 0 ? placeSnap : null);
+            mapCanvas.SetMarkingAnchors(markingAnchorPoints, markingAnchorHeights, markingHover, markingFrom, markingAnchorKinds);
             var lines = new List<OmsiMapPoint[]>();
             for (var line = 0; line < markingMade.Markings.Count; line++)
             {
-                var points = MarkingPolyline(markingMade.Markings[line]);
+                var points = MarkingPolylineAt(line);
                 if (points != null && line != markingSelected)
                     lines.Add(points);
             }
@@ -709,13 +794,13 @@ namespace OmsiMapEditor.UI
                     foreach (var corner in corners)
                         open.Add(markingAnchorPoints[corner]);
                     if (markingHover < 0 && roadPointer.HasValue)
-                        open.Add(roadPointer.Value);
+                        open.Add(placeSnap != null ? ObjectToWorld(markingTile, markingJunction, placeSnap.X, placeSnap.Y) : roadPointer.Value);
                     if (open.Count >= 2)
                         shown.Add(open.ToArray());
                 }
                 plan = markingHover >= 0 && markingHover == markingCorners[0] && markingCorners.Count >= 3
                     ? Loc.T("markings.plan.close", ("fill", MarkingTexts.FillInlineName(markingOptions.AreaFill ?? OmsiMarkingFill.Hatched)))
-                    : Loc.T("markings.plan.next");
+                    : placeSnap != null ? PointPlan(placeSnap) : Loc.T("markings.plan.next");
             }
             else if (markingArea >= 0)
             {
@@ -734,6 +819,7 @@ namespace OmsiMapEditor.UI
             else if (markingFrom >= 0)
             {
                 var from = markingAnchors[markingFrom];
+                var selectedPoint = markingPointKey != null;
                 if (markingHover >= 0 && markingHover != markingFrom)
                 {
                     var preview = MarkingPolyline(new OmsiMarkingLine
@@ -744,18 +830,26 @@ namespace OmsiMapEditor.UI
                         shown.Add(preview);
                     plan = Loc.T("markings.plan.draw", ("style", MarkingTexts.StyleInlineName(markingOptions.Style)));
                 }
-                else
+                else if (selectedPoint && placeSnap == null)
                 {
                     if (roadPointer.HasValue)
                         shown.Add(new[] { markingAnchorPoints[markingFrom], roadPointer.Value });
-                    plan = Loc.T("markings.plan.end");
+                    plan = Loc.T("markings.plan.point_selected", ("key", markingPointKey));
+                }
+                else
+                {
+                    if (roadPointer.HasValue)
+                        shown.Add(new[] { markingAnchorPoints[markingFrom], placeSnap != null ? ObjectToWorld(markingTile, markingJunction, placeSnap.X, placeSnap.Y) : roadPointer.Value });
+                    // On the start of the line itself a click lets go of it.
+                    plan = placeSnap != null && placeSnap.AnchorKey == from.Key ? Loc.T("markings.status.let_go")
+                        : placeSnap != null ? PointPlan(placeSnap) : Loc.T("markings.plan.end");
                 }
             }
             else if (markingSelected >= 0)
             {
                 // In piece scope only the clicked piece shows as selected, else the whole line.
-                var piece = markingPiece >= 0 && markingOptions.PieceScope ? PiecePolyline(markingPieces[markingPiece]) : null;
-                var selectedLine = piece ?? MarkingPolyline(markingMade.Markings[markingSelected]);
+                var piece = markingPiece >= 0 && markingPiece < markingPieces.Count && markingOptions.PieceScope ? PiecePolylineAt(markingPiece) : null;
+                var selectedLine = piece ?? MarkingPolylineAt(markingSelected);
                 if (selectedLine != null)
                     shown.Add(selectedLine);
                 var count = markingPieces.FindAll(candidate => candidate.Line == markingSelected).Count;
@@ -773,18 +867,32 @@ namespace OmsiMapEditor.UI
                     : Loc.T("markings.plan.arrow_point");
             }
             else if (markingOptions.AreaFill.HasValue)
-                plan = Loc.T(markingHover >= 0 ? "markings.plan.area_start" : "markings.plan.area_pick"); // i18n:keys
+                plan = placeSnap != null && markingHover < 0 ? PointPlan(placeSnap) : Loc.T(markingHover >= 0 ? "markings.plan.area_start" : "markings.plan.area_pick"); // i18n:keys
             else
-                plan = Loc.T(markingHover >= 0 ? "markings.plan.line_start" : "markings.plan.line_pick"); // i18n:keys
+                plan = placeSnap != null && markingHover < 0 ? PointPlan(placeSnap) : Loc.T(markingHover >= 0 ? "markings.plan.line_start" : "markings.plan.line_pick"); // i18n:keys
+            if (dragging)
+                plan = markingDragPlan;
             mapCanvas.SetRoadPreview(shown, true, null, null, null);
-            markingOptions.ShowPlan(plan, false);
+            markingOptions.ShowPlan(plan, dragging && markingDragProblem);
         }
 
-        /// <summary>A click with the markings tool: picks anchors, draws a line between two, selects a line or another junction.</summary>
+        /// <summary>What a click would do on free carriageway: set a point, where it snaps to, or set it freely with Shift.</summary>
+        private static string PointPlan(OmsiMarkingSnap snap)
+        {
+            // A snap onto an anchor or point sets no point: the click takes that anchor.
+            if (snap.SnappedTo == "anchor")
+                return Loc.T("markings.plan.point_take");
+            return Loc.T("markings.plan.point_set", ("snapped", snap.SnappedTo != null ? "yes" : "no"), ("kind", MarkingSnapKind(snap)));
+        }
+
+        /// <summary>A click with the markings tool: picks anchors, sets points, draws a line between two anchors, selects a line or another junction.</summary>
         private void ClickMarking(double x, double y)
         {
             if (currentSummary == null)
                 return;
+            // Shift only turns the snapping off; a click within reach of an anchor or point still takes it.
+            var free = roadClickShift;
+            roadClickShift = false;
             var point = new OmsiMapPoint(x, y);
             roadPointer = point;
             RefreshMarkingTarget();
@@ -814,44 +922,18 @@ namespace OmsiMapEditor.UI
             var anchor = markingJunction != null && !markingOptions.ArrowKind.HasValue ? MarkingAnchorAt(point) : -1;
             if (anchor >= 0)
             {
-                markingSelected = -1;
-                markingArea = -1;
-                markingArrow = -1;
-                markingOptions.ShowLine(null, null);
-                if (markingOptions.AreaFill.HasValue)
-                {
-                    markingFrom = -1;
-                    ClickAreaCorner(anchor);
-                    return;
-                }
-                if (markingFrom < 0 || markingFrom == anchor)
-                {
-                    markingFrom = markingFrom == anchor ? -1 : anchor;
-                    UpdateMarkingPreview();
-                    SetStatusT(markingFrom >= 0 ? "markings.status.line_end" : "markings.status.let_go"); // i18n:keys
-                    return;
-                }
-                var line = new OmsiMarkingLine
-                {
-                    From = markingAnchors[markingFrom].Key, To = markingAnchors[anchor].Key, Style = markingOptions.Style, Curvature = markingOptions.Curvature
-                };
-                markingFrom = -1;
-                var lines = CopyMarkings();
-                lines.Add(line);
-                ApplyMarkings(lines, CopyAreas(), -1, Loc.T("markings.done.line_drawn", ("style", MarkingTexts.StyleInlineName(line.Style))));
+                ClickMarkingAnchor(anchor);
                 return;
             }
-            if (markingCorners.Count > 0)
-            {
-                SetStatusT("markings.status.area_next");
-                return;
-            }
-            var hit = markingJunction != null ? MarkingPieceAt(point) : -1;
+            // With a line or an area begun a click on the carriageway goes on with it; else it may select a line, an arrow or an area.
+            var begun = markingFrom >= 0 || markingCorners.Count > 0;
+            var hit = markingJunction != null && !begun ? MarkingPieceAt(point) : -1;
             if (hit >= 0)
             {
                 markingFrom = -1;
                 markingArea = -1;
                 markingArrow = -1;
+                markingPointKey = null;
                 markingPiece = hit;
                 markingSelected = markingPieces[hit].Line;
                 markingOptions.ShowLine(markingMade.Markings[markingSelected], markingPieces[hit]);
@@ -859,23 +941,33 @@ namespace OmsiMapEditor.UI
                 SetStatus(Loc.T("markings.status.line_selected", ("style", MarkingTexts.StyleInlineName(markingMade.Markings[markingSelected].Style))));
                 return;
             }
-            var arrowAt = markingJunction != null ? MarkingArrowAt(point) : -1;
+            var arrowAt = markingJunction != null && !begun ? MarkingArrowAt(point) : -1;
             if (arrowAt >= 0)
             {
                 SelectMarkingArrow(arrowAt);
                 return;
             }
-            var areaHit = markingJunction != null ? MarkingAreaAt(point) : -1;
+            var areaHit = markingJunction != null && !begun ? MarkingAreaAt(point) : -1;
             if (areaHit >= 0)
             {
                 markingFrom = -1;
                 markingSelected = -1;
                 markingPiece = -1;
                 markingArrow = -1;
+                markingPointKey = null;
                 markingArea = areaHit;
                 markingOptions.ShowArea(markingMade.Areas[areaHit]);
                 UpdateMarkingPreview();
                 SetStatus(Loc.T("markings.status.area_selected", ("fill", MarkingTexts.FillInlineName(markingMade.Areas[areaHit].Fill))));
+                return;
+            }
+            // Free carriageway: a point is set, unless something is selected, which the click lets go of first.
+            var somethingSelected = markingSelected >= 0 || markingArea >= 0 || markingArrow >= 0;
+            if (markingJunction != null && !markingOptions.ArrowKind.HasValue && !somethingSelected && PlaceMarkingPoint(point, free))
+                return;
+            if (markingCorners.Count > 0)
+            {
+                SetStatusT("markings.status.area_next");
                 return;
             }
             if (MadeJunctionAt(point, out var tile, out var record) && !ReferenceEquals(record, markingJunction))
@@ -888,10 +980,54 @@ namespace OmsiMapEditor.UI
             markingSelected = -1;
             markingArea = -1;
             markingArrow = -1;
+            markingPointKey = null;
             markingOptions.ShowLine(null, null);
             UpdateMarkingPreview();
             if (markingJunction == null && !(RoadPieceAt(point, out var pieceHere) && SayPieceLocked(pieceHere, "markings")))
                 SetStatusT("markings.status.only_made");
+        }
+
+        /// <summary>
+        /// A click on an anchor or a point: starts a line from it (a point is selected at the same time), ends the line begun at it, takes
+        /// it as the next corner of an area, or lets it go when it is the start already.
+        /// </summary>
+        private void ClickMarkingAnchor(int anchor)
+        {
+            markingSelected = -1;
+            markingArea = -1;
+            markingArrow = -1;
+            markingOptions.ShowLine(null, null);
+            var isPoint = markingAnchors[anchor].IsFree;
+            if (markingOptions.AreaFill.HasValue)
+            {
+                markingFrom = -1;
+                markingPointKey = null;
+                ClickAreaCorner(anchor);
+                return;
+            }
+            if (markingFrom < 0 || markingFrom == anchor)
+            {
+                markingFrom = markingFrom == anchor ? -1 : anchor;
+                markingPointKey = markingFrom >= 0 && isPoint ? markingAnchors[anchor].Key : null;
+                var point = markingPointKey != null ? MarkingPointOf(markingPointKey) : null;
+                if (point != null)
+                    markingOptions.ShowPoint(point);
+                UpdateMarkingPreview();
+                if (point != null)
+                    SetStatus(Loc.T("markings.status.point_selected", ("key", point.Key)));
+                else
+                    SetStatusT(markingFrom >= 0 ? "markings.status.line_end" : "markings.status.let_go"); // i18n:keys
+                return;
+            }
+            markingPointKey = null;
+            var line = new OmsiMarkingLine
+            {
+                From = markingAnchors[markingFrom].Key, To = markingAnchors[anchor].Key, Style = markingOptions.Style, Curvature = markingOptions.Curvature
+            };
+            markingFrom = -1;
+            var lines = CopyMarkings();
+            lines.Add(line);
+            ApplyMarkings(lines, CopyAreas(), -1, Loc.T("markings.done.line_drawn", ("style", MarkingTexts.StyleInlineName(line.Style))));
         }
 
         private List<OmsiMarkingLine> CopyMarkings()
@@ -906,6 +1042,11 @@ namespace OmsiMapEditor.UI
         {
             if (markingMade == null)
                 return;
+            if (markingPointKey != null)
+            {
+                DeleteSelectedMarkingPoint();
+                return;
+            }
             if (markingArrow >= 0)
             {
                 var keptArrows = CopyArrows();
@@ -961,6 +1102,24 @@ namespace OmsiMapEditor.UI
         private void ApplyMarkings(List<OmsiMarkingLine> lines, List<OmsiMarkingArea> areas, List<OmsiMarkingArrow> arrows, int select, string done,
             int selectArea = -1, int selectArrow = -1)
         {
+            // The points and the entries of the points line that could not be read stay as they are.
+            var set = new OmsiMarkingSet();
+            set.Lines.AddRange(lines);
+            set.Areas.AddRange(areas);
+            set.Arrows.AddRange(arrows);
+            set.Points.AddRange(markingSet.Points.ConvertAll(point => point.Copy()));
+            set.UnreadPointEntries.AddRange(markingSet.UnreadPointEntries);
+            ApplyMarkingSet(set, done, select, selectArea, selectArrow);
+        }
+
+        /// <summary>
+        /// Makes the junction again with a whole set of markings, the points too, as one undo step. <paramref name="selectPoint"/> is the
+        /// key of the point to keep selected (and take as the start of the next line); <paramref name="cornerKeys"/> the anchors of an
+        /// area being outlined, which stay chosen through the rebuild.
+        /// </summary>
+        private void ApplyMarkingSet(OmsiMarkingSet set, string done, int select = -1, int selectArea = -1, int selectArrow = -1, string selectPoint = null,
+            IList<string> cornerKeys = null)
+        {
             if (!CanEdit)
             {
                 SetStatus(ReadOnlyMessage("readonly.action.draw_markings"));
@@ -968,7 +1127,7 @@ namespace OmsiMapEditor.UI
             }
             var record = markingJunction;
             var made = markingMade;
-            double? pieceAt = markingPiece >= 0 ? markingPieces[markingPiece].Middle : (double?)null;
+            double? pieceAt = markingPiece >= 0 && markingPiece < markingPieces.Count ? markingPieces[markingPiece].Middle : (double?)null;
             var rebuild = OmsiJunctionRebuild.Prepare(currentSummary, Junctions(), made, markingTile, record);
             if (rebuild == null)
             {
@@ -986,7 +1145,7 @@ namespace OmsiMapEditor.UI
             string assetPath;
             try
             {
-                assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, made.Name, WithSignalReport(OmsiJunctionGenerator.Junction(turn.Arms, plain, "Mapforge " + made.Name, lines, areas, arrows, made.Connections, made.Signals, made.Points, made.UnreadPointEntries)));
+                assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, made.Name, WithSignalReport(OmsiJunctionGenerator.Junction(turn.Arms, plain, "Mapforge " + made.Name, set.Lines, set.Areas, set.Arrows, made.Connections, made.Signals, set.Points, set.UnreadPointEntries)));
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException)
             {
@@ -1021,7 +1180,21 @@ namespace OmsiMapEditor.UI
             markingSelected = -1;
             markingArea = -1;
             markingArrow = -1;
+            markingPointKey = null;
             TargetMarkingJunction(markingTile, record);
+            if (selectPoint != null && MarkingPointOf(selectPoint) != null)
+                SelectMarkingPoint(selectPoint);
+            if (cornerKeys != null)
+            {
+                markingCorners.Clear();
+                foreach (var key in cornerKeys)
+                {
+                    var corner = markingAnchors.FindIndex(candidate => candidate.Key == key);
+                    if (corner >= 0)
+                        markingCorners.Add(corner);
+                }
+                UpdateMarkingPreview();
+            }
             if (selectArea >= 0 && selectArea < markingMade.Areas.Count)
             {
                 markingArea = selectArea;
@@ -1055,6 +1228,7 @@ namespace OmsiMapEditor.UI
         /// For command-line checks: opens the markings tool on the selected junction and, unless the argument is "show", draws
         /// lines given as <c>from-to:style</c>, separated by commas, such as <c>1.0.1-2.0.1:laneline,0.1.0-0.1.1:stop</c>, and
         /// areas given as <c>area:fill:corner+corner+corner[:angle]</c>, such as <c>area:hatched:1.0.0+1.0.2+1.1.2+1.1.0</c>,
+        /// free points given as <c>point:arm:along:across[:place]</c>, <c>move:pN:arm:along:across[:place]</c> and <c>delpoint:pN</c>,
         /// and arrows given as <c>arrow:kind:from~to[:distance]</c>, such as <c>arrow:straightleft:1.1.0~1.1.1:2</c>. The
         /// status goes to the log as "Markings:".
         /// </summary>
@@ -1069,12 +1243,48 @@ namespace OmsiMapEditor.UI
                 SuggestMarkings();
             else if (markingJunction != null && !argument.StartsWith("show", StringComparison.OrdinalIgnoreCase))
             {
-                var lines = CopyMarkings();
-                var areas = CopyAreas();
-                var arrows = CopyArrows();
+                // The markings as they are, with their points, changed part by part and made again once.
+                var work = markingSet.Copy();
+                var lines = work.Lines;
+                var areas = work.Areas;
+                var arrows = work.Arrows;
+                int pointsSet = 0, pointsMoved = 0, pointsDeleted = 0;
                 foreach (var part in argument.Split(','))
                 {
                     var pieces = part.Split(':');
+                    // point:arm:along:across[:place] sets a point (its key goes to the log), move:pN:arm:along:across[:place] moves one, delpoint:pN deletes one.
+                    if (pieces.Length >= 4 && pieces[0].Trim() == "point" && int.TryParse(pieces[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var pointArm) &&
+                        TryNumber(pieces[2], out var pointAlong) && TryNumber(pieces[3], out var pointAcross))
+                    {
+                        var pointKey = work.NextPointKey();
+                        work.Points.Add(new OmsiMarkingPoint
+                        {
+                            Key = pointKey, Arm = pointArm, Along = pointAlong, Across = pointAcross,
+                            SnapPlace = pieces.Length > 4 && OmsiMarkingPlace.IsKey(pieces[4].Trim()) ? pieces[4].Trim() : null
+                        });
+                        Debug.Log("Marking point " + pointKey + " at arm " + pointArm + ", " + pointAlong.ToString("0.###", CultureInfo.InvariantCulture) + " m along, " +
+                                  pointAcross.ToString("0.###", CultureInfo.InvariantCulture) + " m across");
+                        pointsSet++;
+                        continue;
+                    }
+                    if (pieces.Length >= 5 && pieces[0].Trim() == "move" && work.Points.Find(candidate => candidate.Key == pieces[1].Trim()) is OmsiMarkingPoint moving &&
+                        int.TryParse(pieces[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var moveArm) && TryNumber(pieces[3], out var moveAlong) &&
+                        TryNumber(pieces[4], out var moveAcross))
+                    {
+                        moving.Arm = moveArm;
+                        moving.Along = moveAlong;
+                        moving.Across = moveAcross;
+                        moving.SnapPlace = pieces.Length > 5 && OmsiMarkingPlace.IsKey(pieces[5].Trim()) ? pieces[5].Trim() : null;
+                        pointsMoved++;
+                        continue;
+                    }
+                    if (pieces.Length == 2 && pieces[0].Trim() == "delpoint" && OmsiMarkingPoint.IsPointKey(pieces[1].Trim()))
+                    {
+                        var removal = work.RemovePoint(pieces[1].Trim());
+                        Debug.Log("Marking point " + pieces[1].Trim() + " deleted with " + removal.Lines + " lines and " + removal.Areas + " areas");
+                        pointsDeleted++;
+                        continue;
+                    }
                     if (pieces.Length >= 3 && pieces[0].Trim() == "area" && OmsiMarkingFillInfo.ByKey(pieces[1].Trim()) is OmsiMarkingFillInfo fill)
                     {
                         var area = new OmsiMarkingArea { Fill = fill.Fill };
@@ -1104,8 +1314,11 @@ namespace OmsiMapEditor.UI
                     var style = pieces.Length > 1 ? OmsiMarkingStyleInfo.ByKey(pieces[1]) : null;
                     lines.Add(new OmsiMarkingLine { From = ends[0].Trim(), To = ends[1].Trim(), Style = style?.Style ?? markingOptions.Style });
                 }
-                ApplyMarkings(lines, areas, arrows, -1, Loc.T("markings.done.cli", ("lines", lines.Count - markingMade.Markings.Count), ("areas", areas.Count - markingMade.Areas.Count),
-                    ("arrows", arrows.Count - markingMade.Arrows.Count)));
+                ApplyMarkingSet(work, pointsSet + pointsMoved + pointsDeleted > 0
+                    ? Loc.T("markings.done.cli_points", ("lines", lines.Count - markingMade.Markings.Count), ("areas", areas.Count - markingMade.Areas.Count),
+                        ("arrows", arrows.Count - markingMade.Arrows.Count), ("set", pointsSet), ("moved", pointsMoved), ("deleted", pointsDeleted))
+                    : Loc.T("markings.done.cli", ("lines", lines.Count - markingMade.Markings.Count), ("areas", areas.Count - markingMade.Areas.Count),
+                        ("arrows", arrows.Count - markingMade.Arrows.Count)));
             }
             // Then the menu as a click would leave it: "choose:key" picks a marking, "select:line|area|arrow:n" selects one.
             foreach (var part in argument.Split(','))
@@ -1134,6 +1347,8 @@ namespace OmsiMapEditor.UI
                     }
                     else if (pieces[1] == "arrow" && index < markingMade.Arrows.Count)
                         SelectMarkingArrow(index);
+                    else if (pieces[1] == "point" && index < markingSet.Points.Count)
+                        SelectMarkingPoint(markingSet.Points[index].Key);
                     UpdateMarkingPreview();
                 }
             }
@@ -1143,8 +1358,9 @@ namespace OmsiMapEditor.UI
         /// <summary>Esc with the markings tool: lets go of the anchor or the area begun, then of the selected line or area, then leaves the tool.</summary>
         private void EscapeMarking()
         {
-            if (markingFrom >= 0 || markingSelected >= 0 || markingCorners.Count > 0 || markingArea >= 0 || markingArrow >= 0)
+            if (markingFrom >= 0 || markingSelected >= 0 || markingCorners.Count > 0 || markingArea >= 0 || markingArrow >= 0 || markingPointKey != null)
             {
+                markingPointKey = null;
                 markingFrom = -1;
                 markingSelected = -1;
                 markingPiece = -1;

@@ -588,6 +588,7 @@ namespace OmsiMapEditor.UI
                     OnToolPointerMoved();
                 };
                 mapCanvas.RoadReleased += OnToolReleased;
+                WireMarkingPointEvents();
                 mapCanvas.RoadClicked += OnToolClicked;
                 mapCanvas.SplineEndDragStarted += handle =>
                 {
@@ -788,6 +789,7 @@ namespace OmsiMapEditor.UI
 
             // Shortcuts work anywhere except inside a text field, which keeps its own text undo and Delete key.
             root.RegisterCallback<KeyDownEvent>(OnShortcut, TrickleDown.TrickleDown);
+            WireMarkingShiftKeys(root);
             RegisterContextMenuNavigation(root);
             AttachModalGuard(root);
             EditorShellFocusRing.Attach(root);
@@ -1402,6 +1404,9 @@ namespace OmsiMapEditor.UI
             var markingArgument = Argument("-markings", 1);
             if (markingArgument != null)
                 RunMarkingArgument(markingArgument);
+            // -markingClick weltX weltY [shift] and -markingDrag pN weltX weltY [shift] [cancel] click and drag in the markings tool (free points).
+            if (Array.IndexOf(args, "-markingClick") >= 0 || Array.IndexOf(args, "-markingDrag") >= 0 || Array.IndexOf(args, "-markingHover") >= 0 || Array.IndexOf(args, "-markingUndo") >= 0)
+                RunMarkingClickArguments(args);
 
             // -priorities [n ...] opens the traffic rules tool on the selected junction and clicks the signs given (ADR 047).
             var priorityAt = Array.IndexOf(args, "-priorities");
@@ -7179,7 +7184,7 @@ namespace OmsiMapEditor.UI
                         ChangeSelectedRow(null);
                     evt.StopPropagation();
                 }
-                else if (evt.keyCode == KeyCode.Delete && activeTool == EditorTool.Markings && (markingSelected >= 0 || markingArea >= 0 || markingArrow >= 0))
+                else if (evt.keyCode == KeyCode.Delete && activeTool == EditorTool.Markings && (markingSelected >= 0 || markingArea >= 0 || markingArrow >= 0 || markingPointKey != null))
                 {
                     DeleteSelectedMarking();
                     evt.StopPropagation();
