@@ -53,6 +53,8 @@ Mündungstextur und Nahtkorrektur (ADR 106, M1 Schritt 5, Ergänzungen vom 28. N
 
 Rahmen für Fahrbahnmarkierungen (ADR 044, Nachtrag „Mündungsdetails, Schritt 1“, E1): `IOmsiMarkingFrame` (`OmsiMarkingFrames.cs`, `Editor.OMSI`, ohne Unity) liefert Arme, Ankerpunkte, Wege und Oberflächenhöhen; `OmsiJunctionMarkingFrame` ist die Sternkreuzung und ändert das bisherige Verhalten nicht. Der Rahmen ist die gemeinsame Grundlage für Sternkreuzung und künftig Straßenstück.
 
+Freie Markierungspunkte (ADR 044 und 106, Nachtrag „Mündungsdetails, Schritt 1“, E2): `OmsiMarkingPoints.cs` (`Editor.OMSI`, ohne Unity) hält `OmsiMarkingPoint` (Schlüssel `p<Zahl>`, Arm, Abstand entlang und quer, optional `SnapIndex`) und `OmsiMarkingSet`, das Linien, Flächen, Pfeile und Punkte samt unlesbarer `p`-Einträge liest und schreibt. Die Sternkreuzung speichert sie in `MapWorks marking points:`, das Straßenstück in `MapWorks piece marking points:`; Zeilen entstehen nur bei Inhalt. Punkte am Rahmen über `Place` (Höhe aus `SurfaceHeight`, sonst vom nächsten Anker des Arms). Linien mit Punktende sind gerade und haben keine Schnittpunkt-Anker.
+
 Pfade eines Straßenstücks (ADR 106, M1 Schritt 6): `OmsiRoadPiecePaths.Build` (`OMSI/OmsiRoadPiecePaths.cs`, ohne Unity) baut aus Layout und beiden Profilen die `[path]`s im Objektrahmen.
 - Hauptspuren: Bögen R − t mit Steigung aus `SurfaceHeight`, immer an beiden Ecken geteilt, unabhängig von den Abbiegern (Mindestteil 2 cm).
 - Abbieger: zwei Bögen vom Teilungspunkt zur Armspur am Armbeginn, Blinker ab 30°, keine über einen erhöhten Mittelstreifen.

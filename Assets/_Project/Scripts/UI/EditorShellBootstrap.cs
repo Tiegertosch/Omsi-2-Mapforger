@@ -3292,7 +3292,8 @@ namespace OmsiMapEditor.UI
             {
                 // The markings, areas and arrows go along; their anchors are named by arm, so they follow the turned arm.
                 var made = OmsiJunctionGenerator.Junction(turn.Arms, plain, "Mapforge " + rebuild.Made.Name, rebuild.Made.Markings, rebuild.Made.Areas,
-                    rebuild.Made.Arrows, rebuild.Made.Connections, rebuild.Made.Signals);
+                    rebuild.Made.Arrows, rebuild.Made.Connections, rebuild.Made.Signals,
+                    points: rebuild.Made.Points, unreadPointEntries: rebuild.Made.UnreadPointEntries);
                 WithSignalReport(made);
                 assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, rebuild.Made.Name, made);
             }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -587,6 +588,9 @@ namespace OmsiMapEditor.Tests
             public int ArmCount => junction.ArmCount;
             public IReadOnlyList<OmsiMarkingAnchor> ArmAnchors => junction.ArmAnchors;
 
+            public bool Place(int arm, double along, double across, out double x, out double y, out double inwardDegrees) =>
+                junction.Place(arm, along, across, out x, out y, out inwardDegrees);
+
             public List<double[]> Route(OmsiMarkingAnchor from, OmsiMarkingAnchor to)
             {
                 if (from.IsCrossing || to.IsCrossing || from.Arm + to.Arm != 3 || from.Arm == to.Arm)
@@ -713,6 +717,10 @@ namespace OmsiMapEditor.Tests
 
             public int ArmCount => junction.ArmCount;
             public IReadOnlyList<OmsiMarkingAnchor> ArmAnchors => junction.ArmAnchors;
+
+            public bool Place(int arm, double along, double across, out double x, out double y, out double inwardDegrees) =>
+                junction.Place(arm, along, across, out x, out y, out inwardDegrees);
+
             public List<double[]> Route(OmsiMarkingAnchor from, OmsiMarkingAnchor to) => route;
             public double? SurfaceHeight(double x, double y) => null;
             public bool RunsIn(OmsiMarkingAnchor from, OmsiMarkingAnchor to) => junction.RunsIn(from, to);
@@ -855,6 +863,450 @@ namespace OmsiMapEditor.Tests
                 Assert.AreEqual(expected[each.Key][0], Sha256(each.Value.Model), each.Key + ": model.x");
                 Assert.AreEqual(expected[each.Key][1], Sha256(each.Value.Sco), each.Key + ": .sco");
             }
+        }
+
+        private static OmsiGeneratedJunction ReadBack(OmsiGeneratedObject made)
+        {
+            return OmsiGeneratedJunction.Parse(@"Sceneryobjects\Mapforge\Test\Points\Points.sco", OmsiTextFile.Encode(made.Sco, OmsiTextEncoding.Windows1252),
+                path => OmsiSplineProfile.Parse(Encoding.ASCII.GetBytes(Profile), path));
+        }
+
+        [Test]
+        public void MarkingPointsAreReadAndWrittenBackByteForByteKeepingUnreadEntries()
+        {
+            const string pointsLine = "MapWorks marking points: p0 2 1.5 -1.75; p1 0 12 3.2 @3; p7 one 2 3";
+            var sco = "Made by OMSI MapWorks: a junction of 3 arms.\r\nMapWorks markings: p0-1.0.1 boundary 0\r\n" + pointsLine + "\r\n";
+
+            var set = OmsiMarkingSet.Read(sco, OmsiMarkingPrefixes.Junction);
+
+            Assert.AreEqual(2, set.Points.Count);
+            Assert.AreEqual("p0", set.Points[0].Key);
+            Assert.AreEqual(2, set.Points[0].Arm);
+            Assert.AreEqual(1.5, set.Points[0].Along, 1e-12);
+            Assert.AreEqual(-1.75, set.Points[0].Across, 1e-12);
+            Assert.IsNull(set.Points[0].SnapIndex);
+            Assert.AreEqual(3, set.Points[1].SnapIndex);
+            CollectionAssert.AreEqual(new[] { "p7 one 2 3" }, set.UnreadPointEntries);
+            Assert.AreEqual("p0", set.Lines.Single().From);
+            CollectionAssert.AreEqual(new[] { "MapWorks markings: p0-1.0.1 boundary 0", pointsLine }, set.WriteLines(OmsiMarkingPrefixes.Junction));
+            // A copy writes the same, and the prefixes of road pieces neither read nor write the junction's lines.
+            CollectionAssert.AreEqual(set.WriteLines(OmsiMarkingPrefixes.Junction), set.Copy().WriteLines(OmsiMarkingPrefixes.Junction));
+            Assert.IsTrue(OmsiMarkingSet.Read(sco, OmsiMarkingPrefixes.Piece).IsEmpty);
+            var piece = set.WriteLines(OmsiMarkingPrefixes.Piece);
+            Assert.AreEqual("MapWorks piece marking points: p0 2 1.5 -1.75; p1 0 12 3.2 @3; p7 one 2 3", piece[1]);
+            CollectionAssert.AreEqual(piece, OmsiMarkingSet.Read(string.Join("\r\n", piece), OmsiMarkingPrefixes.Piece).WriteLines(OmsiMarkingPrefixes.Piece));
+            Assert.IsTrue(OmsiMarkingSet.Read(string.Join("\r\n", piece), OmsiMarkingPrefixes.Junction).IsEmpty);
+
+            // Entries that do not read as points, and a second point with a key taken, stay word for word.
+            var odd = OmsiMarkingSet.Read("MapWorks marking points: p1 0 1 2;  q2 0 1 2 ; p3 0 1; p4 -1 1 2; p5 0 1 2 3; p6 0 1 2 @x; p1 1 1 1", OmsiMarkingPrefixes.Junction);
+            Assert.AreEqual("p1", odd.Points.Single().Key);
+            CollectionAssert.AreEqual(new[] { "q2 0 1 2", "p3 0 1", "p4 -1 1 2", "p5 0 1 2 3", "p6 0 1 2 @x", "p1 1 1 1" }, odd.UnreadPointEntries);
+
+            // Metres are kept to the millimetre.
+            var rounded = new OmsiMarkingSet();
+            rounded.Points.Add(new OmsiMarkingPoint { Key = "p0", Arm = 1, Along = 1.23449, Across = -0.0004 });
+            Assert.AreEqual("MapWorks marking points: p0 1 1.234 0", rounded.WriteLines(OmsiMarkingPrefixes.Junction).Single());
+
+            // Through the junction's .sco and back, and made again from what was read, nothing changes.
+            var made = OmsiJunctionGenerator.Junction(Tee(), null, "Points", set.Lines, points: set.Points, unreadPointEntries: set.UnreadPointEntries);
+            StringAssert.Contains("\r\n" + pointsLine + "\r\n", made.Sco);
+            var back = ReadBack(made);
+            CollectionAssert.AreEqual(set.WriteLines(OmsiMarkingPrefixes.Junction), back.MarkingSet().WriteLines(OmsiMarkingPrefixes.Junction));
+            var again = OmsiJunctionGenerator.Junction(back.Arms, null, "Points", back.Markings, back.Areas, back.Arrows, back.Connections, back.Signals, back.Points,
+                back.UnreadPointEntries);
+            Assert.AreEqual(made.Sco, again.Sco);
+            Assert.AreEqual(made.Model, again.Model);
+        }
+
+        [Test]
+        public void AJunctionWithoutPointsIsWrittenAsBefore()
+        {
+            var lines = new List<OmsiMarkingLine> { new OmsiMarkingLine { From = "1.0.1", To = "2.0.1", Style = OmsiMarkingStyle.LaneLine } };
+
+            var plain = OmsiJunctionGenerator.Junction(Tee(), null, "Plain", lines);
+            var empty = OmsiJunctionGenerator.Junction(Tee(), null, "Plain", lines, points: new List<OmsiMarkingPoint>(), unreadPointEntries: new List<string>());
+
+            Assert.AreEqual(plain.Sco, empty.Sco);
+            Assert.AreEqual(plain.Model, empty.Model);
+            StringAssert.DoesNotContain("marking points", plain.Sco);
+            var back = ReadBack(plain);
+            Assert.AreEqual(0, back.Points.Count);
+            Assert.AreEqual(0, back.UnreadPointEntries.Count);
+
+            // Points alone draw nothing; they only add their line to the .sco.
+            var onlyPoint = OmsiJunctionGenerator.Junction(Tee(), null, "Plain", lines, points: new[] { new OmsiMarkingPoint { Key = "p0", Arm = 0, Along = 1, Across = 0 } });
+            Assert.AreEqual(plain.Model, onlyPoint.Model);
+            Assert.AreEqual(plain.Sco.Replace("MapWorks markings: 1.0.1-2.0.1 laneline auto\r\n", "MapWorks markings: 1.0.1-2.0.1 laneline auto\r\nMapWorks marking points: p0 0 1 0\r\n"),
+                onlyPoint.Sco);
+        }
+
+        [Test]
+        public void LinesFromFreePointsRunStraightAndFallIntoPiecesWithoutMakingCrossingAnchors()
+        {
+            var frame = new OmsiJunctionMarkingFrame(OmsiJunctionLayout.Build(Tee(), null));
+            var set = new OmsiMarkingSet();
+            set.Points.Add(new OmsiMarkingPoint { Key = "p0", Arm = 0, Along = 2.0, Across = 0.0 });
+            set.Points.Add(new OmsiMarkingPoint { Key = "p1", Arm = 0, Along = -14.0, Across = 0.0 });
+            set.Points.Add(new OmsiMarkingPoint { Key = "p2", Arm = 1, Along = 1.0, Across = 1.5 });
+            var through = new OmsiMarkingLine { From = "1.0.1", To = "2.0.1", Style = OmsiMarkingStyle.LaneBoundary };
+            var down = new OmsiMarkingLine { From = "p0", To = "p1", Style = OmsiMarkingStyle.LaneBoundary };
+            // Between two arms, which would make a curve between arm anchors.
+            var corner = new OmsiMarkingLine { From = "p2", To = "0.0.2", Style = OmsiMarkingStyle.LaneBoundary };
+            set.Lines.AddRange(new[] { through, down, corner });
+
+            var anchors = OmsiJunctionMarkings.AllAnchors(frame, set);
+
+            // The points follow the arm anchors as anchors of their own, on the carriageway of their arm.
+            CollectionAssert.AreEqual(frame.ArmAnchors.Select(anchor => anchor.Key).Concat(new[] { "p0", "p1", "p2" }), anchors.Select(anchor => anchor.Key));
+            var p0 = anchors.Single(anchor => anchor.Key == "p0");
+            Assert.IsTrue(p0.IsFree);
+            Assert.AreEqual("point", p0.Kind);
+            Assert.AreEqual(0, p0.Arm);
+            Assert.AreEqual(-1, p0.Row);
+            Assert.AreEqual(-1, p0.Index);
+            Assert.AreEqual(0.0, p0.X, 1e-9);
+            Assert.AreEqual(12.0, p0.Y, 1e-9);
+            Assert.AreEqual(0.1, p0.Height, 1e-12);
+            Assert.AreEqual(180.0, p0.InwardDegrees, 1e-9);
+            // Leaving east, right of the axis lies south.
+            var p2 = anchors.Single(anchor => anchor.Key == "p2");
+            Assert.AreEqual(11.0, p2.X, 1e-9);
+            Assert.AreEqual(-1.5, p2.Y, 1e-9);
+            Assert.AreEqual(1.5, p2.Lateral, 1e-12);
+
+            // Straight, from one end to the other, though the second runs between two arms.
+            var downPath = OmsiJunctionMarkings.Path(frame, anchors, down);
+            Assert.AreEqual(2, downPath.Count);
+            CollectionAssert.AreEqual(new[] { 0.0, 12.0, 0.1, 0.0, -4.0, 0.1 }, downPath.SelectMany(point => point).Select(value => Math.Round(value, 9)));
+            var cornerPath = OmsiJunctionMarkings.Path(frame, anchors, corner);
+            Assert.AreEqual(2, cornerPath.Count);
+            Assert.AreEqual(4.0, cornerPath[1][0], 1e-9);
+            Assert.AreEqual(12.0, cornerPath[1][1], 1e-9);
+
+            // Both cross the line through, but give no anchors there; all three still fall into pieces where they cross.
+            Assert.IsFalse(anchors.Any(anchor => anchor.IsCrossing));
+            var pieces = OmsiJunctionMarkings.Pieces(frame, anchors, set.Lines);
+            Assert.AreEqual(3, pieces.Count(piece => piece.Line == 0));
+            Assert.AreEqual(2, pieces.Count(piece => piece.Line == 1));
+            Assert.AreEqual(2, pieces.Count(piece => piece.Line == 2));
+            // A line between arm anchors across the line through does give one.
+            var crossingLine = new OmsiMarkingLine { From = "0.0.0", To = "1.0.2", Style = OmsiMarkingStyle.LaneBoundary };
+            Assert.AreEqual(1, OmsiJunctionMarkings.AllAnchors(frame, new List<OmsiMarkingLine> { through, crossingLine }).Count(anchor => anchor.IsCrossing));
+
+            // Built in, the strips of the line down lie along x = 0, from the north arm into the junction.
+            var meshes = new List<OmsiGeneratedMesh>();
+            OmsiJunctionMarkings.AddMeshes(frame, set, meshes);
+            var mesh = meshes.Single();
+            Assert.IsTrue(Enumerable.Range(0, mesh.Positions.Count / 3).Any(index =>
+                Math.Abs(mesh.Positions[index * 3]) < 0.1 && Math.Abs(mesh.Positions[index * 3 + 2] - 12.0) < 1e-6));
+            Assert.IsTrue(Enumerable.Range(0, mesh.Positions.Count / 3).Any(index =>
+                Math.Abs(mesh.Positions[index * 3]) < 0.1 && Math.Abs(mesh.Positions[index * 3 + 2] + 4.0) < 1e-6));
+
+            // A frame's own route between the arms is not taken from a point, but its surface is.
+            var sloped = new SlopedFrame(OmsiJunctionLayout.Build(Tee(), null));
+            var west = new OmsiMarkingLine { From = "p2", To = "2.0.1", Style = OmsiMarkingStyle.LaneBoundary };
+            var slopedAnchors = OmsiJunctionMarkings.AllAnchors(sloped, set);
+            Assert.AreEqual(0.1 + 0.05 * 11.0, slopedAnchors.Single(anchor => anchor.Key == "p2").Height, 1e-12);
+            var westPath = OmsiJunctionMarkings.Path(sloped, slopedAnchors, west);
+            Assert.AreEqual(2, westPath.Count);
+            Assert.IsFalse(sloped.Routes.Keys.Any(key => key.Contains("p")));
+            foreach (var point in westPath)
+                Assert.AreEqual(0.1 + 0.05 * point[0], point[2], 1e-12);
+        }
+
+        [Test]
+        public void TurningAnArmTakesItsPointsAlong()
+        {
+            var lines = new List<OmsiMarkingLine> { new OmsiMarkingLine { From = "p0", To = "0.0.1", Style = OmsiMarkingStyle.LaneBoundary } };
+            var points = new List<OmsiMarkingPoint> { new OmsiMarkingPoint { Key = "p0", Arm = 1, Along = 2.0, Across = 1.5, SnapIndex = 2 } };
+            var made = ReadBack(OmsiJunctionGenerator.Junction(Tee(), null, "Turn", lines, points: points));
+            var before = OmsiJunctionMarkings.PointAnchors(new OmsiJunctionMarkingFrame(OmsiJunctionLayout.Build(made.Arms, null)), made.Points).Single();
+
+            // The arms as OmsiJunctionRebuild.PlanTurn makes them, the east arm turned to 60°, and the junction made again with what it read.
+            var turned = made.Arms.Select((arm, index) => new OmsiJunctionArm
+            {
+                HeadingDegrees = index == 1 ? 60.0 : arm.HeadingDegrees, ProfilePath = arm.ProfilePath, Profile = arm.Profile, Main = arm.Main, Mirrored = arm.Mirrored
+            }).ToList();
+            var again = ReadBack(OmsiJunctionGenerator.Junction(turned, null, "Turn", made.Markings, made.Areas, made.Arrows, made.Connections, made.Signals, made.Points,
+                made.UnreadPointEntries));
+
+            var point = again.Points.Single();
+            Assert.AreEqual("p0", point.Key);
+            Assert.AreEqual(1, point.Arm);
+            Assert.AreEqual(2.0, point.Along, 1e-12);
+            Assert.AreEqual(1.5, point.Across, 1e-12);
+            Assert.AreEqual(2, point.SnapIndex);
+            var layout = OmsiJunctionLayout.Build(again.Arms, null);
+            var arm = layout.Arms[1];
+            Assert.AreEqual(60.0, arm.HeadingDegrees, 1e-9);
+            var frame = new OmsiJunctionMarkingFrame(layout);
+            var after = OmsiJunctionMarkings.PointAnchors(frame, again.Points).Single();
+            var radians = 60.0 * Math.PI / 180.0;
+            Assert.AreEqual(Math.Sin(radians) * (arm.Mouth + 2.0) + Math.Cos(radians) * 1.5, after.X, 1e-9);
+            Assert.AreEqual(Math.Cos(radians) * (arm.Mouth + 2.0) - Math.Sin(radians) * 1.5, after.Y, 1e-9);
+            Assert.AreEqual(240.0, after.InwardDegrees, 1e-9);
+            // It turned with the arm: the same distance from the arm's mouth on its axis, 30° further round.
+            Assert.AreEqual(Math.Atan2(before.X, before.Y) - Math.Atan2(after.X, after.Y), 30.0 * Math.PI / 180.0, 0.2);
+            Assert.Greater(Math.Abs(after.X - before.X) + Math.Abs(after.Y - before.Y), 1.0);
+            // Its line is still drawn from it.
+            Assert.IsNotNull(OmsiJunctionMarkings.Path(frame, OmsiJunctionMarkings.AllAnchors(frame, again.MarkingSet()), again.Markings.Single()));
+        }
+
+        [Test]
+        public void RemovingAPointTakesItsLinesAndAreasAndNewPointsCountOn()
+        {
+            Assert.IsTrue(OmsiMarkingPoint.IsPointKey("p0"));
+            Assert.IsTrue(OmsiMarkingPoint.IsPointKey("p12"));
+            foreach (var key in new[] { null, "", "p", "P1", "p1a", "p-1", "p 1", "x0", "0.0.1", "pp1" })
+                Assert.IsFalse(OmsiMarkingPoint.IsPointKey(key), key ?? "null");
+
+            var set = new OmsiMarkingSet();
+            Assert.IsTrue(set.IsEmpty);
+            Assert.AreEqual("p0", set.NextPointKey());
+            set.Points.Add(new OmsiMarkingPoint { Key = "p0", Arm = 0, Along = 1, Across = 0 });
+            set.Points.Add(new OmsiMarkingPoint { Key = "p3", Arm = 1, Along = 1, Across = 0 });
+            Assert.IsFalse(set.IsEmpty);
+            Assert.AreEqual("p4", set.NextPointKey());
+            set.UnreadPointEntries.Add("p9 bad");
+            Assert.AreEqual("p10", set.NextPointKey());
+            set.UnreadPointEntries.Clear();
+
+            var crossing = "x0.0.0~1.0.2~1.0.1~2.0.1~0";
+            set.Lines.AddRange(new[]
+            {
+                new OmsiMarkingLine { From = "p0", To = "1.0.1" }, new OmsiMarkingLine { From = "2.0.1", To = "p0" }, new OmsiMarkingLine { From = "p3", To = "1.0.0" },
+                new OmsiMarkingLine { From = "1.0.1", To = "2.0.1" }, new OmsiMarkingLine { From = "0.0.0", To = "1.0.2" }, new OmsiMarkingLine { From = crossing, To = "0.0.1" },
+                new OmsiMarkingLine { From = "x10.0.1~2.0.1~0.0.0~1.0.2~0", To = "0.0.1" }
+            });
+            var atPoint = new OmsiMarkingArea();
+            atPoint.Corners.AddRange(new[] { "p0", "1.0.0", "1.1.0" });
+            var atCrossing = new OmsiMarkingArea();
+            atCrossing.Corners.AddRange(new[] { crossing, "0.0.1", "1.0.1" });
+            var plain = new OmsiMarkingArea();
+            plain.Corners.AddRange(new[] { "1.0.0", "1.0.2", "1.1.2" });
+            set.Areas.AddRange(new[] { atPoint, atCrossing, plain });
+            set.Arrows.Add(new OmsiMarkingArrow { From = "1.1.0", To = "1.1.1" });
+            var copy = set.Copy();
+
+            var removal = set.RemovePoint("p0");
+
+            Assert.AreEqual(2, removal.Lines);
+            Assert.AreEqual(1, removal.Areas);
+            Assert.AreEqual(0, removal.Arrows);
+            Assert.AreEqual("p3", set.Points.Single().Key);
+            Assert.AreEqual(5, set.Lines.Count);
+            Assert.IsFalse(set.Lines.Any(line => line.From == "p0" || line.To == "p0"));
+            CollectionAssert.AreEqual(new[] { atCrossing, plain }, set.Areas);
+            Assert.AreEqual("p4", set.NextPointKey());
+            // The copy is its own.
+            Assert.AreEqual(2, copy.Points.Count);
+            Assert.AreEqual(7, copy.Lines.Count);
+            Assert.AreEqual(3, copy.Areas.Count);
+
+            // Taking out a line takes the line and area from its crossing, not those of another line's, and keeps the points.
+            var line = set.Lines.FindIndex(each => each.From == "1.0.1" && each.To == "2.0.1");
+            var lineRemoval = set.RemoveLine(line);
+            Assert.AreEqual(2, lineRemoval.Lines);
+            Assert.AreEqual(1, lineRemoval.Areas);
+            Assert.AreEqual(3, set.Lines.Count);
+            Assert.IsTrue(set.Lines.Any(each => each.From.StartsWith("x10.", StringComparison.Ordinal)));
+            CollectionAssert.AreEqual(new[] { plain }, set.Areas);
+            Assert.AreEqual(1, set.Points.Count);
+            Assert.Throws<ArgumentOutOfRangeException>(() => set.RemoveLine(3));
+        }
+
+        [Test]
+        public void NewPointsCountOnPastPointKeysTheLinesAreasAndArrowsNameWithoutTheirPoint()
+        {
+            // A line left from a point that is gone, as an older MapWorks may leave it, must not end at the next new point.
+            var lines = new OmsiMarkingSet();
+            lines.Lines.Add(new OmsiMarkingLine { From = "1.0.1", To = "p2" });
+            Assert.AreEqual("p3", lines.NextPointKey());
+            lines.Lines.Add(new OmsiMarkingLine { From = "p5", To = "0.0.1" });
+            Assert.AreEqual("p6", lines.NextPointKey());
+
+            var areas = new OmsiMarkingSet();
+            var area = new OmsiMarkingArea();
+            area.Corners.AddRange(new[] { "1.0.0", "p4", "1.1.0" });
+            areas.Areas.Add(area);
+            Assert.AreEqual("p5", areas.NextPointKey());
+
+            var arrows = new OmsiMarkingSet();
+            arrows.Arrows.Add(new OmsiMarkingArrow { From = "1.1.0", To = "p8" });
+            Assert.AreEqual("p9", arrows.NextPointKey());
+            arrows.Arrows.Add(new OmsiMarkingArrow { From = "p11", To = "1.1.1" });
+            Assert.AreEqual("p12", arrows.NextPointKey());
+
+            // Other keys, crossings and keys with leading zeros count for nothing.
+            var others = new OmsiMarkingSet();
+            others.Lines.Add(new OmsiMarkingLine { From = "x0.0.0~1.0.2~1.0.1~2.0.1~7", To = "p007" });
+            Assert.AreEqual("p0", others.NextPointKey());
+        }
+
+        [Test]
+        public void RemovingAPointRefusesOtherKeysAndTakesItsArrowsAndUnreadEntriesUnderItsKey()
+        {
+            var set = new OmsiMarkingSet();
+            set.Points.Add(new OmsiMarkingPoint { Key = "p0", Arm = 0, Along = 1, Across = 0 });
+            set.Lines.Add(new OmsiMarkingLine { From = "1.0.1", To = "2.0.1" });
+            set.Lines.Add(new OmsiMarkingLine { From = "1.0.1", To = "p0" });
+            set.Arrows.Add(new OmsiMarkingArrow { From = "p0", To = "1.1.1" });
+            set.Arrows.Add(new OmsiMarkingArrow { From = "1.1.0", To = "1.1.1" });
+            set.UnreadPointEntries.AddRange(new[] { "p0 1 2 3 @x", "p0", "p01 1 2 3", "p0x 1", "p1 one 2 3" });
+
+            // An arm anchor's key would take every line at the anchor.
+            foreach (var key in new[] { "1.0.1", "x0.0.0~1.0.2~1.0.1~2.0.1~0", "p007", "", "P0" })
+                Assert.Throws<ArgumentException>(() => set.RemovePoint(key), key);
+            Assert.AreEqual(2, set.Lines.Count);
+            Assert.AreEqual(2, set.Arrows.Count);
+            Assert.AreEqual(5, set.UnreadPointEntries.Count);
+
+            var removal = set.RemovePoint("p0");
+
+            Assert.AreEqual(1, removal.Lines);
+            Assert.AreEqual(0, removal.Areas);
+            Assert.AreEqual(1, removal.Arrows);
+            Assert.AreEqual(0, set.Points.Count);
+            Assert.AreEqual("1.1.0", set.Arrows.Single().From);
+            CollectionAssert.AreEqual(new[] { "p01 1 2 3", "p0x 1", "p1 one 2 3" }, set.UnreadPointEntries);
+
+            // A point kept twice in the file is gone for good once removed: its second entry does not come back on reading.
+            var twice = OmsiMarkingSet.Read("MapWorks marking points: p0 0 1 2; p0 1 1 1; p1 0 3 0", OmsiMarkingPrefixes.Junction);
+            CollectionAssert.AreEqual(new[] { "p0 1 1 1" }, twice.UnreadPointEntries);
+            twice.RemovePoint("p0");
+            var written = twice.WriteLines(OmsiMarkingPrefixes.Junction);
+            CollectionAssert.AreEqual(new[] { "MapWorks marking points: p1 0 3 0" }, written);
+            var again = OmsiMarkingSet.Read(string.Join("\r\n", written), OmsiMarkingPrefixes.Junction);
+            Assert.AreEqual("p1", again.Points.Single().Key);
+            Assert.AreEqual(0, again.UnreadPointEntries.Count);
+        }
+
+        [Test]
+        public void EveryPointsLineIsReadAndOddEntriesStayWordForWord()
+        {
+            var sco = string.Join("\r\n",
+                "Made by OMSI MapWorks: a junction of 3 arms.",
+                "MapWorks markings: p0-1.0.1 boundary 0",
+                "MapWorks marking areas: hatched 45 p0,1.0.0,1.1.0",
+                "MapWorks marking points: p0 0 1 2; p1 1 2.5 -1;",
+                "MapWorks piece marking points: p9 0 1 2",
+                "MapWorks marking points: p2 2 3 4 @1; p1 0 0 0; p3 0  1 2; p4\t0 1 2; p5 0 1,5 2; p007 0 1 2;",
+                "");
+
+            var set = OmsiMarkingSet.Read(sco, OmsiMarkingPrefixes.Junction);
+
+            // Both lines, keys unique across them; the road piece's line and the other marking lines are not points.
+            CollectionAssert.AreEqual(new[] { "p0", "p1", "p2" }, set.Points.Select(point => point.Key));
+            Assert.AreEqual(2.5, set.Points[1].Along, 1e-12);
+            Assert.AreEqual(1, set.Points[2].SnapIndex);
+            CollectionAssert.AreEqual(new[] { "p1 0 0 0", "p3 0  1 2", "p4\t0 1 2", "p5 0 1,5 2", "p007 0 1 2" }, set.UnreadPointEntries);
+            Assert.AreEqual(1, set.Lines.Count);
+            Assert.AreEqual(1, set.Areas.Count);
+
+            // Written back as one line, with the odd entries as they were; that line reads the same again.
+            var expected = "MapWorks marking points: p0 0 1 2; p1 1 2.5 -1; p2 2 3 4 @1; p1 0 0 0; p3 0  1 2; p4\t0 1 2; p5 0 1,5 2; p007 0 1 2";
+            var written = set.WriteLines(OmsiMarkingPrefixes.Junction);
+            Assert.AreEqual(expected, written.Last());
+            Assert.AreEqual(1, written.Count(line => line.StartsWith("MapWorks marking points:", StringComparison.Ordinal)));
+            var again = OmsiMarkingSet.Read(string.Join("\r\n", written), OmsiMarkingPrefixes.Junction);
+            CollectionAssert.AreEqual(written, again.WriteLines(OmsiMarkingPrefixes.Junction));
+            // Unread entries under a point key count for the next one (p5); p007 is no point key, it has no number to count.
+            Assert.AreEqual("p6", set.NextPointKey());
+            Assert.IsFalse(OmsiMarkingPoint.IsPointKey("p007"));
+            Assert.IsFalse(OmsiMarkingPoint.IsPointKey("p00"));
+            Assert.IsTrue(OmsiMarkingPoint.IsPointKey("p0"));
+            Assert.IsTrue(OmsiMarkingPoint.IsPointKey("p10"));
+        }
+
+        [Test]
+        public void PointsAreWrittenAndReadWithADecimalPointUnderAnyCulture()
+        {
+            var before = CultureInfo.CurrentCulture;
+            try
+            {
+                CultureInfo.CurrentCulture = new CultureInfo("de-DE");
+                var set = new OmsiMarkingSet();
+                set.Points.Add(new OmsiMarkingPoint { Key = "p0", Arm = 1, Along = 1.5, Across = -0.25, SnapIndex = 2 });
+                set.Points.Add(new OmsiMarkingPoint { Key = "p1", Arm = 0, Along = 1234.5678, Across = 0 });
+
+                var line = set.WriteLines(OmsiMarkingPrefixes.Junction).Single();
+
+                Assert.AreEqual("MapWorks marking points: p0 1 1.5 -0.25 @2; p1 0 1234.568 0", line);
+                var back = OmsiMarkingSet.Read(line, OmsiMarkingPrefixes.Junction);
+                Assert.AreEqual(1.5, back.Points[0].Along, 1e-12);
+                Assert.AreEqual(-0.25, back.Points[0].Across, 1e-12);
+                Assert.AreEqual(1234.568, back.Points[1].Along, 1e-12);
+                Assert.AreEqual(0, back.UnreadPointEntries.Count);
+            }
+            finally
+            {
+                CultureInfo.CurrentCulture = before;
+            }
+        }
+
+        [Test]
+        public void AnAreaWithCornersAtPointsIsBuiltIn()
+        {
+            var frame = new OmsiJunctionMarkingFrame(OmsiJunctionLayout.Build(Tee(), null));
+            var set = new OmsiMarkingSet();
+            set.Points.Add(new OmsiMarkingPoint { Key = "p0", Arm = 0, Along = 2.0, Across = -3.0 });
+            set.Points.Add(new OmsiMarkingPoint { Key = "p1", Arm = 0, Along = 10.0, Across = -3.0 });
+            set.Points.Add(new OmsiMarkingPoint { Key = "p2", Arm = 0, Along = 10.0, Across = 3.0 });
+            var area = new OmsiMarkingArea { Fill = OmsiMarkingFill.Hatched };
+            area.Corners.AddRange(new[] { "p0", "p1", "p2" });
+            set.Areas.Add(area);
+
+            var meshes = new List<OmsiGeneratedMesh>();
+            OmsiJunctionMarkings.AddMeshes(frame, set, meshes);
+
+            var mesh = meshes.Single();
+            Assert.AreEqual(OmsiJunctionMarkings.WhiteTexture, mesh.Texture);
+            Assert.Greater(mesh.Positions.Count, 0);
+            // Without its points the area has no corners to be drawn between.
+            var withoutPoints = set.Copy();
+            withoutPoints.Points.Clear();
+            var none = new List<OmsiGeneratedMesh>();
+            OmsiJunctionMarkings.AddMeshes(frame, withoutPoints, none);
+            Assert.AreEqual(0, none.Count);
+        }
+
+        [Test]
+        public void OnlyCrossingsOfTheLineItselfCountAsItsCrossings()
+        {
+            const string ends = "0.0.1~2.0.1";
+            Assert.IsTrue(OmsiMarkingSet.IsCrossingOf("x0.0.1~2.0.1~0.0.0~1.0.2~0", ends));
+            Assert.IsTrue(OmsiMarkingSet.IsCrossingOf("x0.0.0~1.0.2~0.0.1~2.0.1~3", ends));
+            // The ends of another line that only contain these.
+            Assert.IsFalse(OmsiMarkingSet.IsCrossingOf("x10.0.1~2.0.1~0.0.0~1.0.2~0", ends));
+            Assert.IsFalse(OmsiMarkingSet.IsCrossingOf("x0.0.0~1.0.2~0.0.1~2.0.10~0", ends));
+            Assert.IsFalse(OmsiMarkingSet.IsCrossingOf("0.0.1~2.0.1~0.0.0~1.0.2~0", ends));
+            Assert.IsFalse(OmsiMarkingSet.IsCrossingOf("x0.0.1~2.0.1~0", ends));
+            Assert.IsFalse(OmsiMarkingSet.IsCrossingOf(null, ends));
+            Assert.IsFalse(OmsiMarkingSet.IsCrossingOf("p0", ends));
+        }
+
+        [Test]
+        public void APointOnAnArmTheJunctionDoesNotHaveStaysInTheFileButIsNotDrawn()
+        {
+            var through = new OmsiMarkingLine { From = "1.0.1", To = "2.0.1", Style = OmsiMarkingStyle.LaneBoundary };
+            var lines = new List<OmsiMarkingLine> { through, new OmsiMarkingLine { From = "p0", To = "1.0.1", Style = OmsiMarkingStyle.LaneBoundary } };
+            var points = new List<OmsiMarkingPoint> { new OmsiMarkingPoint { Key = "p0", Arm = 5, Along = 1.0, Across = 0.0 } };
+
+            var made = OmsiJunctionGenerator.Junction(Tee(), null, "Missing", lines, points: points);
+            var plain = OmsiJunctionGenerator.Junction(Tee(), null, "Missing", new[] { through });
+
+            Assert.AreEqual(plain.Model, made.Model);
+            StringAssert.Contains("MapWorks markings: 1.0.1-2.0.1 boundary auto; p0-1.0.1 boundary auto\r\n", made.Sco);
+            StringAssert.Contains("MapWorks marking points: p0 5 1 0\r\n", made.Sco);
+            var back = ReadBack(made);
+            Assert.AreEqual(5, back.Points.Single().Arm);
+            Assert.AreEqual(2, back.Markings.Count);
+            var frame = new OmsiJunctionMarkingFrame(OmsiJunctionLayout.Build(back.Arms, null));
+            var anchors = OmsiJunctionMarkings.AllAnchors(frame, back.MarkingSet());
+            Assert.IsFalse(anchors.Any(anchor => anchor.IsFree));
+            Assert.IsNull(OmsiJunctionMarkings.Path(frame, anchors, back.Markings[1]));
+            Assert.IsFalse(frame.Place(5, 1.0, 0.0, out _, out _, out _));
+            Assert.IsFalse(frame.Place(-1, 1.0, 0.0, out _, out _, out _));
         }
 
         [Test]

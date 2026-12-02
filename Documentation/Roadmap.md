@@ -143,7 +143,7 @@ Ersetzt das Sternmodell der Kreuzungen durch Bausteine. Fälle A1–A3, B1–B2,
   - [ ] Mündungsdetails (nächster Schritt, ADR 106 Nachtrag M1.9), in dieser Reihenfolge: 1. Markierungen (Radfurt, Wartelinie/Haifischzähne, durchgezogene Randlinien), 2. asymmetrische Seitenprofile der Seitenstraße, 3. Stufe bis 4 cm am Außenrand bei nach außen abfallendem Gehweg. Der Radstreifen auf der Fahrbahn kommt mit M3.
     - [ ] Schritt 1 „Markierungen und freie Punkte“ (ADR 106, Nachtrag „Mündungsdetails, Schritt 1“, Entwurf):
       - [x] E1 – Rahmen-Abstraktion ohne Verhaltensänderung (30. November 2026; bytegleich, Review erledigt)
-      - [ ] E2 – Datenmodell freie Punkte am Stern
+      - [x] E2 – Datenmodell freie Punkte am Stern (2. Dezember 2026; Speicherung, Rundlauf, Löschen mit Kaskade, Unity EditMode 1826 von 1826; nicht committet)
       - [ ] E3 – Einrasten und Verorten (reine Logik)
       - [ ] E4 – Oberfläche der Punkte am Stern
       - [ ] E5 – Rahmen des Straßenstücks und Speicherung

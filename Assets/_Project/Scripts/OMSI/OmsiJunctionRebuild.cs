@@ -40,11 +40,29 @@ namespace OmsiMapEditor.OMSI
         /// <summary>Its direction arrows, by the anchors either side of their lanes.</summary>
         public List<OmsiMarkingArrow> Arrows { get; } = new List<OmsiMarkingArrow>();
 
+        /// <summary>Its free marking points, which its lines and areas may name as anchors.</summary>
+        public List<OmsiMarkingPoint> Points { get; } = new List<OmsiMarkingPoint>();
+
+        /// <summary>Entries of its points line that could not be read, kept word for word to be written again.</summary>
+        public List<string> UnreadPointEntries { get; } = new List<string>();
+
         /// <summary>The ways through it has lanes for (ADR 048), or null for every way through.</summary>
         public HashSet<string> Connections { get; private set; }
 
         /// <summary>Its traffic light program (ADR 085), or null without one.</summary>
         public OmsiJunctionSignals Signals { get; private set; }
+
+        /// <summary>A copy of its lines, areas, arrows and points as one set, to change and make the junction again with.</summary>
+        public OmsiMarkingSet MarkingSet()
+        {
+            var set = new OmsiMarkingSet();
+            set.Lines.AddRange(Markings);
+            set.Areas.AddRange(Areas);
+            set.Arrows.AddRange(Arrows);
+            set.Points.AddRange(Points);
+            set.UnreadPointEntries.AddRange(UnreadPointEntries);
+            return set.Copy();
+        }
 
         /// <summary>True for an object file the editor makes, under Sceneryobjects\Mapforge.</summary>
         public static bool IsMadeHere(string assetPath)
@@ -90,9 +108,12 @@ namespace OmsiMapEditor.OMSI
                 {
                     HeadingDegrees = Normalize360(helper.HeadingDegrees), ProfilePath = helper.SplinePath, Profile = profiles?.Invoke(helper.SplinePath)
                 });
-            junction.Markings.AddRange(OmsiJunctionMarkings.Read(text));
-            junction.Areas.AddRange(OmsiJunctionMarkings.ReadAreas(text));
-            junction.Arrows.AddRange(OmsiJunctionMarkings.ReadArrows(text));
+            var markings = OmsiMarkingSet.Read(text, OmsiMarkingPrefixes.Junction);
+            junction.Markings.AddRange(markings.Lines);
+            junction.Areas.AddRange(markings.Areas);
+            junction.Arrows.AddRange(markings.Arrows);
+            junction.Points.AddRange(markings.Points);
+            junction.UnreadPointEntries.AddRange(markings.UnreadPointEntries);
             junction.Connections = OmsiLaneConnections.Read(text);
             junction.Signals = OmsiJunctionSignals.Read(bytes);
             foreach (var pair in OmsiTurnLane.Read(text))

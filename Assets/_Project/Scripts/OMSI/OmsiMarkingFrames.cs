@@ -16,6 +16,14 @@ namespace OmsiMapEditor.OMSI
         IReadOnlyList<OmsiMarkingAnchor> ArmAnchors { get; }
 
         /// <summary>
+        /// Where a free marking point lies in the object frame (<see cref="OmsiMarkingPoint"/>): <paramref name="along"/>
+        /// metres out along an arm from where the arm meets the object, negative inside it, and <paramref name="across"/>
+        /// metres right of the arm's axis as seen leaving the object; with the direction into the object there, as
+        /// <see cref="OmsiMarkingAnchor.InwardDegrees"/>. False for an arm the frame does not have or cannot place on.
+        /// </summary>
+        bool Place(int arm, double along, double across, out double x, out double y, out double inwardDegrees);
+
+        /// <summary>
         /// The centre line of a marking between two anchors as points (x, y, height) in the object frame, or null for the
         /// usual way: a curve between two arms, straight on one arm or from a crossing.
         /// </summary>
@@ -92,6 +100,25 @@ namespace OmsiMapEditor.OMSI
                 return;
             armCount = Layout.Arms.Count;
             armAnchors = AnchorsOf(Layout).AsReadOnly();
+        }
+
+        /// <summary>
+        /// On the straight axis of the arm, measured from its mouth (<see cref="OmsiJunctionArm.Mouth"/>), as the anchors of
+        /// the arm lie. False for an arm the layout does not have or one without a profile, which has no carriageway.
+        /// </summary>
+        public bool Place(int arm, double along, double across, out double x, out double y, out double inwardDegrees)
+        {
+            x = y = inwardDegrees = 0.0;
+            if (arm < 0 || arm >= Layout.Arms.Count || Layout.Arms[arm].Profile == null || double.IsNaN(along) || double.IsInfinity(along) ||
+                double.IsNaN(across) || double.IsInfinity(across))
+                return false;
+            var junctionArm = Layout.Arms[arm];
+            var heading = junctionArm.HeadingDegrees * Math.PI / 180.0;
+            var distance = junctionArm.Mouth + along;
+            x = Math.Sin(heading) * distance + Math.Cos(heading) * across;
+            y = Math.Cos(heading) * distance - Math.Sin(heading) * across;
+            inwardDegrees = junctionArm.HeadingDegrees + 180.0;
+            return true;
         }
 
         /// <summary>Always null: lines between the arms of a junction take the usual way.</summary>

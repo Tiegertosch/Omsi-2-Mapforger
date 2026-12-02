@@ -117,8 +117,9 @@ namespace OmsiMapEditor.OMSI
 
     /// <summary>
     /// A point a marking line can start or end at: on an arm of the junction, at its end where the road joins it (row 0)
-    /// or at its mouth where the kerbs turn off (row 1), on a carriageway edge, a lane boundary or a median edge; or where
-    /// two lines between arms cross. In the object frame: x right, y forward, heights up.
+    /// or at its mouth where the kerbs turn off (row 1), on a carriageway edge, a lane boundary or a median edge; where
+    /// two lines between arms cross; or a free marking point the user set on an arm (<see cref="OmsiMarkingPoint"/>). In
+    /// the object frame: x right, y forward, heights up.
     /// </summary>
     public sealed class OmsiMarkingAnchor
     {
@@ -127,10 +128,10 @@ namespace OmsiMapEditor.OMSI
         /// <summary>The arm, or -1 for a crossing of two lines.</summary>
         public int Arm { get; internal set; }
 
-        /// <summary>0 at the arm's end, 1 at its mouth.</summary>
+        /// <summary>0 at the arm's end, 1 at its mouth; -1 for a crossing or a free point.</summary>
         public int Row { get; internal set; }
 
-        /// <summary>Its place across the arm, from the left as seen leaving the junction.</summary>
+        /// <summary>Its place across the arm, from the left as seen leaving the junction; -1 for a free point.</summary>
         public int Index { get; internal set; }
 
         /// <summary>Metres right of the arm's centre line, as seen leaving the junction.</summary>
@@ -143,14 +144,17 @@ namespace OmsiMapEditor.OMSI
         /// <summary>The direction into the junction along the arm; NaN for a crossing.</summary>
         public double InwardDegrees { get; internal set; }
 
-        /// <summary>"edge", "lane", "median" or "crossing".</summary>
+        /// <summary>"edge", "lane", "median", "crossing" or "point".</summary>
         public string Kind { get; internal set; }
 
         public bool IsCrossing => Kind == "crossing";
 
+        /// <summary>True for a free marking point (<see cref="OmsiMarkingPoint"/>); lines from or to it run straight.</summary>
+        public bool IsFree => Kind == "point";
+
         /// <summary>
         /// How the .sco names it: arm, row and index, such as <c>2.0.1</c>; a crossing by the ends of both lines and which
-        /// of their crossings it is, such as <c>x0.0.1~2.0.1~1.1.0~1.1.1~0</c>.
+        /// of their crossings it is, such as <c>x0.0.1~2.0.1~1.1.0~1.1.1~0</c>; a free point by its own key, such as <c>p3</c>.
         /// </summary>
         public string Key
         {
@@ -414,7 +418,7 @@ namespace OmsiMapEditor.OMSI
     /// which can be hidden or take another style. The .sco keeps them as a line of text, so the junction can be made again
     /// with them, such as with an arm turned.
     /// </summary>
-    public static class OmsiJunctionMarkings
+    public static partial class OmsiJunctionMarkings
     {
         internal const string Prefix = "MapWorks markings:";
 
@@ -494,6 +498,79 @@ namespace OmsiMapEditor.OMSI
             return anchors;
         }
 
+        /// <summary>
+        /// The anchors of a frame's arms, of the free points of a set and of the crossings of the set's lines between arm
+        /// anchors, in that order. Points on arms the frame does not have are left out.
+        /// </summary>
+        public static List<OmsiMarkingAnchor> AllAnchors(IOmsiMarkingFrame frame, OmsiMarkingSet set)
+        {
+            if (frame == null)
+                throw new ArgumentNullException(nameof(frame));
+            if (set == null)
+                throw new ArgumentNullException(nameof(set));
+            var anchors = ArmAndPointAnchors(frame, set);
+            anchors.AddRange(CrossingAnchorsIn(frame, anchors, set.Lines));
+            return anchors;
+        }
+
+        /// <summary>The anchors of a frame's arms followed by those of a set's free points.</summary>
+        private static List<OmsiMarkingAnchor> ArmAndPointAnchors(IOmsiMarkingFrame frame, OmsiMarkingSet set)
+        {
+            var anchors = new List<OmsiMarkingAnchor>(frame.ArmAnchors);
+            anchors.AddRange(PointAnchors(frame, set.Points));
+            return anchors;
+        }
+
+        /// <summary>
+        /// Free marking points as anchors: placed by the frame on their arm, on its surface or, where it has none, at the
+        /// height of the nearest anchor of that arm. Points on an arm the frame does not have, points it cannot place and
+        /// a second point with a key already taken are left out; they stay in the set.
+        /// </summary>
+        public static List<OmsiMarkingAnchor> PointAnchors(IOmsiMarkingFrame frame, IEnumerable<OmsiMarkingPoint> points)
+        {
+            if (frame == null)
+                throw new ArgumentNullException(nameof(frame));
+            var anchors = new List<OmsiMarkingAnchor>();
+            if (points == null)
+                return anchors;
+            var keys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var point in points)
+            {
+                if (point == null || !OmsiMarkingPoint.IsPointKey(point.Key) || point.Arm < 0 || point.Arm >= frame.ArmCount || !keys.Add(point.Key))
+                    continue;
+                if (!frame.Place(point.Arm, point.Along, point.Across, out var x, out var y, out var inward))
+                    continue;
+                var height = frame.SurfaceHeight(x, y) ?? NearestHeight(frame.ArmAnchors, point.Arm, x, y);
+                if (!height.HasValue)
+                    continue;
+                anchors.Add(new OmsiMarkingAnchor
+                {
+                    Arm = point.Arm, Row = -1, Index = -1, Lateral = point.Across, X = x, Y = y, Height = height.Value, InwardDegrees = inward,
+                    Kind = "point", Key = point.Key
+                });
+            }
+            return anchors;
+        }
+
+        /// <summary>The height of the anchor of an arm nearest a point, or null when the arm has none.</summary>
+        private static double? NearestHeight(IReadOnlyList<OmsiMarkingAnchor> anchors, int arm, double x, double y)
+        {
+            double? height = null;
+            var best = double.MaxValue;
+            foreach (var anchor in anchors)
+            {
+                if (anchor.Arm != arm || anchor.IsCrossing)
+                    continue;
+                var distance = Square(anchor.X - x) + Square(anchor.Y - y);
+                if (distance < best)
+                {
+                    best = distance;
+                    height = anchor.Height;
+                }
+            }
+            return height;
+        }
+
         /// <summary>Where anchors lie across an arm, metres right of it, with their kind; left to right.</summary>
         internal static List<KeyValuePair<double, string>> Across(OmsiSplineProfile profile, OmsiProfileSections section)
         {
@@ -535,7 +612,8 @@ namespace OmsiMapEditor.OMSI
 
         /// <summary>
         /// The crossings of lines between arm anchors, as anchors other lines can start or end at, in a stable order. Lines
-        /// that start or end at a crossing make none of their own, so crossings never depend on each other.
+        /// that start or end at a crossing or a free point make none of their own, so crossings never depend on each other
+        /// or on points.
         /// </summary>
         public static List<OmsiMarkingAnchor> CrossingAnchors(IReadOnlyList<OmsiMarkingAnchor> armAnchors, IEnumerable<OmsiMarkingLine> lines)
         {
@@ -556,7 +634,7 @@ namespace OmsiMapEditor.OMSI
             var paths = new List<KeyValuePair<OmsiMarkingLine, List<double[]>>>();
             foreach (var line in lines)
             {
-                if (line.From.StartsWith("x", StringComparison.Ordinal) || line.To.StartsWith("x", StringComparison.Ordinal))
+                if (MakesNoCrossings(line.From) || MakesNoCrossings(line.To))
                     continue;
                 var path = PathIn(frame, armAnchors, line);
                 if (path != null)
@@ -577,6 +655,12 @@ namespace OmsiMapEditor.OMSI
                         });
                 }
             return crossings;
+        }
+
+        /// <summary>True for the key of a crossing or a free point: lines from or to one give no crossing anchors.</summary>
+        private static bool MakesNoCrossings(string key)
+        {
+            return key == null || key.StartsWith("x", StringComparison.Ordinal) || key.StartsWith(OmsiMarkingPoint.KeyPrefix, StringComparison.Ordinal);
         }
 
         /// <summary>
@@ -662,7 +746,8 @@ namespace OmsiMapEditor.OMSI
             var to = Find(anchors, line.To);
             if (from == null || to == null || ReferenceEquals(from, to))
                 return null;
-            var route = frame?.Route(from, to);
+            // Lines from or to a free point run straight in plan, whatever way the frame would lead them.
+            var route = from.IsFree || to.IsFree ? null : frame?.Route(from, to);
             var points = route == null ? UsualPath(from, to, line) : CheckedCopy(route, from, to);
             if (frame != null)
                 for (var index = 0; index < points.Count; index++)
@@ -692,12 +777,15 @@ namespace OmsiMapEditor.OMSI
             return route.ConvertAll(point => (double[])point.Clone());
         }
 
-        /// <summary>Between arms a cubic curve leaving each anchor into the junction along its arm; on one arm or from a crossing a straight line.</summary>
+        /// <summary>
+        /// Between arms a cubic curve leaving each anchor into the junction along its arm; on one arm, from a crossing or
+        /// from a free point a straight line.
+        /// </summary>
         private static List<double[]> UsualPath(OmsiMarkingAnchor from, OmsiMarkingAnchor to, OmsiMarkingLine line)
         {
             var chord = Math.Sqrt((to.X - from.X) * (to.X - from.X) + (to.Y - from.Y) * (to.Y - from.Y));
             var points = new List<double[]>();
-            if (from.Arm == to.Arm || from.IsCrossing || to.IsCrossing || chord < 1e-6)
+            if (from.Arm == to.Arm || from.IsCrossing || to.IsCrossing || from.IsFree || to.IsFree || chord < 1e-6)
             {
                 points.Add(new[] { from.X, from.Y, from.Height });
                 points.Add(new[] { to.X, to.Y, to.Height });
@@ -835,6 +923,20 @@ namespace OmsiMapEditor.OMSI
             if (frame == null)
                 throw new ArgumentNullException(nameof(frame));
             AddMeshesIn(frame, frame.ArmAnchors, lines, meshes, areas, arrows);
+        }
+
+        /// <summary>
+        /// Adds a set's lines, areas and arrows to a model through a frame, as
+        /// <see cref="AddMeshes(IOmsiMarkingFrame, IEnumerable{OmsiMarkingLine}, List{OmsiGeneratedMesh}, IEnumerable{OmsiMarkingArea}, IEnumerable{OmsiMarkingArrow})"/>,
+        /// with its free points as further anchors. Points draw nothing themselves.
+        /// </summary>
+        public static void AddMeshes(IOmsiMarkingFrame frame, OmsiMarkingSet set, List<OmsiGeneratedMesh> meshes)
+        {
+            if (frame == null)
+                throw new ArgumentNullException(nameof(frame));
+            if (set == null)
+                throw new ArgumentNullException(nameof(set));
+            AddMeshesIn(frame, ArmAndPointAnchors(frame, set), set.Lines, meshes, set.Areas, set.Arrows);
         }
 
         /// <param name="frame">The frame lines take their ways and heights from; null for the usual ways at the anchors' heights.</param>
@@ -1168,7 +1270,7 @@ namespace OmsiMapEditor.OMSI
 
         /// <summary>
         /// Where an arrow lies in the object frame: its tail, the direction it points and its height; false when its anchors
-        /// are gone or not on one arm.
+        /// are gone, not on one arm or free points, as arrows lie in the lanes between anchors of an arm.
         /// </summary>
         public static bool ArrowFrame(IReadOnlyList<OmsiMarkingAnchor> anchors, OmsiMarkingArrow arrow, out double[] tail, out double[] direction, out double height)
         {
@@ -1176,7 +1278,7 @@ namespace OmsiMapEditor.OMSI
             height = 0.0;
             var from = Find(anchors, arrow.From);
             var to = Find(anchors, arrow.To);
-            if (from == null || to == null || from.IsCrossing || to.IsCrossing || from.Arm != to.Arm)
+            if (from == null || to == null || from.IsCrossing || to.IsCrossing || from.IsFree || to.IsFree || from.Arm != to.Arm)
                 return false;
             var outX = -Math.Sin(from.InwardDegrees * Math.PI / 180.0);
             var outY = -Math.Cos(from.InwardDegrees * Math.PI / 180.0);
@@ -1706,7 +1808,13 @@ namespace OmsiMapEditor.OMSI
         /// </summary>
         public static string Write(IEnumerable<OmsiMarkingLine> lines)
         {
-            var text = new StringBuilder(Prefix);
+            return Write(lines, Prefix);
+        }
+
+        /// <summary>As <see cref="Write(IEnumerable{OmsiMarkingLine})"/>, after another prefix.</summary>
+        internal static string Write(IEnumerable<OmsiMarkingLine> lines, string prefix)
+        {
+            var text = new StringBuilder(prefix);
             var first = true;
             foreach (var line in lines)
             {
@@ -1729,13 +1837,19 @@ namespace OmsiMapEditor.OMSI
         /// <summary>The markings in the text of a .sco; none without a markings line. Lines it cannot read are left out.</summary>
         public static List<OmsiMarkingLine> Read(string scoText)
         {
+            return Read(scoText, Prefix);
+        }
+
+        /// <summary>As <see cref="Read(string)"/>, from the line after another prefix.</summary>
+        internal static List<OmsiMarkingLine> Read(string scoText, string prefix)
+        {
             var lines = new List<OmsiMarkingLine>();
             foreach (var raw in (scoText ?? string.Empty).Split('\n'))
             {
                 var text = raw.Trim();
-                if (!text.StartsWith(Prefix, StringComparison.Ordinal))
+                if (!text.StartsWith(prefix, StringComparison.Ordinal))
                     continue;
-                foreach (var part in text.Substring(Prefix.Length).Split(';'))
+                foreach (var part in text.Substring(prefix.Length).Split(';'))
                 {
                     var words = part.Trim().Split(' ');
                     if (words.Length < 2)
@@ -1774,7 +1888,13 @@ namespace OmsiMapEditor.OMSI
         /// </summary>
         public static string WriteAreas(IEnumerable<OmsiMarkingArea> areas)
         {
-            var text = new StringBuilder(AreasPrefix);
+            return WriteAreas(areas, AreasPrefix);
+        }
+
+        /// <summary>As <see cref="WriteAreas(IEnumerable{OmsiMarkingArea})"/>, after another prefix.</summary>
+        internal static string WriteAreas(IEnumerable<OmsiMarkingArea> areas, string prefix)
+        {
+            var text = new StringBuilder(prefix);
             var first = true;
             foreach (var area in areas)
             {
@@ -1788,13 +1908,19 @@ namespace OmsiMapEditor.OMSI
         /// <summary>The marked areas in the text of a .sco; none without an areas line. Areas it cannot read are left out.</summary>
         public static List<OmsiMarkingArea> ReadAreas(string scoText)
         {
+            return ReadAreas(scoText, AreasPrefix);
+        }
+
+        /// <summary>As <see cref="ReadAreas(string)"/>, from the line after another prefix.</summary>
+        internal static List<OmsiMarkingArea> ReadAreas(string scoText, string prefix)
+        {
             var areas = new List<OmsiMarkingArea>();
             foreach (var raw in (scoText ?? string.Empty).Split('\n'))
             {
                 var text = raw.Trim();
-                if (!text.StartsWith(AreasPrefix, StringComparison.Ordinal))
+                if (!text.StartsWith(prefix, StringComparison.Ordinal))
                     continue;
-                foreach (var part in text.Substring(AreasPrefix.Length).Split(';'))
+                foreach (var part in text.Substring(prefix.Length).Split(';'))
                 {
                     var words = part.Trim().Split(' ');
                     var fill = words.Length == 3 ? OmsiMarkingFillInfo.ByKey(words[0]) : null;
@@ -1816,7 +1942,13 @@ namespace OmsiMapEditor.OMSI
         /// </summary>
         public static string WriteArrows(IEnumerable<OmsiMarkingArrow> arrows)
         {
-            var text = new StringBuilder(ArrowsPrefix);
+            return WriteArrows(arrows, ArrowsPrefix);
+        }
+
+        /// <summary>As <see cref="WriteArrows(IEnumerable{OmsiMarkingArrow})"/>, after another prefix.</summary>
+        internal static string WriteArrows(IEnumerable<OmsiMarkingArrow> arrows, string prefix)
+        {
+            var text = new StringBuilder(prefix);
             var first = true;
             foreach (var arrow in arrows)
             {
@@ -1832,13 +1964,19 @@ namespace OmsiMapEditor.OMSI
         /// <summary>The arrows in the text of a .sco; none without an arrows line. Arrows it cannot read are left out.</summary>
         public static List<OmsiMarkingArrow> ReadArrows(string scoText)
         {
+            return ReadArrows(scoText, ArrowsPrefix);
+        }
+
+        /// <summary>As <see cref="ReadArrows(string)"/>, from the line after another prefix.</summary>
+        internal static List<OmsiMarkingArrow> ReadArrows(string scoText, string prefix)
+        {
             var arrows = new List<OmsiMarkingArrow>();
             foreach (var raw in (scoText ?? string.Empty).Split('\n'))
             {
                 var text = raw.Trim();
-                if (!text.StartsWith(ArrowsPrefix, StringComparison.Ordinal))
+                if (!text.StartsWith(prefix, StringComparison.Ordinal))
                     continue;
-                foreach (var part in text.Substring(ArrowsPrefix.Length).Split(';'))
+                foreach (var part in text.Substring(prefix.Length).Split(';'))
                 {
                     var words = part.Trim().Split(' ');
                     var lane = words[0].Split('~');

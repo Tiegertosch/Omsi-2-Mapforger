@@ -880,7 +880,7 @@ namespace OmsiMapEditor.UI
             {
                 assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, made.Name,
                     WithSignalReport(OmsiJunctionGenerator.Junction(turn.Arms, plain, "Mapforge " + made.Name, made.Markings, made.Areas, made.Arrows,
-                        made.Connections, signals)));
+                        made.Connections, signals, points: made.Points, unreadPointEntries: made.UnreadPointEntries)));
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException)
             {

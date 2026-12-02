@@ -927,7 +927,7 @@ namespace OmsiMapEditor.UI
             var lines = CopyMarkings();
             var gone = lines[markingSelected].Ends;
             lines.RemoveAt(markingSelected);
-            bool AtItsCrossing(string key) => key.StartsWith("x", StringComparison.Ordinal) && key.Contains(gone);
+            bool AtItsCrossing(string key) => OmsiMarkingSet.IsCrossingOf(key, gone);
             // Lines and areas drawn from a crossing of this line lose their anchor and go with it.
             var dependent = lines.RemoveAll(line => AtItsCrossing(line.From) || AtItsCrossing(line.To));
             var areas = CopyAreas();
@@ -986,7 +986,7 @@ namespace OmsiMapEditor.UI
             string assetPath;
             try
             {
-                assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, made.Name, WithSignalReport(OmsiJunctionGenerator.Junction(turn.Arms, plain, "Mapforge " + made.Name, lines, areas, arrows, made.Connections, made.Signals)));
+                assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, made.Name, WithSignalReport(OmsiJunctionGenerator.Junction(turn.Arms, plain, "Mapforge " + made.Name, lines, areas, arrows, made.Connections, made.Signals, made.Points, made.UnreadPointEntries)));
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException)
             {
