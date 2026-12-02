@@ -34,6 +34,7 @@
   "updates.check_failed": "Nie można było poprosić GitHub o nową wersję: {reason}",
   "@updates.check_failed": "{reason} is the message of the system error, in English",
   "updates.problem.editor": "Aktualizacje instalują się tylko w wbudowanym MapWorks, a nie w edytorze Unity.",
+  "updates.problem.manual_install": "Na tej platformie aktualizacje trzeba instalować ręcznie.",
   "updates.problem.no_asset": "W tej wersji nie ma {asset} do zainstalowania.",
   "@updates.problem.no_asset": "{asset} is a file name suffix, shown unchanged",
   "updates.problem.not_writable": "MapWorks może nie zapisywać w swoim folderze {folder}.",

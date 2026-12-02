@@ -1136,12 +1136,7 @@ namespace OmsiMapEditor.OMSI
 
         private static string CheckConfig(string globalConfigPath)
         {
-            if (string.IsNullOrWhiteSpace(globalConfigPath))
-                throw new ArgumentException("Select an OMSI global.cfg file.", nameof(globalConfigPath));
-            var configPath = Path.GetFullPath(globalConfigPath);
-            if (!File.Exists(configPath))
-                throw new FileNotFoundException("The selected global.cfg file does not exist.", configPath);
-            return configPath;
+            return OmsiMapReader.ResolveGlobalConfig(globalConfigPath);
         }
     }
 }

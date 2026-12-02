@@ -1137,8 +1137,8 @@ namespace OmsiMapEditor.World
             var result = new SplineTextureData { UsesAlpha = texture.UsesAlpha };
             try
             {
-                var path = OmsiRelativePath.Resolve(installationRoot, texture.Path);
-                if (!File.Exists(path))
+                var path = OmsiRelativePath.ResolveExistingFile(installationRoot, texture.Path);
+                if (path == null)
                 {
                     problems.Add(texture.Path + " not found");
                     return result;
@@ -1168,8 +1168,8 @@ namespace OmsiMapEditor.World
             OmsiImage image = null;
             try
             {
-                var path = OmsiRelativePath.Resolve(installationRoot, relativePath);
-                if (!File.Exists(path))
+                var path = OmsiRelativePath.ResolveExistingFile(installationRoot, relativePath);
+                if (path == null)
                     problems.Add(relativePath + " not found");
                 else if (!OmsiImageReader.TryDecode(File.ReadAllBytes(path), out image))
                     problems.Add(relativePath + " has an unsupported format");

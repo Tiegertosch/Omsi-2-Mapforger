@@ -219,7 +219,8 @@ namespace OmsiMapEditor.OMSI
         public static OmsiSplineProfile Parse(byte[] bytes, string assetPath)
         {
             var file = OmsiRecordFile.Parse(bytes, null);
-            var folder = System.IO.Path.GetDirectoryName(assetPath ?? string.Empty) ?? string.Empty;
+            var path = (assetPath ?? string.Empty).Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
+            var folder = Path.GetDirectoryName(path) ?? string.Empty;
             var result = new OmsiSplineProfile();
             OmsiProfileStrip strip = null;
             double? explicitCantWidth = null;
@@ -749,8 +750,8 @@ namespace OmsiMapEditor.OMSI
             OmsiSplineProfile profile = null;
             try
             {
-                var path = OmsiRelativePath.Resolve(installationRoot, assetPath);
-                if (File.Exists(path))
+                var path = OmsiRelativePath.ResolveExistingFile(installationRoot, assetPath);
+                if (path != null)
                     profile = OmsiSplineProfile.Parse(File.ReadAllBytes(path), assetPath);
                 else
                     Problems.Add(assetPath + " not found");

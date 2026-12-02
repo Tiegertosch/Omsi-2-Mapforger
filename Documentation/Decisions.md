@@ -2396,3 +2396,25 @@ M7 abgeschlossen (22. November 2026): Schritte 0–7 vom Projektinhaber getestet
 - **Heute:** MapWorks liest und schreibt die Dateien nicht, erhält sie aber. Der Export kopiert den ganzen Kartenordner, die Arbeitskopie überlagert nur geänderte Dateien, `transport/` bleibt byte-gleich. Lücke, bewusst offen: Das Löschen eines Weichen- oder Signalobjekts prüft keine Verweise aus `transport/*.cfg`.
 - **Wieder öffnen**, sobald Karten die Dateien nutzen oder ein Kartenbauer sie anfragt. Dann in dieser Reihenfolge: (A) verlustfrei lesen (unbekannte Zeilen bleiben), Kartenprüfung P9 (`object` ohne Weichen- oder Signalobjekt auf der Karte, `locked_by` und `block` ohne Ziel, `diverging_path` über der Pfadzahl, fehlendes `modes`), die Werte der gewählten Weiche im Inspector nur lesend, Warnung beim Löschen eines Verweises. Erst danach (B) Bearbeiten, mit Anlegen der Datei in der Arbeitskopie und dateibasiertem Rückgängig. Signale und Blöcke mit Koordinaten bleiben auch dann außerhalb des Umfangs.
 - **Unverändert offen:** P8 (Höhen- und Winkelsprung zwischen Weiche und Spline) ist nicht umgesetzt.
+
+## ADR 106: Nativer Linux-x64-Player
+
+**Status**
+
+Angenommen. In der lokalen Prüfumgebung fehlt die Unity-Binärdatei. Builds und Smoke-Tests für Linux und Windows sowie die Veröffentlichung des Linux-Archivs stehen für diesen Patch noch aus.
+
+**Entscheidung**
+
+Neben dem Windows-x64-Player gibt es ein natives Linux-x64-Build-Ziel mit Unity `6000.6.6f1` und **Linux Build Support (Mono)**. Im Editor ist Linux als aktives Build-Ziel zu wählen. Im Batchmodus gilt `-buildTarget Linux64 -executeMethod OmsiMapEditor.Editor.LinuxPlayerBuild.Build`. Der normale Build schreibt `Builds/Linux/OMSIMapWorks.x86_64`.
+
+**Release**
+
+`bash Tools/BuildLinuxRelease.sh /path/to/Unity` baut auf einem Linux-Host in einem separaten Ausgabeverzeichnis. Das Ergebnis ist `Builds/OMSI-MapWorks-<version>-linux-x64.tar.gz` mit dem obersten Ordner `OMSI MapWorks`. Unitys nicht zur Auslieferung bestimmte Verzeichnisse bleiben draußen. Nach der Prüfung wird das Archiv von Hand an dasselbe GitHub-Release wie das Windows-Setup und die Windows-Zip-Datei angehängt. [Build- und Release-Befehle](DevelopmentSetup.md#kommandozeile)
+
+**Schutzregeln**
+
+Für beide Plattformen gelten dieselben Prüfungen auf Editor-only-Werkzeuge, bytegleiche OMSI-Dateien, die Freigabeliste für Player-Dateien (ADR 005), gültige Sprachdateien und versteckte Ordner unter `StreamingAssets`. Nicht freigegebene Player-Dateien erzeugen im normalen Build eine Warnung und stoppen den Release-Build. Der Player liest OMSI-Spielinhalte aus der externen Installation.
+
+**Grund und Folgen**
+
+Die Karten- und Bearbeitungslogik ist plattformneutral. Für die Desktop-Anbindung nutzt Linux Zenity (`zenity` im `PATH`) für Dateidialoge und `xdg-open` für Berichtsordner. Linux-Nutzer installieren Updates von Hand über die GitHub-Release-Seite. Zenity-Dateifilter ignorieren die Groß- und Kleinschreibung wie unter Windows. Beim Lesen von Karten und den referenzierten Modellen, Splines und Texturen werden abweichend geschriebene Pfade nur dann aufgelöst, wenn kein exakter und genau ein passender Treffer vorliegt. Beim Export bleibt die Schreibweise vorhandener Dateien erhalten. Andere Werkzeuge, etwa der Straßentyp-Editor beim Kopieren von Begleitdateien zu Texturen, können weiterhin die exakte Schreibweise benötigen.
