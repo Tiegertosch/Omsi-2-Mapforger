@@ -538,18 +538,253 @@ namespace OmsiMapEditor.OMSI
             {
                 if (point == null || !OmsiMarkingPoint.IsPointKey(point.Key) || point.Arm < 0 || point.Arm >= frame.ArmCount || !keys.Add(point.Key))
                     continue;
-                if (!frame.Place(point.Arm, point.Along, point.Across, out var x, out var y, out var inward))
+                var across = AcrossOf(frame, point);
+                if (!frame.Place(point.Arm, point.Along, across, out var x, out var y, out var inward))
                     continue;
                 var height = frame.SurfaceHeight(x, y) ?? NearestHeight(frame.ArmAnchors, point.Arm, x, y);
                 if (!height.HasValue)
                     continue;
                 anchors.Add(new OmsiMarkingAnchor
                 {
-                    Arm = point.Arm, Row = -1, Index = -1, Lateral = point.Across, X = x, Y = y, Height = height.Value, InwardDegrees = inward,
+                    Arm = point.Arm, Row = -1, Index = -1, Lateral = across, X = x, Y = y, Height = height.Value, InwardDegrees = inward,
                     Kind = "point", Key = point.Key
                 });
             }
             return anchors;
+        }
+
+        /// <summary>
+        /// Where a point lies across its arm: on the place it snapped to (<see cref="OmsiMarkingPlace.LateralOf"/>), so it
+        /// follows a wider or narrower profile; set freely at its stored metres.
+        /// </summary>
+        public static double AcrossOf(IOmsiMarkingFrame frame, OmsiMarkingPoint point)
+        {
+            if (frame == null)
+                throw new ArgumentNullException(nameof(frame));
+            if (point == null)
+                throw new ArgumentNullException(nameof(point));
+            return point.SnapPlace == null ? point.Across : OmsiMarkingPlace.LateralOf(frame.Places(point.Arm), point.SnapPlace, point.Across);
+        }
+
+        /// <summary>Snapping reaches this far on screen, as far as the anchors are picked.</summary>
+        public const double SnapPixels = 10.0;
+
+        /// <summary>The least snapping reach in metres, so a close zoom still snaps on a lane boundary.</summary>
+        public const double SmallestSnapMeters = 0.15;
+
+        /// <summary>The farthest snapping reach in metres, so a far zoom does not pull a point off by a lane's width.</summary>
+        public const double LargestSnapMeters = 0.75;
+
+        /// <summary>Along an arm an unsnapped point is rounded to this step.</summary>
+        public const double AlongStep = 0.1;
+
+        /// <summary>
+        /// The snapping reach for <see cref="Snap"/> at a zoom: <see cref="SnapPixels"/> on screen in metres, at least
+        /// <see cref="SmallestSnapMeters"/> and at most <see cref="LargestSnapMeters"/>; the least where the zoom is unknown.
+        /// </summary>
+        /// <param name="metersPerPixel">How many metres of the map one pixel of the view shows.</param>
+        public static double SnapTolerance(double metersPerPixel)
+        {
+            if (double.IsNaN(metersPerPixel) || double.IsInfinity(metersPerPixel) || metersPerPixel <= 0.0)
+                return SmallestSnapMeters;
+            return Math.Max(SmallestSnapMeters, Math.Min(LargestSnapMeters, SnapPixels * metersPerPixel));
+        }
+
+        /// <summary>
+        /// Where a free point set at (x, y) of the object frame goes: onto the arm the frame locates it on; onto the nearest
+        /// anchor or point of the set within reach, as it lies (<see cref="OmsiMarkingSnap.AnchorKey"/>); else across onto
+        /// the nearest place of the arm within reach (<see cref="IOmsiMarkingFrame.Places"/>), along onto a row of the
+        /// arm's anchors within reach or else to the nearest <see cref="AlongStep"/>. Snapped neither across nor along, it
+        /// goes onto the nearest line of the set within reach, at the foot of the perpendicular, unrounded. Free, it stays
+        /// as set, beside an anchor too. Not valid where the frame has no arm or no height there.
+        /// </summary>
+        /// <param name="set">The markings whose points, crossings and lines the point may snap to; null for none.</param>
+        /// <param name="toleranceMeters">The reach, such as <see cref="SnapTolerance"/> gives it.</param>
+        public static OmsiMarkingSnap Snap(IOmsiMarkingFrame frame, OmsiMarkingSet set, double x, double y, bool free, double toleranceMeters)
+        {
+            if (frame == null)
+                throw new ArgumentNullException(nameof(frame));
+            var snap = new OmsiMarkingSnap();
+            if (!frame.Locate(x, y, out var arm, out var along, out var across))
+                return snap;
+            if (!free)
+            {
+                var reach = double.IsNaN(toleranceMeters) || toleranceMeters < 0.0 ? 0.0 : toleranceMeters;
+                var anchors = set == null ? new List<OmsiMarkingAnchor>(frame.ArmAnchors) : AllAnchors(frame, set);
+                var anchor = NearestAnchor(anchors, x, y, reach);
+                if (anchor != null)
+                    return OnAnchor(frame, set, anchor);
+                var places = frame.Places(arm);
+                var nearestPlace = -1;
+                for (var index = 0; index < places.Count; index++)
+                    if (Math.Abs(places[index].Lateral - across) <= reach &&
+                        (nearestPlace < 0 || Math.Abs(places[index].Lateral - across) < Math.Abs(places[nearestPlace].Lateral - across)))
+                        nearestPlace = index;
+                var row = NearestRow(frame, arm, along, reach);
+                if (nearestPlace >= 0)
+                {
+                    across = places[nearestPlace].Lateral;
+                    snap.SnappedTo = places[nearestPlace].Kind;
+                    snap.SnapPlace = OmsiMarkingPlace.KeyOf(places, nearestPlace);
+                }
+                if (row.HasValue)
+                {
+                    along = row.Value;
+                    if (nearestPlace < 0)
+                        snap.SnappedTo = "row";
+                }
+                else if (nearestPlace >= 0 || !OnMarking(frame, set, anchors, x, y, reach, ref arm, ref along, ref across))
+                    along = Math.Round(along / AlongStep, MidpointRounding.AwayFromZero) * AlongStep;
+                else
+                    snap.SnappedTo = "marking";
+            }
+            if (!frame.Place(arm, along, across, out var placedX, out var placedY, out _))
+                return new OmsiMarkingSnap();
+            var height = frame.SurfaceHeight(placedX, placedY) ?? NearestHeight(frame.ArmAnchors, arm, placedX, placedY);
+            if (!height.HasValue)
+                return new OmsiMarkingSnap();
+            snap.Valid = true;
+            snap.Arm = arm;
+            snap.Along = along;
+            snap.Across = across;
+            snap.X = placedX;
+            snap.Y = placedY;
+            snap.Height = height.Value;
+            return snap;
+        }
+
+        /// <summary>The anchor nearest a point in the plane within reach, the first of equally near ones; null without.</summary>
+        private static OmsiMarkingAnchor NearestAnchor(IReadOnlyList<OmsiMarkingAnchor> anchors, double x, double y, double reach)
+        {
+            OmsiMarkingAnchor nearest = null;
+            var best = reach * reach;
+            foreach (var anchor in anchors)
+            {
+                var distance = Square(anchor.X - x) + Square(anchor.Y - y);
+                if (distance <= best && (nearest == null || distance < best))
+                {
+                    nearest = anchor;
+                    best = distance;
+                }
+            }
+            return nearest;
+        }
+
+        /// <summary>
+        /// A point snapped onto an anchor: where the anchor lies, on its arm or, for a crossing, on the arm the frame locates
+        /// it on; with the place of an arm anchor or the place a point keeps. Not valid where the frame cannot locate it.
+        /// </summary>
+        private static OmsiMarkingSnap OnAnchor(IOmsiMarkingFrame frame, OmsiMarkingSet set, OmsiMarkingAnchor anchor)
+        {
+            var snap = new OmsiMarkingSnap();
+            int arm;
+            double along;
+            double across;
+            if (anchor.Arm >= 0)
+            {
+                arm = anchor.Arm;
+                if (!frame.LocateOn(arm, anchor.X, anchor.Y, out along, out across))
+                    return snap;
+            }
+            else if (!frame.Locate(anchor.X, anchor.Y, out arm, out along, out across))
+                return snap;
+            if (anchor.IsFree)
+                snap.SnapPlace = set?.Points.Find(point => point != null && string.Equals(point.Key, anchor.Key, StringComparison.Ordinal))?.SnapPlace;
+            else if (anchor.Row >= 0)
+            {
+                var places = frame.Places(arm);
+                for (var index = 0; index < places.Count; index++)
+                    if (places[index].Index == anchor.Index)
+                        snap.SnapPlace = OmsiMarkingPlace.KeyOf(places, index);
+            }
+            var height = anchor.Height;
+            if (anchor.IsCrossing)
+            {
+                // A crossing's height runs along its lines; the point stored from it is drawn on the arm it is located on,
+                // as PointAnchors places it, so the snap takes that height too.
+                var onArm = frame.SurfaceHeight(anchor.X, anchor.Y) ?? NearestHeight(frame.ArmAnchors, arm, anchor.X, anchor.Y);
+                if (!onArm.HasValue)
+                    return snap;
+                height = onArm.Value;
+            }
+            snap.Valid = true;
+            snap.SnappedTo = "anchor";
+            snap.AnchorKey = anchor.Key;
+            snap.Arm = arm;
+            snap.Along = along;
+            snap.Across = across;
+            snap.X = anchor.X;
+            snap.Y = anchor.Y;
+            snap.Height = height;
+            return snap;
+        }
+
+        /// <summary>Where along an arm its row of anchors nearest a distance lies, if within reach.</summary>
+        private static double? NearestRow(IOmsiMarkingFrame frame, int arm, double along, double reach)
+        {
+            var sums = new Dictionary<int, double>();
+            var counts = new Dictionary<int, int>();
+            foreach (var anchor in frame.ArmAnchors)
+            {
+                if (anchor.Arm != arm || anchor.Row < 0 || !frame.LocateOn(arm, anchor.X, anchor.Y, out var anchorAlong, out _))
+                    continue;
+                sums.TryGetValue(anchor.Row, out var sum);
+                counts.TryGetValue(anchor.Row, out var count);
+                sums[anchor.Row] = sum + anchorAlong;
+                counts[anchor.Row] = count + 1;
+            }
+            double? nearest = null;
+            foreach (var row in sums.Keys.OrderBy(key => key))
+            {
+                var rowAlong = sums[row] / counts[row];
+                if (Math.Abs(rowAlong - along) <= reach && (!nearest.HasValue || Math.Abs(rowAlong - along) < Math.Abs(nearest.Value - along)))
+                    nearest = rowAlong;
+            }
+            return nearest;
+        }
+
+        /// <summary>
+        /// Moves a point onto the nearest line of a set within reach, at the foot of the perpendicular, located afresh on
+        /// the frame's arms; false and unchanged where no line is that near.
+        /// </summary>
+        private static bool OnMarking(IOmsiMarkingFrame frame, OmsiMarkingSet set, IReadOnlyList<OmsiMarkingAnchor> anchors, double x, double y,
+            double reach, ref int arm, ref double along, ref double across)
+        {
+            if (set == null || set.Lines.Count == 0)
+                return false;
+            double[] foot = null;
+            var best = reach * reach;
+            foreach (var line in set.Lines)
+            {
+                if (line == null)
+                    continue;
+                var path = PathIn(frame, anchors, line);
+                if (path == null)
+                    continue;
+                for (var index = 1; index < path.Count; index++)
+                {
+                    var a = path[index - 1];
+                    var b = path[index];
+                    var dx = b[0] - a[0];
+                    var dy = b[1] - a[1];
+                    var length = dx * dx + dy * dy;
+                    var t = length < 1e-12 ? 0.0 : Math.Max(0.0, Math.Min(1.0, ((x - a[0]) * dx + (y - a[1]) * dy) / length));
+                    var footX = a[0] + dx * t;
+                    var footY = a[1] + dy * t;
+                    var distance = Square(footX - x) + Square(footY - y);
+                    if (distance <= best)
+                    {
+                        best = distance;
+                        foot = new[] { footX, footY };
+                    }
+                }
+            }
+            if (foot == null || !frame.Locate(foot[0], foot[1], out var footArm, out var footAlong, out var footAcross))
+                return false;
+            arm = footArm;
+            along = footAlong;
+            across = footAcross;
+            return true;
         }
 
         /// <summary>The height of the anchor of an arm nearest a point, or null when the arm has none.</summary>

@@ -30,14 +30,15 @@ namespace OmsiMapEditor.OMSI
         public double Across { get; set; }
 
         /// <summary>
-        /// The place across the arm it snapped to, which it follows when the arm's profile changes; null for a point set
-        /// freely, which keeps its metres.
+        /// The place across the arm it snapped to, by kind, side and order (<see cref="OmsiMarkingPlace.KeyOf"/>, such as
+        /// <c>edgeR0</c>), which it follows when the arm's profile changes (<see cref="OmsiMarkingPlace.LateralOf"/>); null
+        /// for a point set freely, which keeps its metres.
         /// </summary>
-        public int? SnapIndex { get; set; }
+        public string SnapPlace { get; set; }
 
         public OmsiMarkingPoint Copy()
         {
-            return new OmsiMarkingPoint { Key = Key, Arm = Arm, Along = Along, Across = Across, SnapIndex = SnapIndex };
+            return new OmsiMarkingPoint { Key = Key, Arm = Arm, Along = Along, Across = Across, SnapPlace = SnapPlace };
         }
 
         /// <summary>
@@ -99,6 +100,38 @@ namespace OmsiMapEditor.OMSI
         public string Areas { get; }
         public string Arrows { get; }
         public string Points { get; }
+    }
+
+    /// <summary>
+    /// Where a free point set on the carriageway goes (<see cref="OmsiJunctionMarkings.Snap"/>): its arm, along and across
+    /// as a <see cref="OmsiMarkingPoint"/> keeps them, and its place (x, y, height) in the object frame.
+    /// </summary>
+    public sealed class OmsiMarkingSnap
+    {
+        /// <summary>False where the frame has no arm or no surface for the point; then nothing else is set.</summary>
+        public bool Valid;
+
+        public int Arm;
+        public double Along;
+        public double Across;
+        public double X;
+        public double Y;
+        public double Height;
+
+        /// <summary>
+        /// What the point snapped to: onto an anchor or another point "anchor"; across "edge", "lane", "median" or "line";
+        /// only along "row"; onto a line of the markings "marking"; null when set freely or snapped to nothing.
+        /// </summary>
+        public string SnappedTo;
+
+        /// <summary>
+        /// The key of the place across the arm it lies on (<see cref="OmsiMarkingPlace.KeyOf"/>), which the point keeps
+        /// (<see cref="OmsiMarkingPoint.SnapPlace"/>); also on an arm anchor or a point snapped to a place; null otherwise.
+        /// </summary>
+        public string SnapPlace;
+
+        /// <summary>The key of the anchor or point it snapped onto (<see cref="OmsiMarkingAnchor.Key"/>); null otherwise.</summary>
+        public string AnchorKey;
     }
 
     /// <summary>
@@ -248,8 +281,9 @@ namespace OmsiMapEditor.OMSI
         }
 
         /// <summary>
-        /// The points line, such as <c>MapWorks marking points: p0 2 1.5 -1.75; p1 0 12 3.2 @3</c>: key, arm, metres along
-        /// and across to the millimetre and <c>@</c> with the place it snapped to; then the unread entries as they were.
+        /// The points line, such as <c>MapWorks marking points: p0 2 1.5 -1.75; p1 0 12 3.2 @edgeR0</c>: key, arm, metres
+        /// along and across to the millimetre and <c>@</c> with the key of the place it snapped to; then the unread entries
+        /// as they were.
         /// </summary>
         private string WritePoints(string prefix)
         {
@@ -259,8 +293,8 @@ namespace OmsiMapEditor.OMSI
             {
                 text.Append(first ? " " : "; ").Append(point.Key).Append(' ').Append(OmsiNumberFormat.Format(point.Arm)).Append(' ')
                     .Append(Millimetres(point.Along)).Append(' ').Append(Millimetres(point.Across));
-                if (point.SnapIndex.HasValue)
-                    text.Append(" @").Append(OmsiNumberFormat.Format(point.SnapIndex.Value));
+                if (point.SnapPlace != null)
+                    text.Append(" @").Append(point.SnapPlace);
                 first = false;
             }
             foreach (var entry in UnreadPointEntries)
@@ -302,7 +336,11 @@ namespace OmsiMapEditor.OMSI
             }
         }
 
-        /// <summary>A point from one entry of the points line, or null when it does not read as one.</summary>
+        /// <summary>
+        /// A point from one entry of the points line, or null when it does not read as one; so is an entry with a place
+        /// that is no place key (<see cref="OmsiMarkingPlace.IsKey"/>), such as the bare index <c>@3</c> of early
+        /// development files.
+        /// </summary>
         private static OmsiMarkingPoint ParsePoint(string entry)
         {
             var words = entry.Split(' ');
@@ -314,10 +352,9 @@ namespace OmsiMapEditor.OMSI
             var point = new OmsiMarkingPoint { Key = words[0], Arm = arm, Along = along, Across = across };
             if (words.Length == 5)
             {
-                if (words[4].Length < 2 || words[4][0] != '@' ||
-                    !int.TryParse(words[4].Substring(1), NumberStyles.None, CultureInfo.InvariantCulture, out var snap))
+                if (words[4].Length < 2 || words[4][0] != '@' || !OmsiMarkingPlace.IsKey(words[4].Substring(1)))
                     return null;
-                point.SnapIndex = snap;
+                point.SnapPlace = words[4].Substring(1);
             }
             return point;
         }
