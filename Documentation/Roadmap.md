@@ -146,7 +146,7 @@ Ersetzt das Sternmodell der Kreuzungen durch Bausteine. Fälle A1–A3, B1–B2,
       - [x] E2 – Datenmodell freie Punkte am Stern (2. Dezember 2026; Speicherung, Rundlauf, Löschen mit Kaskade, Unity EditMode 1826 von 1826; nicht committet)
       - [x] E3 – Einrasten und Verorten (reine Logik; 2. Dezember 2026; `Snap`, `Locate`, `Places`, Unity EditMode 1853 von 1853; nicht committet)
       - [x] E4 – Oberfläche der Punkte am Stern (2. Dezember 2026; Setzen, Einrasten, Ziehen, Löschen, Panel, Anzeige; Unity EditMode 1853 von 1853; nicht committet; offen: `Snap`-Überladung mit vorberechneten Ankern)
-      - [ ] E5 – Rahmen des Straßenstücks und Speicherung
+      - [x] E5 – Rahmen des Straßenstücks und Speicherung (2. Dezember 2026; Rahmen, Oberflächenhöhen, Speicherung, Loch in der Mündungsfläche im Bogen behoben; Unity EditMode nach dem Zusammenführen: 1888/1888 grün; committet, zusammengeführt in `1d345c5`)
       - [ ] E6 – Neue Stile `sharkteeth`, `cyclecrossing`, Füllung `red`
       - [ ] E7 – „Auto markings“ für Straßenstücke und Randlinienschnitt
       - [ ] E8 – Oberfläche der Straßenstücke
