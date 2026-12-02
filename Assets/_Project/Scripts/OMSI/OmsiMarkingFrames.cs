@@ -458,7 +458,10 @@ namespace OmsiMapEditor.OMSI
         /// <summary>The frame of a road piece as it was built; null when the model was not built.</summary>
         public static OmsiRoadPieceMarkingFrame Of(OmsiRoadPieceModel model)
         {
-            return model != null && model.IsBuilt && model.Layout != null && model.MainShown != null ? new OmsiRoadPieceMarkingFrame(model) : null;
+            return model != null && model.IsBuilt && model.Layout != null && model.Layout.IsBuilt && model.MainShown != null && model.SideShown != null &&
+                   model.Mouth != null
+                ? new OmsiRoadPieceMarkingFrame(model)
+                : null;
         }
 
         /// <summary>For the generator, which builds the markings into the piece before the piece's files are written.</summary>
@@ -780,6 +783,11 @@ namespace OmsiMapEditor.OMSI
         /// Between two anchors or crossings on the main arms 0 and 1 the line runs straight in curve coordinates, t changing evenly
         /// over s, so it keeps its distance from the edge round a bend; null otherwise.
         /// </summary>
+        /// <remarks>
+        /// A line's <see cref="OmsiMarkingLine.Curvature"/> does not apply here, between the main arms of a piece: the line follows the
+        /// main road, as its lane does. The value stays stored with the line and applies again should it end elsewhere; the editor hides
+        /// its control for such lines (ADR 106, stage E8).
+        /// </remarks>
         public List<double[]> Route(OmsiMarkingAnchor from, OmsiMarkingAnchor to)
         {
             if (from == null || to == null || from.IsCrossing || to.IsCrossing || from.IsFree || to.IsFree || from.Arm < 0 || from.Arm > 1 ||
@@ -801,10 +809,12 @@ namespace OmsiMapEditor.OMSI
         }
 
         /// <summary>
-        /// The carriageway as built. Where the piece's own surfaces lie under the point, the one nearest the carriageway's height there
-        /// and no further from it than <see cref="BuiltReach"/>, so the markings lie exactly on the triangles drawn; a kerb or a sidewalk
-        /// is further. Elsewhere, such as half a line's width beyond the carriageway's edge, the carriageway's height itself: in the
-        /// mouth and on the side arm the mouth's surface (<see cref="OmsiRoadPieceLayout.SurfaceAt"/>, with a sidewalk crossing as
+        /// The carriageway as built. Where the piece's own surfaces lie under the point, of those below a kerb's top (<see cref="KerbTop"/>
+        /// above the carriageway's computed height) the one nearest that height, so the markings lie exactly on the triangles drawn, also
+        /// where these leave the computed height by more than <see cref="BuiltReach"/> (a ramp the triangles cut across); a kerb, a
+        /// sidewalk or an island stands higher and is never the carriageway. Elsewhere, such as half a line's width beyond the
+        /// carriageway's edge or over a gap in the surfaces, the computed height itself, counted in <see cref="ComputedHeightPlaces"/>:
+        /// in the mouth and on the side arm the mouth's surface (<see cref="OmsiRoadPieceLayout.SurfaceAt"/>, with a sidewalk crossing as
         /// lowered there), else the main road's surface with the carriageway's own profile height, running on flat beyond its edges.
         /// </summary>
         public double? SurfaceHeight(double x, double y)
@@ -813,11 +823,39 @@ namespace OmsiMapEditor.OMSI
                 return null;
             frame.ToCurve(x, y, out var s, out var t);
             var carriageway = InMouth(x, y, s, t) ? layout.SurfaceAt(x, y) : frame.SurfaceHeight(s, t) + CarriagewayHeight(t);
-            return built.NearestAt(x, y, carriageway, BuiltReach) ?? carriageway;
+            // A surface within BuiltReach, where there is one, is nearer than any beyond it.
+            var onBuilt = built.NearestBelow(x, y, carriageway, carriageway + KerbTop);
+            if (onBuilt.HasValue)
+                return onBuilt;
+            computedPlaces.Add((long)Math.Round(x * 100.0) * 2000003L + (long)Math.Round(y * 100.0));
+            return carriageway;
         }
 
-        /// <summary>A surface built under a point counts as the carriageway when it lies this near the carriageway's height.</summary>
+        /// <summary>Where the piece is built as laid out, the surface under a point lies this near the carriageway's computed height.</summary>
         public const double BuiltReach = 0.025;
+
+        /// <summary>
+        /// A surface built this far above the carriageway's computed height or more is a kerb or stands on one. By the rule that tells a
+        /// raised layer from the carriageway, a rise of more than <see cref="OmsiCrossSectionLayers.KerbRise"/> is a kerb; a lowered kerb
+        /// (<see cref="OmsiRoadPieceCrossing.LoweredRise"/>, as much) is driven over and keeps the markings that cross it. Half a
+        /// centimetre more allows for the surface as built leaving the computed height, as at a ramp the triangles cut across.
+        /// </summary>
+        public const double KerbTop = OmsiCrossSectionLayers.KerbRise + 0.005;
+
+        private readonly HashSet<long> computedPlaces = new HashSet<long>();
+
+        /// <summary>
+        /// How many places, to a centimetre, <see cref="SurfaceHeight"/> gave the computed height because nothing is built under them
+        /// below a kerb's top, since the frame was made or <see cref="ForgetComputedHeights"/> was called. A finding, not an error:
+        /// beyond the carriageway's edge it is expected, within it a gap in the piece's surfaces.
+        /// </summary>
+        public int ComputedHeightPlaces => computedPlaces.Count;
+
+        /// <summary>Starts <see cref="ComputedHeightPlaces"/> again, such as after the anchors, which lie on the carriageway's edges too.</summary>
+        public void ForgetComputedHeights()
+        {
+            computedPlaces.Clear();
+        }
 
         /// <summary>
         /// The main carriageway's profile height at t: within a carriageway layer, or beside them at the nearest one's edge, the lowest
@@ -887,9 +925,10 @@ namespace OmsiMapEditor.OMSI
     }
 
     /// <summary>
-    /// The surfaces of a built object seen from above, to find their heights under a point quickly: every triangle that is not a line
-    /// (no texture of the editor's own markings or the road builder's lines, none that cuts or blends with its alpha), in cells of a
-    /// metre in plan. Positions are in the model's frame: x right, height, y forward.
+    /// The surfaces of a built object seen from above, to find their heights under a point quickly: every flat triangle but those of
+    /// the editor's own markings (textures <c>MapWorks_marking*</c>), in cells of a metre in plan. Textures that cut or blend with their
+    /// alpha count as well: a carriageway may use one, and the road builder's dashed lines lie on the asphalt, which is nearer the
+    /// carriageway's height. Positions are in the model's frame: x right, height, y forward.
     /// </summary>
     internal sealed class OmsiBuiltSurface
     {
@@ -902,7 +941,7 @@ namespace OmsiMapEditor.OMSI
         {
             foreach (var mesh in meshes)
             {
-                if (mesh == null || mesh.UsesAlpha || (mesh.Texture ?? string.Empty).StartsWith("MapWorks_marking", StringComparison.OrdinalIgnoreCase))
+                if (mesh == null || (mesh.Texture ?? string.Empty).StartsWith("MapWorks_marking", StringComparison.OrdinalIgnoreCase))
                     continue;
                 var p = mesh.Positions;
                 for (var index = 0; index + 2 < mesh.Triangles.Count; index += 3)
@@ -941,10 +980,10 @@ namespace OmsiMapEditor.OMSI
         }
 
         /// <summary>
-        /// Of the surfaces under a point, the height nearest <paramref name="near"/>, if within <paramref name="reach"/> of it; null
-        /// without such a surface.
+        /// Of the surfaces under a point lower than <paramref name="below"/>, the height nearest <paramref name="near"/>; null without
+        /// such a surface.
         /// </summary>
-        public double? NearestAt(double x, double y, double near, double reach)
+        public double? NearestBelow(double x, double y, double near, double below)
         {
             if (!cells.TryGetValue(Key(Cell(x), Cell(y)), out var list))
                 return null;
@@ -960,7 +999,7 @@ namespace OmsiMapEditor.OMSI
                 if (first < edge || second < edge || third < edge)
                     continue;
                 var height = first * t[2] + second * t[5] + third * t[8];
-                if (Math.Abs(height - near) <= reach && (!best.HasValue || Math.Abs(height - near) < Math.Abs(best.Value - near)))
+                if (height < below && (!best.HasValue || Math.Abs(height - near) < Math.Abs(best.Value - near)))
                     best = height;
             }
             return best;

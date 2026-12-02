@@ -43,6 +43,15 @@ namespace OmsiMapEditor.OMSI
         public OmsiGeneratedObject Generated { get; internal set; }
 
         public List<string> Warnings { get; } = new List<string>();
+
+        /// <summary>
+        /// Findings about the markings that are not warnings to the user: how many of their places got the carriageway's computed height
+        /// because no surface of the piece is built under them below a kerb's top
+        /// (<see cref="OmsiRoadPieceMarkingFrame.ComputedHeightPlaces"/>). Expected beyond the carriageway's edge; within it they point
+        /// to a gap in the piece's surfaces.
+        /// </summary>
+        public List<string> MarkingFindings { get; } = new List<string>();
+
         public List<string> Errors { get; } = new List<string>();
         public bool IsBuilt => Errors.Count == 0 && Generated != null;
 
@@ -172,7 +181,15 @@ namespace OmsiMapEditor.OMSI
             // The markings lie on the surfaces just built; a piece without them is written as before, byte for byte.
             var markings = definition.Markings;
             if (markings.Lines.Count > 0 || markings.Areas.Count > 0 || markings.Arrows.Count > 0)
-                builder.AddMarkings(new OmsiRoadPieceMarkingFrame(model), markings);
+            {
+                var markingFrame = new OmsiRoadPieceMarkingFrame(model);
+                // The anchors on the carriageway's edges take the computed height; only the markings' own places are counted.
+                markingFrame.ForgetComputedHeights();
+                builder.AddMarkings(markingFrame, markings);
+                if (markingFrame.ComputedHeightPlaces > 0)
+                    model.MarkingFindings.Add(markingFrame.ComputedHeightPlaces.ToString(CultureInfo.InvariantCulture) +
+                                              " places of the markings have no surface built under them below a kerb's top; they lie on the carriageway's computed height.");
+            }
             var paths = OmsiRoadPiecePaths.Build(layout, definition, mainProfile, mainLayers, sideProfile, sideLayers, connections);
             model.Paths = paths;
             model.Warnings.AddRange(paths.Warnings);

@@ -276,6 +276,38 @@ namespace OmsiMapEditor.Tests
         private static List<double> SurfaceHeights(OmsiRoadPieceModel model, double x, double y)
         {
             var heights = new List<double>();
+            if (!SurfaceCells(model).TryGetValue(CellKey((long)Math.Floor(x), (long)Math.Floor(y)), out var triangles))
+                return heights;
+            foreach (var t in triangles)
+            {
+                double ax = t[0], ay = t[1], bx = t[3], by = t[4], cx = t[6], cy = t[7];
+                var determinant = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+                var first = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / determinant;
+                var second = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / determinant;
+                var third = 1.0 - first - second;
+                if (first < -1e-9 || second < -1e-9 || third < -1e-9)
+                    continue;
+                heights.Add(first * t[2] + second * t[5] + third * t[8]);
+            }
+            return heights;
+        }
+
+        private static long CellKey(long x, long y) => x * 2000003L + y;
+
+        /// <summary>The model whose surfaces <see cref="cells"/> hold; its meshes are read once, so a test changes none after reading.</summary>
+        private static OmsiRoadPieceModel indexed;
+
+        private static Dictionary<long, List<double[]>> cells;
+
+        /// <summary>
+        /// The flat triangles of the piece's own surfaces (x, y, height of each corner), by cells of a metre in plan; without lines,
+        /// neither the markings' nor the road builder's line strips.
+        /// </summary>
+        private static Dictionary<long, List<double[]>> SurfaceCells(OmsiRoadPieceModel model)
+        {
+            if (ReferenceEquals(model, indexed))
+                return cells;
+            var found = new Dictionary<long, List<double[]>>();
             foreach (var mesh in model.Meshes)
             {
                 if (mesh.Texture.StartsWith("MapWorks_marking", StringComparison.OrdinalIgnoreCase))
@@ -284,19 +316,26 @@ namespace OmsiMapEditor.Tests
                 for (var index = 0; index < mesh.Triangles.Count; index += 3)
                 {
                     int a = mesh.Triangles[index], b = mesh.Triangles[index + 1], c = mesh.Triangles[index + 2];
-                    double ax = p[a * 3], ay = p[a * 3 + 2], bx = p[b * 3], by = p[b * 3 + 2], cx = p[c * 3], cy = p[c * 3 + 2];
-                    var determinant = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
-                    if (Math.Abs(determinant) < 1e-9)
+                    var t = new[] { p[a * 3], p[a * 3 + 2], p[a * 3 + 1], p[b * 3], p[b * 3 + 2], p[b * 3 + 1], p[c * 3], p[c * 3 + 2], p[c * 3 + 1] };
+                    if (Math.Abs((t[4] - t[7]) * (t[0] - t[6]) + (t[6] - t[3]) * (t[1] - t[7])) < 1e-9)
                         continue;
-                    var first = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / determinant;
-                    var second = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / determinant;
-                    var third = 1.0 - first - second;
-                    if (first < -1e-9 || second < -1e-9 || third < -1e-9)
-                        continue;
-                    heights.Add(first * p[a * 3 + 1] + second * p[b * 3 + 1] + third * p[c * 3 + 1]);
+                    // A centimetre more on each side, so a point on a cell's border finds the triangles of both.
+                    var lowX = (long)Math.Floor(Math.Min(t[0], Math.Min(t[3], t[6])) - Centimetre);
+                    var highX = (long)Math.Floor(Math.Max(t[0], Math.Max(t[3], t[6])) + Centimetre);
+                    var lowY = (long)Math.Floor(Math.Min(t[1], Math.Min(t[4], t[7])) - Centimetre);
+                    var highY = (long)Math.Floor(Math.Max(t[1], Math.Max(t[4], t[7])) + Centimetre);
+                    for (var cellX = lowX; cellX <= highX; cellX++)
+                        for (var cellY = lowY; cellY <= highY; cellY++)
+                        {
+                            if (!found.TryGetValue(CellKey(cellX, cellY), out var list))
+                                found[CellKey(cellX, cellY)] = list = new List<double[]>();
+                            list.Add(t);
+                        }
                 }
             }
-            return heights;
+            indexed = model;
+            cells = found;
+            return found;
         }
 
         /// <summary>
@@ -348,12 +387,37 @@ namespace OmsiMapEditor.Tests
                     var under = SurfaceUnder(model, x, y, height, true);
                     Assert.IsTrue(under.HasValue, what + ": nothing built under triangle " + index / 3);
                     var where = what + ": triangle " + index / 3 + " at " + x.ToString("0.000") + ", " + y.ToString("0.000");
-                    var step = Math.Abs(under.Value - (surface[a].Value + surface[b].Value + surface[c].Value) / 3.0) > Centimetre;
+                    var step = Math.Abs(under.Value - (surface[a].Value + surface[b].Value + surface[c].Value) / 3.0) > Centimetre ||
+                               CrossesStep(model, p, a, b, surface[a].Value) || CrossesStep(model, p, b, c, surface[b].Value) ||
+                               CrossesStep(model, p, c, a, surface[c].Value);
                     var lift = height - under.Value;
                     Assert.IsTrue(step ? lift > 0.0 : Lifted(lift), where + " lies " + lift.ToString("0.0000") + " m above the surface");
                 }
             }
             return checkedVertices;
+        }
+
+        /// <summary>
+        /// True where the surface under the straight way from vertex <paramref name="a"/> to <paramref name="b"/> jumps by more than a
+        /// centimetre within a centimetre, as at a kerb's face: followed from <paramref name="from"/>, the height under a's place.
+        /// </summary>
+        private static bool CrossesStep(OmsiRoadPieceModel model, List<double> p, int a, int b, double from)
+        {
+            double ax = p[a * 3], ay = p[a * 3 + 2], bx = p[b * 3], by = p[b * 3 + 2];
+            var count = Math.Max(1, (int)Math.Ceiling(Math.Sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay)) / Centimetre));
+            var previous = from;
+            for (var step = 1; step <= count; step++)
+            {
+                var share = (double)step / count;
+                var heights = SurfaceHeights(model, ax + (bx - ax) * share, ay + (by - ay) * share);
+                if (heights.Count == 0)
+                    continue;
+                var next = heights.OrderBy(height => Math.Abs(height - previous)).First();
+                if (Math.Abs(next - previous) > Centimetre)
+                    return true;
+                previous = next;
+            }
+            return false;
         }
 
         /// <summary>Lines along and across the piece, from the side arm into the main road, between free points and an area, all on the carriageway.</summary>
@@ -436,6 +500,209 @@ namespace OmsiMapEditor.Tests
                     OmsiJunctionMarkings.SurfaceStep + 1e-9);
             foreach (var point in path)
                 Assert.AreEqual(markingFrame.SurfaceHeight(point[0], point[1]).Value, point[2], 1e-9);
+        }
+
+        /// <summary>
+        /// The middle of every edge of the markings lies its lift above the surface built under it, to 5 mm, so no area or arrow sinks
+        /// between its points where the surface bends; over a step of the surface, such as a lowered kerb, it only has to stay above it.
+        /// Returns how many edges were checked.
+        /// </summary>
+        private static int AssertEdgesOnTheSurface(OmsiRoadPieceModel model, string what)
+        {
+            var checkedEdges = 0;
+            foreach (var mesh in model.Meshes.Where(each => model.Generated.Files.Keys.Any(key => key.EndsWith("\\" + each.Texture, StringComparison.OrdinalIgnoreCase))))
+            {
+                var p = mesh.Positions;
+                var surface = new double?[p.Count / 3];
+                for (var index = 0; index < p.Count; index += 3)
+                    surface[index / 3] = SurfaceUnder(model, p[index], p[index + 2], p[index + 1], true);
+                for (var index = 0; index < mesh.Triangles.Count; index += 3)
+                    for (var corner = 0; corner < 3; corner++)
+                    {
+                        int a = mesh.Triangles[index + corner], b = mesh.Triangles[index + (corner + 1) % 3];
+                        double x = (p[a * 3] + p[b * 3]) / 2.0, y = (p[a * 3 + 2] + p[b * 3 + 2]) / 2.0, height = (p[a * 3 + 1] + p[b * 3 + 1]) / 2.0;
+                        var under = SurfaceUnder(model, x, y, height, true);
+                        var where = what + ": the middle of edge " + a + "-" + b + " at " + x.ToString("0.000") + ", " + y.ToString("0.000");
+                        Assert.IsTrue(under.HasValue && surface[a].HasValue && surface[b].HasValue, where + ": nothing built under it");
+                        var step = CrossesStep(model, p, a, b, surface[a].Value);
+                        var lift = height - under.Value;
+                        Assert.IsTrue(step ? lift > -1e-6 : Lifted(lift), where + " lies " + lift.ToString("0.0000") + " m above the surface");
+                        checkedEdges++;
+                    }
+            }
+            return checkedEdges;
+        }
+
+        /// <summary>
+        /// The street with edge lines and its carriageway crowned: 18 cm high in the middle, 10 cm at the kerbs; the dashed line in the
+        /// middle 2 cm above the crown, as the road builder lays its lines above the asphalt.
+        /// </summary>
+        private static byte[] CrownedStreet()
+        {
+            var text = OmsiRoadTypeWriter.Write(OmsiRoadType.Parse(LinedStreet)).Sli;
+            foreach (var change in new[]
+                     {
+                         "[profilepnt]\r\n0.000\r\n0.100", "[profilepnt]\r\n0.000\r\n0.180", "[profilepnt]\r\n-0.060\r\n0.120", "[profilepnt]\r\n-0.060\r\n0.198",
+                         "[profilepnt]\r\n0.060\r\n0.120", "[profilepnt]\r\n0.060\r\n0.198"
+                     }.Select((text, index) => new { text, index }).GroupBy(each => each.index / 2).Select(pair => pair.Select(each => each.text).ToArray()))
+            {
+                Assert.IsTrue(text.Contains(change[0]), "the street holds no \"" + change[0] + "\"");
+                text = text.Replace(change[0], change[1]);
+            }
+            return OmsiTextFile.Encode(text, OmsiTextEncoding.Windows1252);
+        }
+
+        private static OmsiRoadPieceModel Build(byte[] main, string side, OmsiRoadPieceDefinition definition, OmsiSplineRecord spline)
+        {
+            var model = OmsiRoadPieceGenerator.Build(definition, main, Sli(side), spline, null, "Test piece");
+            Assert.IsTrue(model.IsBuilt, string.Join(Environment.NewLine, model.Errors));
+            return model;
+        }
+
+        /// <summary>A free point of the side arm where the main road's curve coordinates (s, t) lie.</summary>
+        private static OmsiMarkingPoint SidePoint(OmsiRoadPieceModel model, IOmsiMarkingFrame frame, string key, double s, double t)
+        {
+            model.Layout.Frame.ToLocal(s, t, out var x, out var y);
+            Assert.IsTrue(frame.LocateOn(2, x, y, out var along, out var across));
+            return new OmsiMarkingPoint { Key = key, Arm = 2, Along = along, Across = across };
+        }
+
+        [Test]
+        public void AreasAndArrowsFollowTheSurfaceOverALoweredKerbAndARamp()
+        {
+            // A Sperrfläche and an arrow over the Gehwegüberfahrt of a bend: from the mouth's carriageway over the lowered kerb, along
+            // the crossing's ramp and down beyond it, where the surface bends between the corners of their triangles.
+            var definition = Piece(20, 80, 40, OmsiRoadPieceSide.Right, 90);
+            Across(definition, VergeStreet, OmsiLayerKind.Sidewalk);
+            var spline = Spline(120, -150, 1, 6, 0, 0, 3.25);
+            var plain = Build(VergeStreet, SharedSurface, definition, spline);
+            var crossing = plain.Layout.Crossing;
+            Assert.IsNotNull(crossing, "the sidewalk crosses the mouth");
+            var frame = FrameOf(plain);
+            var station = plain.Layout.Frame.MouthStation;
+            var set = definition.Markings;
+            set.Points.Add(SidePoint(plain, frame, "p10", station - 1.5, crossing.InnerT - 1.0));
+            set.Points.Add(SidePoint(plain, frame, "p11", station + 1.5, crossing.InnerT - 1.0));
+            set.Points.Add(SidePoint(plain, frame, "p12", station + 1.5, crossing.OuterT + 1.5));
+            set.Points.Add(SidePoint(plain, frame, "p13", station - 1.5, crossing.OuterT + 1.5));
+            var area = new OmsiMarkingArea { Fill = OmsiMarkingFill.Hatched };
+            area.Corners.AddRange(new[] { "p10", "p11", "p12", "p13" });
+            set.Areas.Add(area);
+            // The arrow lies between the give-way line's ends, moved back so it starts a metre before the lowered kerb.
+            var stop = frame.ArmAnchors.Where(each => each.Arm == 2 && each.Row == 1).OrderBy(each => each.Lateral).ToList();
+            plain.Layout.Frame.ToCurve((stop[0].X + stop[stop.Count - 1].X) / 2.0, (stop[0].Y + stop[stop.Count - 1].Y) / 2.0, out _, out var stopT);
+            set.Arrows.Add(new OmsiMarkingArrow { From = stop[0].Key, To = stop[stop.Count - 1].Key, Distance = crossing.InnerT - 1.0 - stopT, Outward = true });
+
+            var model = Build(VergeStreet, SharedSurface, definition, spline);
+
+            Assert.Greater(AssertOnTheSurface(model, "crossing"), 100);
+            Assert.Greater(AssertEdgesOnTheSurface(model, "crossing"), 300);
+        }
+
+        [TestCase(0.0)]
+        [TestCase(150.0)]
+        public void AreasAndArrowsFollowACrownedCarriagewayWithChangingCant(double radius)
+        {
+            // A Sperrfläche and an arrow across both lanes of a carriageway crowned in its middle, its cant changing along the piece.
+            var main = CrownedStreet();
+            var spline = Spline(100, radius, 1, 6, 2.5, -2.5);
+            var definition = Piece(0, 80, 40, OmsiRoadPieceSide.Right, 90);
+            var frame = FrameOf(Build(main, NarrowSide, Piece(0, 80, 40, OmsiRoadPieceSide.Right, 90), spline));
+            var set = definition.Markings;
+            set.Points.Add(new OmsiMarkingPoint { Key = "p10", Arm = 1, Along = 8.0, Across = -2.5 });
+            set.Points.Add(new OmsiMarkingPoint { Key = "p11", Arm = 1, Along = 8.0, Across = 2.5 });
+            set.Points.Add(new OmsiMarkingPoint { Key = "p12", Arm = 1, Along = 16.0, Across = 2.5 });
+            set.Points.Add(new OmsiMarkingPoint { Key = "p13", Arm = 1, Along = 16.0, Across = -2.5 });
+            var area = new OmsiMarkingArea { Fill = OmsiMarkingFill.YellowHatched };
+            area.Corners.AddRange(new[] { "p10", "p11", "p12", "p13" });
+            set.Areas.Add(area);
+            // The arrow between the lanes' outer edges at the piece's end, moved back to lie 20 to 25 m along arm 1, beside the area.
+            var left = AnchorAt(frame, 1, 0, -3.05);
+            var right = AnchorAt(frame, 1, 0, 3.05);
+            Assert.IsTrue(frame.LocateOn(1, (left.X + right.X) / 2.0, (left.Y + right.Y) / 2.0, out var anchorsAlong, out _));
+            set.Arrows.Add(new OmsiMarkingArrow { From = left.Key, To = right.Key, Distance = 20.0 - anchorsAlong, Outward = true });
+
+            var model = Build(main, NarrowSide, definition, spline);
+
+            // The crown is built: 8 cm between the middle and the edge of the carriageway, as the markings lie.
+            var markingFrame = FrameOf(model);
+            var curve = model.Layout.Frame;
+            curve.ToLocal(curve.MouthStation + 12.0, 0.0, out var middleX, out var middleY);
+            curve.ToLocal(curve.MouthStation + 12.0, 3.2, out var edgeX, out var edgeY);
+            Assert.AreEqual(0.08, markingFrame.SurfaceHeight(middleX, middleY).Value - markingFrame.SurfaceHeight(edgeX, edgeY).Value, 0.02);
+            Assert.Greater(AssertOnTheSurface(model, "crowned"), 100);
+            Assert.Greater(AssertEdgesOnTheSurface(model, "crowned"), 300);
+        }
+
+        /// <summary>The street with its asphalt in a texture that cuts with its alpha, as some carriageways do.</summary>
+        private static byte[] AlphaStreet()
+        {
+            var text = OmsiRoadTypeWriter.Write(OmsiRoadType.Parse(LinedStreet)).Sli;
+            var asphalt = "[texture]\r\n" + System.IO.Path.GetFileName(OmsiRoadTypeWriter.AsphaltTexture) + "\r\n\r\n";
+            Assert.IsTrue(text.Contains(asphalt), "the street names its asphalt");
+            return OmsiTextFile.Encode(text.Replace(asphalt, asphalt + "[matl_alpha]\r\n1\r\n\r\n"), OmsiTextEncoding.Windows1252);
+        }
+
+        [Test]
+        public void MarkingsLieOnACarriagewayWhoseTextureUsesAlphaAndOnTheSurfaceAsBuilt()
+        {
+            var main = AlphaStreet();
+            var spline = Spline(100, 150, 2, 2, 2.5, 2.5);
+            var model = Build(main, NarrowSide, Piece(0, 80, 40, OmsiRoadPieceSide.Right, 90), spline);
+            var road = model.Meshes.Where(mesh => mesh.UsesAlpha && mesh.Texture.IndexOf("MapWorks_marking", StringComparison.OrdinalIgnoreCase) < 0).ToList();
+            Assert.IsNotEmpty(road, "the carriageway is drawn with alpha");
+            var curve = model.Layout.Frame;
+            curve.ToLocal(curve.MouthStation + 20.37, -1.63, out var x, out var y);
+            var built = SurfaceHeights(model, x, y);
+            Assert.AreEqual(1, built.Count, "one surface under the lane");
+            Assert.AreEqual(built[0], FrameOf(model).SurfaceHeight(x, y).Value, 1e-9, "the marking lies on the carriageway with alpha");
+
+            // Raised by 2.7 cm, beyond the reach a surface built as laid out has, but below a kerb's top: still the surface as built.
+            void Raise(double by)
+            {
+                foreach (var mesh in road)
+                    for (var index = 1; index < mesh.Positions.Count; index += 3)
+                        mesh.Positions[index] += by;
+            }
+            Raise(0.027);
+            var frame = FrameOf(model);
+            frame.ForgetComputedHeights();
+            Assert.AreEqual(built[0] + 0.027, frame.SurfaceHeight(x, y).Value, 1e-9);
+            Assert.AreEqual(0, frame.ComputedHeightPlaces);
+            // Raised to a kerb's top: that is no carriageway; the computed height, counted as such.
+            Raise(OmsiRoadPieceMarkingFrame.KerbTop - 0.027 + 0.01);
+            frame = FrameOf(model);
+            frame.ForgetComputedHeights();
+            Assert.AreEqual(built[0], frame.SurfaceHeight(x, y).Value, 0.002);
+            Assert.AreEqual(1, frame.ComputedHeightPlaces);
+            Raise(-OmsiRoadPieceMarkingFrame.KerbTop - 0.01);
+
+            // Markings built into that piece lie on its alpha carriageway, and every place of them inside the carriageway is on it.
+            var definition = Piece(0, 80, 40, OmsiRoadPieceSide.Right, 90);
+            definition.Markings.Points.Add(new OmsiMarkingPoint { Key = "p10", Arm = 1, Along = 8.0, Across = -2.5 });
+            definition.Markings.Points.Add(new OmsiMarkingPoint { Key = "p11", Arm = 1, Along = 8.0, Across = 2.5 });
+            definition.Markings.Points.Add(new OmsiMarkingPoint { Key = "p12", Arm = 1, Along = 16.0, Across = 0.0 });
+            var area = new OmsiMarkingArea { Fill = OmsiMarkingFill.Hatched };
+            area.Corners.AddRange(new[] { "p10", "p11", "p12" });
+            definition.Markings.Areas.Add(area);
+            definition.Markings.Lines.Add(new OmsiMarkingLine { From = "p10", To = "p12", Style = OmsiMarkingStyle.LaneBoundary });
+            var marked = Build(main, NarrowSide, definition, spline);
+            Assert.Greater(AssertOnTheSurface(marked, "alpha"), 50);
+            CollectionAssert.IsEmpty(marked.MarkingFindings);
+        }
+
+        [Test]
+        public void TheFrameOfAPieceWithoutAMouthOrSideProfileIsNull()
+        {
+            var model = Build(Street, NarrowSide, Piece(0, 80, 40, OmsiRoadPieceSide.Right, 90), Spline(100));
+            Assert.IsNotNull(OmsiRoadPieceMarkingFrame.Of(model));
+            var mouth = model.Mouth;
+            model.Mouth = null;
+            Assert.IsNull(OmsiRoadPieceMarkingFrame.Of(model));
+            model.Mouth = mouth;
+            model.SideShown = null;
+            Assert.IsNull(OmsiRoadPieceMarkingFrame.Of(model));
+            Assert.IsNull(OmsiRoadPieceMarkingFrame.Of(null));
         }
 
         // ---- Storing ----
