@@ -167,27 +167,8 @@ namespace OmsiMapEditor.OMSI
             if (readFile == null)
                 throw new ArgumentNullException(nameof(readFile));
             var result = new OmsiRoadPieceEdit { Stored = stored };
-            if (stored.IsReadOnly)
-            {
-                result.Problem = "The piece was made by a newer version of OMSI MapWorks; it is not changed.";
-                result.ProblemKind = OmsiRoadPieceProblem.ReadOnly;
+            if (!CanBuild(stored, readFile, result, out var mainSli, out var sideSli))
                 return result;
-            }
-            if (stored.Mouths.Count == 0)
-            {
-                result.Problem = "The piece has no mouth.";
-                result.ProblemKind = OmsiRoadPieceProblem.NoMouth;
-                return result;
-            }
-            var mainSli = readFile(stored.ProfilePath);
-            var sideSli = readFile(stored.Mouths[0].ProfilePath);
-            if (mainSli == null || sideSli == null)
-            {
-                result.Problem = "The profile " + (mainSli == null ? stored.ProfilePath : stored.Mouths[0].ProfilePath) + " was not found in the installation.";
-                result.ProblemKind = OmsiRoadPieceProblem.ProfileMissing;
-                result.ProblemDetail = mainSli == null ? stored.ProfilePath : stored.Mouths[0].ProfilePath;
-                return result;
-            }
 
             // The unchanged piece: its arm and port are what the side road is joined to.
             var reference = Build(Local(Copy(stored)), mainSli, sideSli, readFile, friendlyName);
@@ -249,6 +230,90 @@ namespace OmsiMapEditor.OMSI
             model.Generated.Sco = final.WriteInto(model.Generated.Sco);
             model.Definition = final;
             return result;
+        }
+
+        /// <summary>
+        /// Makes a placed piece again with other road markings (ADR 044 at road pieces), in one build: markings change nothing of the
+        /// piece's layout, so its port and its path keys stay as they are and no reference build is needed (<see cref="OmsiRoadPieceEdit.Reference"/>
+        /// stays null, the port's shift and turn 0). The arm keeps the length the definition gives it.
+        /// </summary>
+        /// <param name="stored">The definition of the placed piece (<see cref="Read"/>).</param>
+        /// <param name="markings">The piece's markings from now on; a copy is taken.</param>
+        /// <param name="cutEdgeLine">Whether the main road's own edge line is cut at the mouth (<see cref="OmsiRoadPieceMouth.CutsEdgeLine"/>); null keeps the stored choice.</param>
+        /// <param name="readFile">Reads a file by its path relative to the installation (profiles, textures); null when it is missing.</param>
+        public static OmsiRoadPieceEdit PlanMarkings(OmsiRoadPieceDefinition stored, OmsiMarkingSet markings, bool? cutEdgeLine, Func<string, byte[]> readFile,
+            string friendlyName = null)
+        {
+            if (stored == null)
+                throw new ArgumentNullException(nameof(stored));
+            if (markings == null)
+                throw new ArgumentNullException(nameof(markings));
+            if (readFile == null)
+                throw new ArgumentNullException(nameof(readFile));
+            var result = new OmsiRoadPieceEdit { Stored = stored };
+            if (!CanBuild(stored, readFile, result, out var mainSli, out var sideSli))
+                return result;
+            var edited = Copy(stored);
+            edited.SetMarkings(markings);
+            if (cutEdgeLine.HasValue)
+                edited.Mouths[0].CutsEdgeLine = cutEdgeLine.Value;
+            result.Edited = edited;
+            var model = Build(Local(Copy(edited)), mainSli, sideSli, readFile, friendlyName);
+            result.Model = model;
+            if (!model.IsBuilt)
+            {
+                result.Problem = "The piece cannot be laid out as it is: " + string.Join(" ", model.Errors);
+                result.ProblemKind = OmsiRoadPieceProblem.CannotLayOut;
+                result.ProblemDetail = string.Join(" ", model.Errors);
+                return result;
+            }
+            // The file keeps the stations of the spline the piece was cut from.
+            var final = OmsiRoadPieceDefinition.Parse(model.Generated.Sco);
+            final.StartStation = stored.StartStation;
+            final.EndStation = stored.EndStation;
+            model.Generated.Sco = final.WriteInto(model.Generated.Sco);
+            model.Definition = final;
+            return result;
+        }
+
+        /// <summary>
+        /// The placed piece built as stored, for the markings tool to take its anchors and surface from
+        /// (<see cref="OmsiRoadPieceMarkingFrame.Of"/>); null when a profile is missing or the piece is read-only, as <see cref="BuildStored"/>.
+        /// </summary>
+        public static OmsiRoadPieceModel MarkingModel(OmsiRoadPieceDefinition stored, Func<string, byte[]> readFile)
+        {
+            return BuildStored(stored, readFile);
+        }
+
+        /// <summary>
+        /// Whether a stored piece can be built at all: not read-only, with a mouth and both profiles in the installation; else the
+        /// problem is set on <paramref name="result"/>.
+        /// </summary>
+        private static bool CanBuild(OmsiRoadPieceDefinition stored, Func<string, byte[]> readFile, OmsiRoadPieceEdit result, out byte[] mainSli, out byte[] sideSli)
+        {
+            mainSli = sideSli = null;
+            if (stored.IsReadOnly)
+            {
+                result.Problem = "The piece was made by a newer version of OMSI MapWorks; it is not changed.";
+                result.ProblemKind = OmsiRoadPieceProblem.ReadOnly;
+                return false;
+            }
+            if (stored.Mouths.Count == 0)
+            {
+                result.Problem = "The piece has no mouth.";
+                result.ProblemKind = OmsiRoadPieceProblem.NoMouth;
+                return false;
+            }
+            mainSli = readFile(stored.ProfilePath);
+            sideSli = readFile(stored.Mouths[0].ProfilePath);
+            if (mainSli == null || sideSli == null)
+            {
+                result.Problem = "The profile " + (mainSli == null ? stored.ProfilePath : stored.Mouths[0].ProfilePath) + " was not found in the installation.";
+                result.ProblemKind = OmsiRoadPieceProblem.ProfileMissing;
+                result.ProblemDetail = mainSli == null ? stored.ProfilePath : stored.Mouths[0].ProfilePath;
+                return false;
+            }
+            return true;
         }
 
         /// <summary>

@@ -162,6 +162,13 @@ namespace OmsiMapEditor.OMSI
         public OmsiRoadPieceLayerSettings UpstreamLayers { get; } = new OmsiRoadPieceLayerSettings();
         public OmsiRoadPieceLayerSettings DownstreamLayers { get; } = new OmsiRoadPieceLayerSettings();
 
+        /// <summary>
+        /// Whether the main road's own edge line on the mouth's side is cut between the corners, kept as the token
+        /// <c>edgeline=cut</c> of the mouth line (ADR 106, markings at road pieces); false keeps it and writes no token.
+        /// Stored only so far: the generator cuts the line from stage E7 on.
+        /// </summary>
+        public bool CutsEdgeLine { get; set; }
+
         public List<string> UnknownTokens { get; } = new List<string>();
     }
 
@@ -176,6 +183,8 @@ namespace OmsiMapEditor.OMSI
     /// MapWorks piece layers 0.up: 3=end 4=across:1.5 | 3=sidewalk@4.25 4=cycle@6.5
     /// MapWorks piece layer kinds: main.4=cycle side.2=sidewalk
     /// MapWorks path keys: 0.0.1.0 0.0.1.1 0.2.0.0
+    /// MapWorks piece markings: 0.0.1-1.0.3 edge 0; 2.1.0-2.1.2 giveway 0
+    /// MapWorks piece marking points: p0 2 1.5 -1.75
     /// </code>
     /// A missing line or key keeps its default; unknown keys and unknown <c>MapWorks piece</c> lines are kept verbatim
     /// (with their blanks, without their line ending). Mouths are numbered 0, 1, 2 ... without gaps, and corner and layers
@@ -244,6 +253,13 @@ namespace OmsiMapEditor.OMSI
 
         /// <summary>Stable path keys such as <c>0.2.1.0</c> (node.arm.lane.part); the position is the path index (step 6).</summary>
         public List<string> PathKeys { get; } = new List<string>();
+
+        /// <summary>
+        /// The road markings of the piece (ADR 044 at road pieces): lines, areas, arrows and free points, read from and written to the
+        /// <see cref="OmsiMarkingPrefixes.Piece"/> lines after the path keys, each only with something to keep. A MapWorks before them
+        /// kept these lines as <see cref="UnknownLines"/>, so they read the same either way.
+        /// </summary>
+        public OmsiMarkingSet Markings { get; private set; } = new OmsiMarkingSet();
 
         /// <summary>Lines starting <c>MapWorks piece</c> the editor does not know, verbatim and in order.</summary>
         public List<string> UnknownLines { get; } = new List<string>();
@@ -404,12 +420,16 @@ namespace OmsiMapEditor.OMSI
             }
             var mouthLines = new SortedSet<int>();
             var dependants = new List<KeyValuePair<int, string>>();
+            var markingLines = new StringBuilder();
             foreach (var verbatim in lines)
             {
                 var line = verbatim.Trim();
-                if (!line.StartsWith(VersionPrefix, StringComparison.Ordinal))
+                if (IsMarkingLine(line))
+                    markingLines.Append(line).Append('\n');
+                else if (!line.StartsWith(VersionPrefix, StringComparison.Ordinal))
                     definition.ReadLine(verbatim, line, mouthLines, dependants);
             }
+            definition.Markings = OmsiMarkingSet.Read(markingLines.ToString(), OmsiMarkingPrefixes.Piece);
             var expected = 0;
             foreach (var index in mouthLines)
             {
@@ -458,6 +478,20 @@ namespace OmsiMapEditor.OMSI
             }
             else
                 UnknownLines.Add(verbatim);
+        }
+
+        /// <summary>True for a trimmed line under one of the <see cref="OmsiMarkingPrefixes.Piece"/> prefixes.</summary>
+        private static bool IsMarkingLine(string line)
+        {
+            var prefixes = OmsiMarkingPrefixes.Piece;
+            return line.StartsWith(prefixes.Lines, StringComparison.Ordinal) || line.StartsWith(prefixes.Areas, StringComparison.Ordinal) ||
+                   line.StartsWith(prefixes.Arrows, StringComparison.Ordinal) || line.StartsWith(prefixes.Points, StringComparison.Ordinal);
+        }
+
+        /// <summary>Takes a copy of a set of markings as the piece's own.</summary>
+        internal void SetMarkings(OmsiMarkingSet markings)
+        {
+            Markings = markings == null ? new OmsiMarkingSet() : markings.Copy();
         }
 
         private OmsiRoadPieceMouth MouthAt(int index)
@@ -546,6 +580,14 @@ namespace OmsiMapEditor.OMSI
                     case "profile": mouth.ProfilePath = Unquote(value); break;
                     case "mirrored": mouth.Mirrored = Flag(line, key, value); break;
                     case "length": mouth.ArmLength = value == "auto" ? (double?)null : Double(line, key, value); break;
+                    case "edgeline":
+                        if (value == "cut")
+                            mouth.CutsEdgeLine = true;
+                        else if (value == "keep")
+                            mouth.CutsEdgeLine = false;
+                        else
+                            throw Bad(line, key, value);
+                        break;
                     default: mouth.UnknownTokens.Add(token); break;
                 }
             }
@@ -740,6 +782,9 @@ namespace OmsiMapEditor.OMSI
                     "mirrored=" + (mouth.Mirrored ? "1" : "0"),
                     "length=" + (mouth.ArmLength.HasValue ? OmsiNumberFormat.Format(mouth.ArmLength.Value) : "auto")
                 };
+                // Keeping the edge line is the default and writes nothing, so pieces without the token stay as they were.
+                if (mouth.CutsEdgeLine)
+                    words.Add("edgeline=cut");
                 words.AddRange(mouth.UnknownTokens);
                 text.Append(MouthPrefix).Append(number).Append(": ").Append(string.Join(" ", words)).Append("\r\n");
                 WriteCorner(text, number + ".up", mouth.Upstream);
@@ -754,6 +799,8 @@ namespace OmsiMapEditor.OMSI
                 text.Append(KindsPrefix).Append(' ').Append(string.Join(" ", kinds)).Append("\r\n");
             if (PathKeys.Count > 0)
                 text.Append(KeysPrefix).Append(' ').Append(string.Join(" ", PathKeys)).Append("\r\n");
+            foreach (var line in Markings.WriteLines(OmsiMarkingPrefixes.Piece))
+                text.Append(line).Append("\r\n");
             foreach (var line in UnknownLines)
                 text.Append(line).Append("\r\n");
             return text.ToString();

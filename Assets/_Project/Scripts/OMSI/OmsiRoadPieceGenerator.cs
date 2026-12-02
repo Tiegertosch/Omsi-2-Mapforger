@@ -45,6 +45,15 @@ namespace OmsiMapEditor.OMSI
         public List<string> Warnings { get; } = new List<string>();
         public List<string> Errors { get; } = new List<string>();
         public bool IsBuilt => Errors.Count == 0 && Generated != null;
+
+        /// <summary>The main and the side profile as their splines show them (mirrored as they say); the main one classified with the user's kinds.</summary>
+        internal OmsiSplineProfile MainShown { get; set; }
+
+        internal OmsiSplineProfile SideShown { get; set; }
+        internal OmsiCrossSectionLayers MainLayers { get; set; }
+
+        /// <summary>The mouth the piece was built with.</summary>
+        internal OmsiRoadPieceMouth Mouth { get; set; }
     }
 
     /// <summary>
@@ -148,6 +157,10 @@ namespace OmsiMapEditor.OMSI
             var layout = OmsiRoadPieceLayout.Build(definition, mainLayers, sideLayers, mainSpline, sideSpline, mainHalfCant, sideHalfCant,
                 (layer, t) => Builder.ProfileHeightOf(mainShown, mainOwners, layer, t));
             model.Layout = layout;
+            model.MainShown = mainShown;
+            model.SideShown = definition.Mouths.Count > 0 && definition.Mouths[0].Mirrored ? sideProfile.Mirrored() : sideProfile;
+            model.MainLayers = mainLayers;
+            model.Mouth = definition.Mouths.Count > 0 ? definition.Mouths[0] : null;
             model.Warnings.AddRange(layout.Warnings);
             model.Errors.AddRange(layout.Errors);
             if (!layout.IsBuilt)
@@ -156,6 +169,10 @@ namespace OmsiMapEditor.OMSI
             builder.Run();
             if (model.Errors.Count > 0)
                 return model;
+            // The markings lie on the surfaces just built; a piece without them is written as before, byte for byte.
+            var markings = definition.Markings;
+            if (markings.Lines.Count > 0 || markings.Areas.Count > 0 || markings.Arrows.Count > 0)
+                builder.AddMarkings(new OmsiRoadPieceMarkingFrame(model), markings);
             var paths = OmsiRoadPiecePaths.Build(layout, definition, mainProfile, mainLayers, sideProfile, sideLayers, connections);
             model.Paths = paths;
             model.Warnings.AddRange(paths.Warnings);
@@ -1778,6 +1795,41 @@ namespace OmsiMapEditor.OMSI
                 return Math.Abs(result - 360.0) < 1e-9 ? 0.0 : result;
             }
 
+            /// <summary>
+            /// Adds the markings of a set as meshes after the piece's own, on the surface of the frame, with plain textures of their own
+            /// written into the object's folder (as a star junction has them). A profile texture of the same name, such as the road
+            /// builder's own marking texture, keeps its name; the markings' file then takes the next free one (<c>_2</c>, ...).
+            /// </summary>
+            public void AddMarkings(IOmsiMarkingFrame markingFrame, OmsiMarkingSet set)
+            {
+                var added = new List<OmsiGeneratedMesh>();
+                OmsiJunctionMarkings.AddMeshes(markingFrame, set, added);
+                foreach (var mesh in added)
+                {
+                    var yellow = string.Equals(mesh.Texture, OmsiJunctionMarkings.YellowTexture, StringComparison.OrdinalIgnoreCase);
+                    var name = mesh.Texture;
+                    if (!ownFiles.TryGetValue(name, out var file))
+                    {
+                        var stem = Path.GetFileNameWithoutExtension(name);
+                        var extension = Path.GetExtension(name);
+                        file = name;
+                        for (var number = 2; usedStems.Contains(Path.GetFileNameWithoutExtension(file)); number++)
+                            file = stem + "_" + number.ToString(CultureInfo.InvariantCulture) + extension;
+                        usedStems.Add(Path.GetFileNameWithoutExtension(file));
+                        ownFiles.Add(name, file);
+                        ownFileBytes.Add(file, yellow ? OmsiJunctionMarkings.PlainBitmap(245, 190, 30) : OmsiJunctionMarkings.PlainBitmap(240, 240, 235));
+                    }
+                    mesh.Texture = file;
+                    meshes.Add(mesh);
+                    model.Meshes.Add(mesh);
+                }
+            }
+
+            /// <summary>The textures of the markings by the name the markings give them, and the files they are written to.</summary>
+            private readonly Dictionary<string, string> ownFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            private readonly Dictionary<string, byte[]> ownFileBytes = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+
             public OmsiGeneratedObject Write(string friendlyName, OmsiRoadPieceDefinition written, IEnumerable<OmsiJunctionPath> paths)
             {
                 var generated = new OmsiGeneratedObject { Model = OmsiXWriter.Write(meshes) };
@@ -1785,6 +1837,8 @@ namespace OmsiMapEditor.OMSI
                 foreach (var path in textures)
                     if (!string.Equals(textureNames[path], Path.GetFileName(path), StringComparison.Ordinal))
                         generated.TextureNames.Add(path, textureNames[path]);
+                foreach (var pair in ownFileBytes)
+                    generated.Files["texture\\" + pair.Key] = pair.Value;
                 var sco = new StringBuilder();
                 sco.Append("Made by OMSI MapWorks: a road piece in the profile ").Append((definition.ProfilePath ?? string.Empty).Trim())
                     .Append(" with one mouth.\r\n");

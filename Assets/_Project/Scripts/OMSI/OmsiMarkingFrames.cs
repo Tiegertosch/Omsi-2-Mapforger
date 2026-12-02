@@ -414,4 +414,556 @@ namespace OmsiMapEditor.OMSI
             return anchors;
         }
     }
+
+    /// <summary>
+    /// The marking frame of a road piece with one mouth (ADR 106, markings at road pieces): arm 0 is the main road at the piece's
+    /// start, arm 1 the main road at its end, arm 2 the side road of the mouth. The main arms run along the main road's curve in its
+    /// curve coordinates (s, t), measured from the mouth's station; the side arm runs straight along the arm's axis from the mouth
+    /// point. Lines between the main arms keep their distance from the edge round a bend; every point lies on the carriageway the
+    /// piece was built with, sloped, canted, over the mouth and on a sidewalk crossing (Gehwegüberfahrt).
+    /// </summary>
+    /// <remarks>
+    /// Rows of anchors: on the main arms row 0 at the piece's end, row 1 where the corner leaves the main carriageway and row 2 the
+    /// corners of a cycle path crossing the mouth at carriageway height (where its edges meet the corners); on the side arm row 0 at
+    /// the port and row 1 where a give-way line keeps clear of the main carriageway or the cycle crossing. Across the main arms lie the
+    /// carriageway's edges, lane boundaries, median edges and the middles of the profile's own marking strips ("line"). The frame takes
+    /// everything from the model once; a changed piece needs a new frame.
+    /// </remarks>
+    public sealed class OmsiRoadPieceMarkingFrame : IOmsiMarkingFrame
+    {
+        /// <summary>Lines along the main road are sampled this finely in s and t.</summary>
+        private const double RouteStep = 0.25;
+
+        /// <summary>A give-way line keeps this far behind the outer edge of a cycle crossing.</summary>
+        public const double CycleCrossingClearance = 0.25;
+
+        /// <summary>A marking strip of the profile closer than this to another place across is that place.</summary>
+        private const double SamePlace = 0.05;
+
+        private readonly OmsiRoadPieceLayout layout;
+        private readonly OmsiRoadPieceFrame frame;
+        private readonly OmsiCrossSectionLayers mainLayers;
+        private readonly double sigma;
+        private readonly double roadEdge;
+        private readonly double sideHalfWidth;
+        private readonly double upStation, downStation;
+        private readonly double fallbackHeight;
+        private readonly List<KeyValuePair<double, string>> mainPlaces;
+        private readonly List<KeyValuePair<double, string>> sidePlaces;
+        private readonly OmsiSplineProfile mainShown, sideShown;
+        private readonly List<OmsiMarkingAnchor> anchors = new List<OmsiMarkingAnchor>();
+        private readonly OmsiBuiltSurface built;
+        private double stopAlong;
+
+        /// <summary>The frame of a road piece as it was built; null when the model was not built.</summary>
+        public static OmsiRoadPieceMarkingFrame Of(OmsiRoadPieceModel model)
+        {
+            return model != null && model.IsBuilt && model.Layout != null && model.MainShown != null ? new OmsiRoadPieceMarkingFrame(model) : null;
+        }
+
+        /// <summary>For the generator, which builds the markings into the piece before the piece's files are written.</summary>
+        internal OmsiRoadPieceMarkingFrame(OmsiRoadPieceModel model)
+        {
+            Model = model ?? throw new ArgumentNullException(nameof(model));
+            layout = model.Layout ?? throw new ArgumentException("The piece has no layout.", nameof(model));
+            if (!layout.IsBuilt || model.MainShown == null || model.SideShown == null || model.Mouth == null)
+                throw new ArgumentException("The piece was not laid out.", nameof(model));
+            frame = layout.Frame;
+            mainLayers = model.MainLayers;
+            mainShown = model.MainShown;
+            sideShown = model.SideShown;
+            sigma = model.Mouth.Side == OmsiRoadPieceSide.Right ? 1.0 : -1.0;
+            var mainSections = OmsiProfileSections.Of(mainShown);
+            var sideSections = OmsiProfileSections.Of(sideShown);
+            roadEdge = CarriagewayEdge(mainLayers, sigma) ?? (sigma > 0.0 ? mainSections.RoadRight : mainSections.RoadLeft);
+            sideHalfWidth = Math.Max(sideSections.RoadLeft, sideSections.RoadRight);
+            fallbackHeight = layout.MainRoadHeight;
+            built = new OmsiBuiltSurface(model.Meshes);
+            mainPlaces = PlacesOf(mainShown, mainSections);
+            sidePlaces = PlacesOf(sideShown, sideSections);
+            upStation = frame.MouthStation;
+            downStation = frame.MouthStation;
+            foreach (var corner in layout.Corners)
+                if (corner.Upstream)
+                    upStation = Clamp(corner.MainStation);
+                else
+                    downStation = Clamp(corner.MainStation);
+            MakeAnchors();
+        }
+
+        public OmsiRoadPieceModel Model { get; }
+
+        public int ArmCount => 3;
+
+        public IReadOnlyList<OmsiMarkingAnchor> ArmAnchors => anchors.AsReadOnly();
+
+        /// <summary>
+        /// How far the main carriageway reaches on the mouth's side, in t as seen on that side: the outer edge of the profile's centre
+        /// layers, where the piece's mouth starts (verges, cycle paths and parking beside it are not the carriageway); null without any.
+        /// </summary>
+        private static double? CarriagewayEdge(OmsiCrossSectionLayers layers, double sigma)
+        {
+            double? edge = null;
+            if (layers != null)
+                foreach (var layer in layers.Layers)
+                    if (layer.Side == OmsiLayerSide.Centre)
+                        edge = Math.Max(edge ?? double.MinValue, sigma > 0.0 ? layer.Right : -layer.Left);
+            return edge;
+        }
+
+        private double Clamp(double station)
+        {
+            return Math.Max(0.0, Math.Min(frame.Length, station));
+        }
+
+        /// <summary>
+        /// The places across a profile in its t, left to right: edges, lane boundaries and median edges as at a star junction, and the
+        /// middles of the strips the road builder draws its lines with, on the carriageway and apart from the other places.
+        /// </summary>
+        private static List<KeyValuePair<double, string>> PlacesOf(OmsiSplineProfile profile, OmsiProfileSections sections)
+        {
+            var places = OmsiJunctionMarkings.Across(profile, sections);
+            var lines = new List<double>();
+            foreach (var strip in profile.Strips)
+            {
+                if (strip.Points.Count < 2 || strip.TextureIndex < 0 || strip.TextureIndex >= profile.Textures.Count)
+                    continue;
+                var name = System.IO.Path.GetFileName(profile.Textures[strip.TextureIndex].Path ?? string.Empty);
+                if (!name.StartsWith("MapWorks_marking", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                double low = double.MaxValue, high = double.MinValue;
+                foreach (var point in strip.Points)
+                {
+                    low = Math.Min(low, point.X);
+                    high = Math.Max(high, point.X);
+                }
+                var middle = (low + high) / 2.0;
+                if (middle < -sections.RoadLeft - 0.01 || middle > sections.RoadRight + 0.01)
+                    continue;
+                if (places.Exists(place => Math.Abs(place.Key - middle) < SamePlace) || lines.Exists(line => Math.Abs(line - middle) < SamePlace))
+                    continue;
+                lines.Add(middle);
+            }
+            foreach (var line in lines)
+                places.Add(new KeyValuePair<double, string>(line, "line"));
+            places.Sort((first, second) => first.Key.CompareTo(second.Key));
+            return places;
+        }
+
+        /// <summary>The places of an arm in its own lateral, left to right: the main road's turned round for arm 0.</summary>
+        private List<KeyValuePair<double, string>> LateralPlaces(int arm)
+        {
+            var places = new List<KeyValuePair<double, string>>();
+            if (arm == 0)
+                for (var index = mainPlaces.Count - 1; index >= 0; index--)
+                    places.Add(new KeyValuePair<double, string>(-mainPlaces[index].Key, mainPlaces[index].Value));
+            else if (arm == 1)
+                places.AddRange(mainPlaces);
+            else if (arm == 2)
+                places.AddRange(sidePlaces);
+            return places;
+        }
+
+        public IReadOnlyList<OmsiMarkingPlace> Places(int arm)
+        {
+            var places = new List<OmsiMarkingPlace>();
+            var lateral = LateralPlaces(arm);
+            for (var index = 0; index < lateral.Count; index++)
+                places.Add(new OmsiMarkingPlace { Lateral = lateral[index].Key, Kind = lateral[index].Value, Index = index });
+            return places;
+        }
+
+        // ---- Anchors ----
+
+        private void MakeAnchors()
+        {
+            stopAlong = StopAlong();
+            for (var arm = 0; arm < 3; arm++)
+            {
+                var places = LateralPlaces(arm);
+                for (var row = 0; row < 2; row++)
+                {
+                    var along = arm == 0 ? frame.MouthStation - (row == 0 ? 0.0 : upStation)
+                        : arm == 1 ? (row == 0 ? frame.Length : downStation) - frame.MouthStation
+                        : row == 0 ? layout.Arm.Length : stopAlong;
+                    for (var index = 0; index < places.Count; index++)
+                        AddAnchor(arm, row, index, along, places[index].Key, places[index].Value);
+                }
+                if (arm < 2)
+                    AddCycleCrossingCorners(arm);
+            }
+        }
+
+        private void AddAnchor(int arm, int row, int index, double along, double lateral, string kind)
+        {
+            Place(arm, along, lateral, out var x, out var y, out var inward);
+            anchors.Add(new OmsiMarkingAnchor
+            {
+                Arm = arm, Row = row, Index = index, Lateral = lateral, X = x, Y = y, Height = SurfaceHeight(x, y) ?? fallbackHeight, InwardDegrees = inward,
+                Kind = kind
+            });
+        }
+
+        /// <summary>
+        /// Row 2 of a main arm: for each cycle path crossing the mouth at carriageway height, the points where its inner and its outer
+        /// edge meet the corner on that arm's side (the upstream corner for arm 0, the downstream one for arm 1), left to right.
+        /// </summary>
+        private void AddCycleCrossingCorners(int arm)
+        {
+            var found = new List<double[]>();
+            foreach (var shape in CycleCrossings())
+            {
+                var layer = mainLayers?.ByIndex(shape.LayerIndex);
+                if (layer == null)
+                    continue;
+                foreach (var level in new[] { Math.Min(sigma * layer.Left, sigma * layer.Right), Math.Max(sigma * layer.Left, sigma * layer.Right) })
+                {
+                    OmsiPiecePoint? best = null;
+                    foreach (var point in shape.Points)
+                    {
+                        var shift = sigma * (shape.Shift?.Invoke(point.S) ?? 0.0);
+                        if (Math.Abs(sigma * point.T - (level + shift)) > 0.02)
+                            continue;
+                        if (best == null || (arm == 0 ? point.S < best.Value.S : point.S > best.Value.S))
+                            best = point;
+                    }
+                    if (best.HasValue)
+                        found.Add(new[] { best.Value.S, best.Value.T });
+                }
+            }
+            var row = new List<KeyValuePair<double, double>>();
+            foreach (var corner in found)
+            {
+                var along = arm == 0 ? frame.MouthStation - corner[0] : corner[0] - frame.MouthStation;
+                var lateral = arm == 0 ? -corner[1] : corner[1];
+                if (!row.Exists(other => Math.Abs(other.Value - lateral) < SamePlace))
+                    row.Add(new KeyValuePair<double, double>(along, lateral));
+            }
+            row.Sort((first, second) => first.Value.CompareTo(second.Value));
+            for (var index = 0; index < row.Count; index++)
+                AddAnchor(arm, 2, index, row[index].Key, row[index].Value, "edge");
+        }
+
+        /// <summary>The parts of main layers that cross the mouth at carriageway height: cycle crossings.</summary>
+        private IEnumerable<OmsiRoadPieceShape> CycleCrossings()
+        {
+            foreach (var shape in layout.Shapes)
+                if (shape.Role == OmsiRoadPieceShapeRole.MainLayer && shape.Part == OmsiRoadPieceShapePart.AcrossMouth && !shape.Raised && !shape.IsLine)
+                    yield return shape;
+        }
+
+        /// <summary>
+        /// Where along the side arm a give-way line lies: as far out as any place across the arm meets the line it keeps clear of, the
+        /// main carriageway's edge or, with a cycle crossing, its outer edge and <see cref="CycleCrossingClearance"/> beyond; never
+        /// beyond the port.
+        /// </summary>
+        private double StopAlong()
+        {
+            var clear = roadEdge;
+            foreach (var shape in CycleCrossings())
+                foreach (var point in shape.Points)
+                    clear = Math.Max(clear, sigma * point.T + CycleCrossingClearance);
+            var length = layout.Arm.Length;
+            var farthest = double.NegativeInfinity;
+            foreach (var place in sidePlaces)
+            {
+                double Beyond(double along)
+                {
+                    Place(2, along, place.Key, out var x, out var y, out _);
+                    frame.ToCurve(x, y, out _, out var t);
+                    return sigma * t - clear;
+                }
+                double low = -length, high = length;
+                if (Beyond(high) < 0.0)
+                    continue;
+                if (Beyond(low) >= 0.0)
+                {
+                    farthest = Math.Max(farthest, low);
+                    continue;
+                }
+                for (var step = 0; step < 60; step++)
+                {
+                    var middle = (low + high) / 2.0;
+                    if (Beyond(middle) < 0.0)
+                        low = middle;
+                    else
+                        high = middle;
+                }
+                farthest = Math.Max(farthest, high);
+            }
+            return double.IsNegativeInfinity(farthest) ? 0.0 : Math.Min(length, farthest);
+        }
+
+        // ---- Placing and locating ----
+
+        /// <summary>
+        /// Arm 0 and 1 along the main road from the mouth's station (s), across in t, both as seen leaving the piece; arm 2 along the
+        /// side arm's axis from the mouth point, across right of it.
+        /// </summary>
+        public bool Place(int arm, double along, double across, out double x, out double y, out double inwardDegrees)
+        {
+            x = y = inwardDegrees = 0.0;
+            if (arm < 0 || arm > 2 || double.IsNaN(along) || double.IsInfinity(along) || double.IsNaN(across) || double.IsInfinity(across))
+                return false;
+            if (arm == 2)
+            {
+                var directionX = layout.Arm.DirectionX;
+                var directionY = layout.Arm.DirectionY;
+                // Right of the direction (dx, dy) in plan is (dy, -dx).
+                x = along * directionX + across * directionY;
+                y = along * directionY - across * directionX;
+                inwardDegrees = Math.Atan2(directionX, directionY) * 180.0 / Math.PI + 180.0;
+                return true;
+            }
+            var s = arm == 0 ? frame.MouthStation - along : frame.MouthStation + along;
+            var t = arm == 0 ? -across : across;
+            frame.ToLocal(s, t, out x, out y);
+            inwardDegrees = CourseDegrees(s) + (arm == 0 ? 0.0 : 180.0);
+            return true;
+        }
+
+        /// <summary>The main road's course at a station, in degrees clockwise from the piece's y.</summary>
+        private double CourseDegrees(double s)
+        {
+            return frame.Radius == 0.0 ? 0.0 : (s - frame.MouthStation) / frame.Radius * 180.0 / Math.PI;
+        }
+
+        public bool LocateOn(int arm, double x, double y, out double along, out double across)
+        {
+            along = across = 0.0;
+            if (arm < 0 || arm > 2 || double.IsNaN(x) || double.IsInfinity(x) || double.IsNaN(y) || double.IsInfinity(y))
+                return false;
+            if (arm == 2)
+            {
+                along = x * layout.Arm.DirectionX + y * layout.Arm.DirectionY;
+                across = x * layout.Arm.DirectionY - y * layout.Arm.DirectionX;
+                return true;
+            }
+            frame.ToCurve(x, y, out var s, out var t);
+            along = arm == 0 ? frame.MouthStation - s : s - frame.MouthStation;
+            across = arm == 0 ? -t : t;
+            return true;
+        }
+
+        /// <summary>
+        /// The band rule of a star junction, as it fits a piece: on the side arm where the point lies beyond the main carriageway's edge
+        /// on the mouth's side, in the mouth or the side arm's corridor; else on arm 0 before the mouth's station and on arm 1 from it.
+        /// </summary>
+        public bool Locate(double x, double y, out int arm, out double along, out double across)
+        {
+            arm = -1;
+            along = across = 0.0;
+            if (double.IsNaN(x) || double.IsInfinity(x) || double.IsNaN(y) || double.IsInfinity(y))
+                return false;
+            frame.ToCurve(x, y, out var s, out var t);
+            arm = InMouth(x, y, s, t) ? 2 : s < frame.MouthStation ? 0 : 1;
+            return LocateOn(arm, x, y, out along, out across);
+        }
+
+        /// <summary>
+        /// True for a point beyond the main carriageway's edge on the mouth's side, between the corners or in the side arm's corridor
+        /// (its carriageway and <see cref="OmsiJunctionMarkings.LargestSnapMeters"/> either side).
+        /// </summary>
+        private bool InMouth(double x, double y, double s, double t)
+        {
+            if (sigma * t <= roadEdge + 1e-9)
+                return false;
+            if (s > upStation && s < downStation)
+                return true;
+            LocateOn(2, x, y, out var along, out var across);
+            return along > 0.0 && Math.Abs(across) <= sideHalfWidth + OmsiJunctionMarkings.LargestSnapMeters;
+        }
+
+        // ---- Ways and surface ----
+
+        /// <summary>
+        /// Between two anchors or crossings on the main arms 0 and 1 the line runs straight in curve coordinates, t changing evenly
+        /// over s, so it keeps its distance from the edge round a bend; null otherwise.
+        /// </summary>
+        public List<double[]> Route(OmsiMarkingAnchor from, OmsiMarkingAnchor to)
+        {
+            if (from == null || to == null || from.IsCrossing || to.IsCrossing || from.IsFree || to.IsFree || from.Arm < 0 || from.Arm > 1 ||
+                to.Arm < 0 || to.Arm > 1)
+                return null;
+            frame.ToCurve(from.X, from.Y, out var fromS, out var fromT);
+            frame.ToCurve(to.X, to.Y, out var toS, out var toT);
+            var span = Math.Max(Math.Abs(toS - fromS), Math.Abs(toT - fromT));
+            var count = Math.Max(1, OmsiRoadPieceLayout.StepCount(span / RouteStep));
+            var points = new List<double[]>(count + 1) { new[] { from.X, from.Y, from.Height } };
+            for (var step = 1; step < count; step++)
+            {
+                var share = (double)step / count;
+                frame.ToLocal(fromS + (toS - fromS) * share, fromT + (toT - fromT) * share, out var x, out var y);
+                points.Add(new[] { x, y, from.Height + (to.Height - from.Height) * share });
+            }
+            points.Add(new[] { to.X, to.Y, to.Height });
+            return points;
+        }
+
+        /// <summary>
+        /// The carriageway as built. Where the piece's own surfaces lie under the point, the one nearest the carriageway's height there
+        /// and no further from it than <see cref="BuiltReach"/>, so the markings lie exactly on the triangles drawn; a kerb or a sidewalk
+        /// is further. Elsewhere, such as half a line's width beyond the carriageway's edge, the carriageway's height itself: in the
+        /// mouth and on the side arm the mouth's surface (<see cref="OmsiRoadPieceLayout.SurfaceAt"/>, with a sidewalk crossing as
+        /// lowered there), else the main road's surface with the carriageway's own profile height, running on flat beyond its edges.
+        /// </summary>
+        public double? SurfaceHeight(double x, double y)
+        {
+            if (double.IsNaN(x) || double.IsInfinity(x) || double.IsNaN(y) || double.IsInfinity(y))
+                return null;
+            frame.ToCurve(x, y, out var s, out var t);
+            var carriageway = InMouth(x, y, s, t) ? layout.SurfaceAt(x, y) : frame.SurfaceHeight(s, t) + CarriagewayHeight(t);
+            return built.NearestAt(x, y, carriageway, BuiltReach) ?? carriageway;
+        }
+
+        /// <summary>A surface built under a point counts as the carriageway when it lies this near the carriageway's height.</summary>
+        public const double BuiltReach = 0.025;
+
+        /// <summary>
+        /// The main carriageway's profile height at t: within a carriageway layer, or beside them at the nearest one's edge, the lowest
+        /// strip of the profile there. The road's own line strips lie above the asphalt and kerb faces stand at its edges, so the lowest
+        /// strip a millimetre inside the layer is the asphalt the markings lie on.
+        /// </summary>
+        private double CarriagewayHeight(double t)
+        {
+            OmsiCrossSectionLayer nearest = null;
+            var nearestDistance = double.MaxValue;
+            if (mainLayers != null)
+                foreach (var layer in mainLayers.Layers)
+                {
+                    if (layer.Kind != OmsiLayerKind.Carriageway || layer.Width < 0.01)
+                        continue;
+                    var distance = t < layer.Left ? layer.Left - t : t > layer.Right ? t - layer.Right : 0.0;
+                    if (distance < nearestDistance)
+                    {
+                        nearest = layer;
+                        nearestDistance = distance;
+                    }
+                }
+            if (nearest == null)
+                return fallbackHeight;
+            var at = Math.Max(nearest.Left + 0.001, Math.Min(nearest.Right - 0.001, t));
+            var lowest = double.PositiveInfinity;
+            foreach (var strip in mainShown.Strips)
+                for (var index = 1; index < strip.Points.Count; index++)
+                {
+                    var a = strip.Points[index - 1];
+                    var b = strip.Points[index];
+                    if (Math.Abs(b.X - a.X) < 1e-6 || at < Math.Min(a.X, b.X) || at > Math.Max(a.X, b.X))
+                        continue;
+                    lowest = Math.Min(lowest, a.Height + (b.Height - a.Height) * (at - a.X) / (b.X - a.X));
+                }
+            return double.IsPositiveInfinity(lowest) ? nearest.Height : lowest;
+        }
+
+        /// <summary>
+        /// A lane between two anchors of an arm runs into the piece when it travels towards it: on arm 0 with the main road, on arm 1
+        /// against it, on the side arm against the side road; true where the profile names no lane there.
+        /// </summary>
+        public bool RunsIn(OmsiMarkingAnchor from, OmsiMarkingAnchor to)
+        {
+            if (from == null || to == null || from.Arm < 0 || from.Arm > 2)
+                return true;
+            var profile = from.Arm == 2 ? sideShown : mainShown;
+            var middle = (from.Lateral + to.Lateral) / 2.0;
+            if (from.Arm == 0)
+                middle = -middle;
+            OmsiSplineLane nearest = null;
+            foreach (var lane in profile.Lanes)
+                if (lane.Kind == 0 && Math.Abs(lane.X - middle) <= OmsiJunctionMarkings.HalfWidth(lane) &&
+                    (nearest == null || Math.Abs(lane.X - middle) < Math.Abs(nearest.X - middle)))
+                    nearest = lane;
+            if (nearest == null || nearest.Direction == 2)
+                return true;
+            return from.Arm == 0 ? nearest.Direction == 0 : nearest.Direction == 1;
+        }
+
+        /// <summary><see cref="OmsiJunctionMarkings.ArrowReachMeters"/> beyond the arm's end of the piece, measured from its row 1.</summary>
+        public double ArrowReach(int arm)
+        {
+            var beyond = arm == 0 ? upStation : arm == 1 ? frame.Length - downStation : arm == 2 ? layout.Arm.Length - stopAlong : 0.0;
+            return OmsiJunctionMarkings.ArrowReachMeters + Math.Max(0.0, beyond);
+        }
+    }
+
+    /// <summary>
+    /// The surfaces of a built object seen from above, to find their heights under a point quickly: every triangle that is not a line
+    /// (no texture of the editor's own markings or the road builder's lines, none that cuts or blends with its alpha), in cells of a
+    /// metre in plan. Positions are in the model's frame: x right, height, y forward.
+    /// </summary>
+    internal sealed class OmsiBuiltSurface
+    {
+        private const double CellSize = 1.0;
+
+        private readonly List<double[]> triangles = new List<double[]>();
+        private readonly Dictionary<long, List<int>> cells = new Dictionary<long, List<int>>();
+
+        public OmsiBuiltSurface(IEnumerable<OmsiGeneratedMesh> meshes)
+        {
+            foreach (var mesh in meshes)
+            {
+                if (mesh == null || mesh.UsesAlpha || (mesh.Texture ?? string.Empty).StartsWith("MapWorks_marking", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var p = mesh.Positions;
+                for (var index = 0; index + 2 < mesh.Triangles.Count; index += 3)
+                {
+                    int a = mesh.Triangles[index] * 3, b = mesh.Triangles[index + 1] * 3, c = mesh.Triangles[index + 2] * 3;
+                    var triangle = new[] { p[a], p[a + 2], p[a + 1], p[b], p[b + 2], p[b + 1], p[c], p[c + 2], p[c + 1] };
+                    // Upright faces, such as a kerb's, have no height to give from above.
+                    if (Math.Abs((triangle[3] - triangle[0]) * (triangle[7] - triangle[1]) - (triangle[6] - triangle[0]) * (triangle[4] - triangle[1])) < 1e-9)
+                        continue;
+                    var number = triangles.Count;
+                    triangles.Add(triangle);
+                    var lowX = Cell(Math.Min(triangle[0], Math.Min(triangle[3], triangle[6])));
+                    var highX = Cell(Math.Max(triangle[0], Math.Max(triangle[3], triangle[6])));
+                    var lowY = Cell(Math.Min(triangle[1], Math.Min(triangle[4], triangle[7])));
+                    var highY = Cell(Math.Max(triangle[1], Math.Max(triangle[4], triangle[7])));
+                    for (var cellX = lowX; cellX <= highX; cellX++)
+                        for (var cellY = lowY; cellY <= highY; cellY++)
+                        {
+                            var key = Key(cellX, cellY);
+                            if (!cells.TryGetValue(key, out var list))
+                                cells[key] = list = new List<int>();
+                            list.Add(number);
+                        }
+                }
+            }
+        }
+
+        private static long Cell(double value)
+        {
+            return (long)Math.Floor(value / CellSize);
+        }
+
+        private static long Key(long cellX, long cellY)
+        {
+            return cellX * 2000003L + cellY;
+        }
+
+        /// <summary>
+        /// Of the surfaces under a point, the height nearest <paramref name="near"/>, if within <paramref name="reach"/> of it; null
+        /// without such a surface.
+        /// </summary>
+        public double? NearestAt(double x, double y, double near, double reach)
+        {
+            if (!cells.TryGetValue(Key(Cell(x), Cell(y)), out var list))
+                return null;
+            double? best = null;
+            foreach (var number in list)
+            {
+                var t = triangles[number];
+                var determinant = (t[4] - t[7]) * (t[0] - t[6]) + (t[6] - t[3]) * (t[1] - t[7]);
+                var first = ((t[4] - t[7]) * (x - t[6]) + (t[6] - t[3]) * (y - t[7])) / determinant;
+                var second = ((t[7] - t[1]) * (x - t[6]) + (t[0] - t[6]) * (y - t[7])) / determinant;
+                var third = 1.0 - first - second;
+                const double edge = -1e-9;
+                if (first < edge || second < edge || third < edge)
+                    continue;
+                var height = first * t[2] + second * t[5] + third * t[8];
+                if (Math.Abs(height - near) <= reach && (!best.HasValue || Math.Abs(height - near) < Math.Abs(best.Value - near)))
+                    best = height;
+            }
+            return best;
+        }
+    }
 }

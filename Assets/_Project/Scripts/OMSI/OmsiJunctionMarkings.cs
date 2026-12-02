@@ -144,7 +144,7 @@ namespace OmsiMapEditor.OMSI
         /// <summary>The direction into the junction along the arm; NaN for a crossing.</summary>
         public double InwardDegrees { get; internal set; }
 
-        /// <summary>"edge", "lane", "median", "crossing" or "point".</summary>
+        /// <summary>"edge", "lane", "median", "line" (a road piece's own line strips), "crossing" or "point".</summary>
         public string Kind { get; internal set; }
 
         public bool IsCrossing => Kind == "crossing";
@@ -692,9 +692,11 @@ namespace OmsiMapEditor.OMSI
                 snap.SnapPlace = set?.Points.Find(point => point != null && string.Equals(point.Key, anchor.Key, StringComparison.Ordinal))?.SnapPlace;
             else if (anchor.Row >= 0)
             {
+                // Only an anchor on one of the places across the arm keeps it; a road piece's row 2 (the corners of a cycle
+                // crossing) lies elsewhere across and counts its anchors on its own.
                 var places = frame.Places(arm);
                 for (var index = 0; index < places.Count; index++)
-                    if (places[index].Index == anchor.Index)
+                    if (places[index].Index == anchor.Index && Math.Abs(places[index].Lateral - anchor.Lateral) <= OmsiMarkingPlace.OnAxis)
                         snap.SnapPlace = OmsiMarkingPlace.KeyOf(places, index);
             }
             var height = anchor.Height;
@@ -984,14 +986,100 @@ namespace OmsiMapEditor.OMSI
             // Lines from or to a free point run straight in plan, whatever way the frame would lead them.
             var route = from.IsFree || to.IsFree ? null : frame?.Route(from, to);
             var points = route == null ? UsualPath(from, to, line) : CheckedCopy(route, from, to);
-            if (frame != null)
-                for (var index = 0; index < points.Count; index++)
+            if (frame == null)
+                return points;
+            var surfaced = false;
+            for (var index = 0; index < points.Count; index++)
+            {
+                var surface = frame.SurfaceHeight(points[index][0], points[index][1]);
+                if (surface.HasValue)
                 {
-                    var surface = frame.SurfaceHeight(points[index][0], points[index][1]);
-                    if (surface.HasValue)
-                        points[index] = new[] { points[index][0], points[index][1], surface.Value };
+                    points[index] = new[] { points[index][0], points[index][1], surface.Value };
+                    surfaced = true;
                 }
-            return points;
+            }
+            // On a frame's surface, which may slope, cant and bend, a straight stretch lies on it only point by point.
+            return surfaced ? OnSurface(frame, points) : points;
+        }
+
+        /// <summary>Where a frame's surface under a line is not a plane, its points lie this far apart at most, each at the surface's height.</summary>
+        public const double SurfaceStep = 0.5;
+
+        /// <summary>A surface leaving the straight line between two points of a line by more than this puts points in between.</summary>
+        public const double SurfaceTolerance = 0.001;
+
+        /// <summary>Stretches are halved down to this length at the least.</summary>
+        private const double SurfaceShortest = 0.05;
+
+        /// <summary>
+        /// A path on a frame's surface, which may slope, cant, bend and step. Each stretch is cut into equal parts of at most
+        /// <see cref="SurfaceStep"/>, each new point at the surface's height, and a part within which the surface kinks (the foot of a
+        /// ramp, a lowered kerb) is halved until its middle lies on the straight line between its ends to <see cref="SurfaceTolerance"/>,
+        /// down to <see cref="SurfaceShortest"/>. Where none of these points leaves the straight line between the stretch's ends by more
+        /// than <see cref="SurfaceTolerance"/>, the surface under it is a plane, its strips lie on it anyway and the stretch keeps only
+        /// its ends. The points of the path itself stay as they are.
+        /// </summary>
+        private static List<double[]> OnSurface(IOmsiMarkingFrame frame, List<double[]> points)
+        {
+            var result = new List<double[]>(points.Count) { points[0] };
+            var stretch = new List<double[]>();
+            for (var index = 1; index < points.Count; index++)
+            {
+                var a = points[index - 1];
+                var b = points[index];
+                var length = Math.Sqrt(Square(b[0] - a[0]) + Square(b[1] - a[1]));
+                var count = Math.Max(1, OmsiRoadPieceLayout.StepCount(length / SurfaceStep - 1e-9));
+                stretch.Clear();
+                var previous = a;
+                for (var step = 1; step <= count; step++)
+                {
+                    var next = step == count ? b : OnSurfaceAt(frame, a, b, (double)step / count);
+                    Refine(frame, stretch, previous, next, 0);
+                    if (step < count)
+                        stretch.Add(next);
+                    previous = next;
+                }
+                if (stretch.Exists(point => Math.Abs(point[2] - StraightHeight(a, b, point)) > SurfaceTolerance))
+                    result.AddRange(stretch);
+                result.Add(b);
+            }
+            return result;
+        }
+
+        /// <summary>The height of the straight line from <paramref name="a"/> to <paramref name="b"/> above a point between them in plan.</summary>
+        private static double StraightHeight(double[] a, double[] b, double[] point)
+        {
+            var lengthSquared = Square(b[0] - a[0]) + Square(b[1] - a[1]);
+            if (lengthSquared < 1e-18)
+                return a[2];
+            var share = ((point[0] - a[0]) * (b[0] - a[0]) + (point[1] - a[1]) * (b[1] - a[1])) / lengthSquared;
+            return a[2] + (b[2] - a[2]) * share;
+        }
+
+        /// <summary>The point a share of the way from <paramref name="a"/> to <paramref name="b"/> in plan, at the surface's height there.</summary>
+        private static double[] OnSurfaceAt(IOmsiMarkingFrame frame, double[] a, double[] b, double share)
+        {
+            var x = a[0] + (b[0] - a[0]) * share;
+            var y = a[1] + (b[1] - a[1]) * share;
+            return new[] { x, y, frame.SurfaceHeight(x, y) ?? a[2] + (b[2] - a[2]) * share };
+        }
+
+        /// <summary>
+        /// Adds the points strictly between <paramref name="a"/> and <paramref name="b"/>, neither of which it adds itself, that bring
+        /// the stretch onto the surface: its middle where the surface there leaves the straight line by more than
+        /// <see cref="SurfaceTolerance"/>, and so on for each half.
+        /// </summary>
+        private static void Refine(IOmsiMarkingFrame frame, List<double[]> result, double[] a, double[] b, int depth)
+        {
+            var length = Math.Sqrt(Square(b[0] - a[0]) + Square(b[1] - a[1]));
+            if (length < 2.0 * SurfaceShortest || depth > 8)
+                return;
+            var middle = OnSurfaceAt(frame, a, b, 0.5);
+            if (Math.Abs(middle[2] - (a[2] + b[2]) / 2.0) <= SurfaceTolerance)
+                return;
+            Refine(frame, result, a, middle, depth + 1);
+            result.Add(middle);
+            Refine(frame, result, middle, b, depth + 1);
         }
 
         /// <summary>
