@@ -97,11 +97,11 @@ namespace OmsiMapEditor.OMSI
         public void Delete(string relativePath)
         {
             System.Threading.Interlocked.Increment(ref writeCount);
-            var edited = WorkspaceFile(relativePath);
-            Count(edited);
-            if (File.Exists(edited))
+            var edited = EditedFile(relativePath);
+            Count(relativePath);
+            if (edited != null)
                 File.Delete(edited);
-            if (File.Exists(OmsiRelativePath.Resolve(RootPath, relativePath)) && Deleted().Add(OmsiRelativePath.Normalize(relativePath)))
+            if (OriginalFile(relativePath) != null && Deleted().Add(OmsiRelativePath.Normalize(relativePath)))
                 SaveDeleted();
         }
 
@@ -115,7 +115,7 @@ namespace OmsiMapEditor.OMSI
         {
             if (IsDeleted(relativePath))
                 return false;
-            return File.Exists(WorkspaceFile(relativePath)) || File.Exists(OmsiRelativePath.Resolve(RootPath, relativePath));
+            return EditedFile(relativePath) != null || OriginalFile(relativePath) != null;
         }
 
         public byte[] ReadAllBytes(string relativePath)
@@ -123,8 +123,10 @@ namespace OmsiMapEditor.OMSI
             if (IsDeleted(relativePath))
                 throw new FileNotFoundException("The project took this file away.", relativePath);
             System.Threading.Interlocked.Increment(ref readCount);
-            var edited = WorkspaceFile(relativePath);
-            return File.ReadAllBytes(File.Exists(edited) ? edited : OmsiRelativePath.Resolve(RootPath, relativePath));
+            var file = EditedFile(relativePath) ?? OriginalFile(relativePath);
+            if (file == null)
+                throw new FileNotFoundException("The map file is missing or its path is ambiguous.", OmsiRelativePath.Resolve(RootPath, relativePath));
+            return File.ReadAllBytes(file);
         }
 
         /// <summary>Files of the original map and the workspace together; edited copies are listed once.</summary>
@@ -143,8 +145,8 @@ namespace OmsiMapEditor.OMSI
         public byte[] ReadOriginalBytes(string relativePath)
         {
             System.Threading.Interlocked.Increment(ref readCount);
-            var original = OmsiRelativePath.Resolve(RootPath, relativePath);
-            return File.Exists(original) ? File.ReadAllBytes(original) : null;
+            var original = OriginalFile(relativePath);
+            return original == null ? null : File.ReadAllBytes(original);
         }
 
         /// <summary>
@@ -155,22 +157,24 @@ namespace OmsiMapEditor.OMSI
         {
             if (IsDeleted(relativePath))
                 return null;
-            var edited = WorkspaceFile(relativePath);
-            var inWorkspace = File.Exists(edited);
-            var file = new FileInfo(inWorkspace ? edited : OmsiRelativePath.Resolve(RootPath, relativePath));
+            var edited = EditedFile(relativePath);
+            var path = edited ?? OriginalFile(relativePath);
+            if (path == null)
+                return null;
+            var file = new FileInfo(path);
             if (!file.Exists)
                 return null;
             long version;
             lock (versions)
-                versions.TryGetValue(edited, out version);
-            return (inWorkspace ? "w" : "o") + version.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" +
+                versions.TryGetValue(OmsiRelativePath.Normalize(relativePath), out version);
+            return (edited != null ? "w" : "o") + version.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" +
                    file.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" +
                    file.LastWriteTimeUtc.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
 
         public bool IsModified(string relativePath)
         {
-            return File.Exists(WorkspaceFile(relativePath)) || IsDeleted(relativePath);
+            return EditedFile(relativePath) != null || IsDeleted(relativePath);
         }
 
         /// <summary>Relative paths of all edited files, sorted.</summary>
@@ -203,19 +207,19 @@ namespace OmsiMapEditor.OMSI
 
             System.Threading.Interlocked.Increment(ref writeCount);
             Restore(relativePath);
-            var original = OmsiRelativePath.Resolve(RootPath, relativePath);
-            if (File.Exists(original) && SameBytes(File.ReadAllBytes(original), bytes))
+            var original = OriginalFile(relativePath);
+            if (original != null && SameBytes(File.ReadAllBytes(original), bytes))
             {
                 RevertCopy(relativePath);
                 return;
             }
 
-            var target = WorkspaceFile(relativePath);
+            var target = EditedFile(relativePath) ?? OmsiRelativePath.ResolveNewFile(WorkspacePath, relativePath);
             Directory.CreateDirectory(Path.GetDirectoryName(target));
             // Write next to the target first so an interrupted save never leaves a half-written file.
             var temporary = target + ".mapforge-tmp";
             File.WriteAllBytes(temporary, bytes);
-            Count(target);
+            Count(relativePath);
             if (File.Exists(target))
                 File.Delete(target);
             File.Move(temporary, target);
@@ -237,17 +241,17 @@ namespace OmsiMapEditor.OMSI
 
         private void RevertCopy(string relativePath)
         {
-            var edited = WorkspaceFile(relativePath);
-            Count(edited);
+            var edited = EditedFile(relativePath);
+            Count(relativePath);
             Restore(relativePath);
-            if (File.Exists(edited))
+            if (edited != null)
                 File.Delete(edited);
         }
 
-        private void Count(string workspaceFile)
+        private void Count(string relativePath)
         {
             lock (versions)
-                versions[workspaceFile] = ++lastVersion;
+                versions[OmsiRelativePath.Normalize(relativePath)] = ++lastVersion;
         }
 
         private static bool SameBytes(byte[] first, byte[] second)
@@ -260,9 +264,14 @@ namespace OmsiMapEditor.OMSI
             return true;
         }
 
-        private string WorkspaceFile(string relativePath)
+        private string EditedFile(string relativePath)
         {
-            return OmsiRelativePath.Resolve(WorkspacePath, relativePath);
+            return OmsiRelativePath.ResolveExistingFile(WorkspacePath, relativePath);
+        }
+
+        private string OriginalFile(string relativePath)
+        {
+            return OmsiRelativePath.ResolveExistingFile(RootPath, relativePath);
         }
     }
 }

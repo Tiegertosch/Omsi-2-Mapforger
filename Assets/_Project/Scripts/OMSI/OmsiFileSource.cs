@@ -38,12 +38,15 @@ namespace OmsiMapEditor.OMSI
 
         public bool FileExists(string relativePath)
         {
-            return File.Exists(OmsiRelativePath.Resolve(RootPath, relativePath));
+            return OmsiRelativePath.ResolveExistingFile(RootPath, relativePath) != null;
         }
 
         public byte[] ReadAllBytes(string relativePath)
         {
-            return File.ReadAllBytes(OmsiRelativePath.Resolve(RootPath, relativePath));
+            var file = OmsiRelativePath.ResolveExistingFile(RootPath, relativePath);
+            if (file == null)
+                throw new FileNotFoundException("The map file is missing or its path is ambiguous.", OmsiRelativePath.Resolve(RootPath, relativePath));
+            return File.ReadAllBytes(file);
         }
 
         public IReadOnlyList<string> EnumerateFiles(string relativeFolder, string searchPattern, bool recursive)
@@ -82,21 +85,96 @@ namespace OmsiMapEditor.OMSI
             return string.Join(Path.DirectorySeparatorChar.ToString(), parts);
         }
 
-        /// <summary>Full path of a relative file inside a root folder.</summary>
+        /// <summary>Combines the path without inspecting the file system, including for write destinations.</summary>
         public static string Resolve(string rootPath, string relativePath)
         {
             return Path.Combine(rootPath, Normalize(relativePath));
         }
 
+        /// <summary>Finds an existing asset file, preferring exact casing. Missing or ambiguous paths return null.</summary>
+        public static string ResolveExistingFile(string rootPath, string relativePath)
+        {
+            return ResolveExisting(rootPath, relativePath, false);
+        }
+
+        /// <summary>Finds an existing asset file and returns its path relative to the installation.</summary>
+        public static string ResolveExistingAssetPath(string rootPath, string relativePath)
+        {
+            var file = ResolveExistingFile(rootPath, relativePath);
+            return file == null ? null : Path.GetRelativePath(rootPath, file);
+        }
+
+        internal static string ResolveExistingDirectory(string rootPath, string relativePath)
+        {
+            return ResolveExisting(rootPath, relativePath, true);
+        }
+
+        private static string ResolveExisting(string rootPath, string relativePath, bool directory)
+        {
+            var normalized = Normalize(relativePath);
+            if (normalized.Length >= 2 && normalized[1] == ':' && char.IsLetter(normalized[0]))
+                throw new ArgumentException("Expected a path relative to the installation: " + relativePath, nameof(relativePath));
+
+            var exact = Path.Combine(rootPath, normalized);
+            if (directory ? Directory.Exists(exact) : File.Exists(exact))
+                return exact;
+
+            var parts = normalized.Split(Path.DirectorySeparatorChar);
+            var current = rootPath;
+            for (var index = 0; index < parts.Length; index++)
+            {
+                if (!Directory.Exists(current))
+                    return null;
+                var wantDirectory = directory || index < parts.Length - 1;
+                exact = Path.Combine(current, parts[index]);
+                if (wantDirectory ? Directory.Exists(exact) : File.Exists(exact))
+                {
+                    current = exact;
+                    continue;
+                }
+
+                string match = null;
+                var entries = wantDirectory ? Directory.EnumerateDirectories(current) : Directory.EnumerateFiles(current);
+                foreach (var entry in entries)
+                {
+                    if (!string.Equals(Path.GetFileName(entry), parts[index], StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (match != null)
+                        return null;
+                    match = entry;
+                }
+                if (match == null)
+                    return null;
+                current = match;
+            }
+            return current;
+        }
+
+        // Reuse the spelling of an existing parent directory when adding a file.
+        internal static string ResolveNewFile(string rootPath, string relativePath)
+        {
+            var normalized = Normalize(relativePath);
+            var directory = Path.GetDirectoryName(normalized);
+            var parent = string.IsNullOrEmpty(directory) ? null : ResolveExistingDirectory(rootPath, directory);
+            return parent == null ? Path.Combine(rootPath, normalized) : Path.Combine(parent, Path.GetFileName(normalized));
+        }
+
         /// <summary>Adds the relative paths of matching files below <paramref name="root"/> to <paramref name="result"/>.</summary>
         internal static void AddFiles(string root, string relativeFolder, string searchPattern, bool recursive, ISet<string> result)
         {
-            var folder = string.IsNullOrEmpty(relativeFolder) ? root : Resolve(root, relativeFolder);
+            var folder = string.IsNullOrEmpty(relativeFolder) ? root : ResolveExistingDirectory(root, relativeFolder);
             if (!Directory.Exists(folder))
                 return;
-            var prefix = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            foreach (var path in Directory.GetFiles(folder, searchPattern, recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly))
-                result.Add(path.Substring(prefix.Length));
+            var options = new EnumerationOptions
+            {
+                MatchCasing = MatchCasing.CaseInsensitive,
+                MatchType = MatchType.Win32,
+                RecurseSubdirectories = recursive,
+                AttributesToSkip = 0,
+                IgnoreInaccessible = false
+            };
+            foreach (var path in Directory.EnumerateFiles(folder, searchPattern, options))
+                result.Add(Path.GetRelativePath(root, path));
         }
 
         /// <summary>True when <paramref name="path"/> is <paramref name="folder"/> or lies inside it.</summary>

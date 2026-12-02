@@ -564,9 +564,9 @@ namespace OmsiMapEditor.OMSI
                 bool exists;
                 try
                 {
-                    exists = File.Exists(OmsiRelativePath.Resolve(installationRoot, path));
+                    exists = OmsiRelativePath.ResolveExistingFile(installationRoot, path) != null;
                 }
-                catch (ArgumentException)
+                catch (Exception exception) when (exception is ArgumentException || exception is IOException || exception is UnauthorizedAccessException)
                 {
                     exists = false;
                 }

@@ -457,13 +457,13 @@ namespace OmsiMapEditor.OMSI
             string scoPath;
             try
             {
-                scoPath = OmsiRelativePath.Resolve(installationRoot, assetPath);
+                scoPath = OmsiRelativePath.ResolveExistingFile(installationRoot, assetPath);
             }
-            catch (ArgumentException exception)
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException)
             {
                 return new OmsiObjectOutline { Problem = exception.Message };
             }
-            if (!File.Exists(scoPath))
+            if (scoPath == null)
                 return new OmsiObjectOutline { Problem = "Object file not found: " + assetPath };
 
             OmsiSceneryObject sceneryObject;
@@ -479,7 +479,7 @@ namespace OmsiMapEditor.OMSI
             if (sceneryObject.Tree != null)
                 return TreeOutline(sceneryObject.Tree);
 
-            var modelFolder = Path.Combine(Path.GetDirectoryName(scoPath), "model");
+            var modelFolder = Path.Combine(Path.GetDirectoryName(Path.GetRelativePath(installationRoot, scoPath)) ?? string.Empty, "model");
             var meshes = sceneryObject.Meshes.FindAll(mesh => !mesh.EditorOnly);
             if (meshes.Count == 0)
                 meshes = sceneryObject.Meshes;
@@ -487,7 +487,7 @@ namespace OmsiMapEditor.OMSI
             string problem = null;
             foreach (var mesh in meshes)
             {
-                var meshPath = Path.Combine(modelFolder, mesh.FileName.Replace('\\', Path.DirectorySeparatorChar));
+                var meshPath = Path.Combine(modelFolder, mesh.FileName);
                 var meshResult = MeshTriangles(meshPath, out var meshProblem);
                 if (meshResult != null)
                     corners.AddRange(meshResult);
@@ -527,9 +527,10 @@ namespace OmsiMapEditor.OMSI
 
             try
             {
-                if (!File.Exists(meshPath))
-                    throw new FileNotFoundException("Mesh not found: " + Path.GetFileName(meshPath));
-                var bytes = File.ReadAllBytes(meshPath);
+                var fullPath = OmsiRelativePath.ResolveExistingFile(installationRoot, meshPath);
+                if (fullPath == null)
+                    throw new FileNotFoundException("Mesh not found: " + meshPath);
+                var bytes = File.ReadAllBytes(fullPath);
                 var result = new List<OmsiMapPoint>();
                 if (bytes.Length >= 2 && bytes[0] == 0x84 && bytes[1] == 0x19)
                 {
@@ -547,7 +548,7 @@ namespace OmsiMapEditor.OMSI
                 meshTriangles.Add(meshPath, result);
                 return result;
             }
-            catch (Exception exception) when (exception is IOException || exception is InvalidDataException || exception is UnauthorizedAccessException)
+            catch (Exception exception) when (exception is IOException || exception is InvalidDataException || exception is UnauthorizedAccessException || exception is ArgumentException)
             {
                 problem = exception.Message;
                 meshProblems.Add(meshPath, problem);

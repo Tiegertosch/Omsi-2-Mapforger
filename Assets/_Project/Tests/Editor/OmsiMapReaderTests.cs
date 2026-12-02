@@ -85,6 +85,37 @@ namespace OmsiMapEditor.Tests
         }
 
         [Test]
+        public void ImportsMixedCaseMapFilesAndExportsTheEditedCopyWithoutDuplicates()
+        {
+            WriteOmsiText("Global.CFG", "[friendlyname]", "Original", "", "[map]", "0", "0", "tiles\\tile_0_0.map", "");
+            Directory.CreateDirectory(Path.Combine(mapFolder, "Tiles"));
+            var tileOnDisk = Path.Combine("Tiles", "Tile_0_0.MAP");
+            WriteOmsiText(tileOnDisk, "[version]", "14", "");
+            WriteTerrain(tileOnDisk + ".TERRAIN");
+
+            var configPath = Path.Combine(mapFolder, "global.cfg");
+            var summary = OmsiMapSession.OpenReadOnly(configPath).Read();
+            Assert.That(summary.TerrainTileCount, Is.EqualTo(1));
+            Assert.That(new OmsiFolderSource(mapFolder).EnumerateFiles("tiles", "*.map", false).Select(Path.GetFileName),
+                Is.EqualTo(new[] { "Tile_0_0.MAP" }));
+
+            var workspace = new OmsiMapWorkspace(mapFolder, mapFolder + ".workspace");
+            Assert.That(OmsiMapReader.Read(workspace).FriendlyName, Is.EqualTo("Original"));
+            var originalStamp = workspace.Stamp(tileOnDisk);
+            var edited = Encoding.ASCII.GetBytes("[version]\r\n15\r\n");
+            workspace.Save(@"tiles\tile_0_0.map", edited);
+            Assert.That(workspace.ReadAllBytes(tileOnDisk), Is.EqualTo(edited));
+            Assert.That(workspace.Stamp(tileOnDisk), Is.Not.EqualTo(originalStamp));
+
+            var target = mapFolder + " exported";
+            OmsiMapExporter.Export(workspace, target, "Edited");
+            Assert.That(Directory.GetFiles(Path.Combine(target, "Tiles")), Has.Length.EqualTo(2));
+            Assert.That(Directory.GetDirectories(target), Has.Length.EqualTo(1));
+            Assert.That(File.ReadAllBytes(Path.Combine(target, tileOnDisk)), Is.EqualTo(edited));
+            Assert.That(File.ReadAllBytes(Path.Combine(mapFolder, tileOnDisk)), Is.Not.EqualTo(edited));
+        }
+
+        [Test]
         public void ReportsRecordWithBlankFieldInsteadOfShiftingLaterFields()
         {
             WriteOmsiText("global.cfg", "[map]", "0", "0", "tile_0_0.map", "");

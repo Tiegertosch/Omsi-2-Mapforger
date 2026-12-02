@@ -3199,7 +3199,7 @@ namespace OmsiMapEditor.UI
             if (!alt)
                 heading = Math.Round(heading / 5.0) * 5.0;
             var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath);
-            var plain = File.Exists(Path.Combine(root, PlainAsphalt)) ? PlainAsphalt : null;
+            var plain = OmsiRelativePath.ResolveExistingAssetPath(root, PlainAsphalt);
             var turn = rebuild.PlanTurn(draggedArm, heading, plain);
             var unchanged = Math.Abs(OmsiRoadPlanner.Normalize(turn.HeadingDegrees - rebuild.Made.Arms[draggedArm].HeadingDegrees)) < 0.01;
             var degrees = turn.HeadingDegrees.ToString("0.#", CultureInfo.InvariantCulture) + "\u00b0";
@@ -3439,7 +3439,7 @@ namespace OmsiMapEditor.UI
                 if (arms >= 3)
                 {
                     // The plain asphalt of the base game, where installed, so no lane markings run across the junction.
-                    var plain = File.Exists(Path.Combine(root, PlainAsphalt)) ? PlainAsphalt : null;
+                    var plain = OmsiRelativePath.ResolveExistingAssetPath(root, PlainAsphalt);
                     var headings = arms == 3 ? new[] { 90.0, 270.0, 0.0 } : new[] { 0.0, 90.0, 180.0, 270.0 };
                     var layoutArms = new List<OmsiJunctionArm>();
                     foreach (var heading in headings)
@@ -4086,7 +4086,7 @@ namespace OmsiMapEditor.UI
             string assetPath;
             try
             {
-                var plain = File.Exists(Path.Combine(root, PlainAsphalt)) ? PlainAsphalt : null;
+                var plain = OmsiRelativePath.ResolveExistingAssetPath(root, PlainAsphalt);
                 var name = friendlyName ?? "Junction " + Path.GetFileNameWithoutExtension(arms[0].ProfilePath) + " x " + Path.GetFileNameWithoutExtension(arms[arms.Count - 1].ProfilePath);
                 assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, name, OmsiJunctionGenerator.Junction(arms, plain, "Mapforge " + name));
             }
@@ -4294,7 +4294,7 @@ namespace OmsiMapEditor.UI
             string assetPath;
             try
             {
-                var plain = File.Exists(Path.Combine(root, PlainAsphalt)) ? PlainAsphalt : null;
+                var plain = OmsiRelativePath.ResolveExistingAssetPath(root, PlainAsphalt);
                 var name = "Transition " + Path.GetFileNameWithoutExtension(arms[0].ProfilePath) + " x " + Path.GetFileNameWithoutExtension(arms[1].ProfilePath);
                 assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, name, OmsiJunctionGenerator.Junction(arms, plain, "Mapforge " + name));
             }

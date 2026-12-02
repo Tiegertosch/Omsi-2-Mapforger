@@ -118,14 +118,14 @@ namespace OmsiMapEditor.OMSI
             string objectFolder;
             try
             {
-                var scoPath = OmsiRelativePath.Resolve(installationRoot, assetPath);
-                if (!File.Exists(scoPath))
+                var scoPath = OmsiRelativePath.ResolveExistingFile(installationRoot, assetPath);
+                if (scoPath == null)
                 {
                     Problems.Add(assetPath + " not found");
                     return null;
                 }
                 sceneryObject = OmsiSceneryObject.Parse(File.ReadAllBytes(scoPath));
-                objectFolder = Path.GetDirectoryName(assetPath) ?? string.Empty;
+                objectFolder = Path.GetDirectoryName(Path.GetRelativePath(installationRoot, scoPath)) ?? string.Empty;
             }
             catch (Exception exception) when (exception is IOException || exception is InvalidDataException ||
                                               exception is UnauthorizedAccessException || exception is ArgumentException)
@@ -175,8 +175,8 @@ namespace OmsiMapEditor.OMSI
             byte[] bytes;
             try
             {
-                var fullPath = OmsiRelativePath.Resolve(installationRoot, meshPath);
-                if (!File.Exists(fullPath))
+                var fullPath = OmsiRelativePath.ResolveExistingFile(installationRoot, meshPath);
+                if (fullPath == null)
                 {
                     Problems.Add(meshPath + " not found (" + assetPath + ")");
                     return;
@@ -375,15 +375,16 @@ namespace OmsiMapEditor.OMSI
             {
                 try
                 {
-                    if (File.Exists(OmsiRelativePath.Resolve(installationRoot, candidate)))
+                    var path = OmsiRelativePath.ResolveExistingFile(installationRoot, candidate);
+                    if (path != null)
                     {
-                        result = candidate;
+                        result = Path.GetRelativePath(installationRoot, path);
                         break;
                     }
                 }
-                catch (ArgumentException)
+                catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException)
                 {
-                    // A name that leaves the installation is never found.
+                    // This candidate cannot be used; continue with the other texture locations.
                 }
             }
             if (result == null)

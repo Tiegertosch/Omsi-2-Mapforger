@@ -28,6 +28,7 @@
   "updates.status.failed_reason": "Das Update konnte nicht installiert werden: {reason} MapWorks {version} ist weiterhin installiert.",
   "updates.check_failed": "GitHub konnte nicht nach einer neuen Version gefragt werden: {reason}",
   "updates.problem.editor": "Updates werden nur in ein gebautes MapWorks installiert, nicht in den Unity-Editor.",
+  "updates.problem.manual_install": "Auf dieser Plattform müssen Updates manuell installiert werden.",
   "updates.problem.no_asset": "Die Version enthält keine Datei {asset} zum Installieren.",
   "updates.problem.not_writable": "MapWorks darf nicht in den eigenen Ordner {folder} schreiben.",
   "updates.install_failed.title": "MapWorks {version} konnte nicht installiert werden",

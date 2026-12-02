@@ -14,7 +14,7 @@ using UnityEngine.UIElements;
 namespace OmsiMapEditor.Editor
 {
     /// <summary>
-    /// Validates and builds the Windows desktop player. Every build checks that no player file is a copy of an OMSI file;
+    /// Builds and packages the Windows player and provides the shared desktop build checks. No player file may copy an OMSI file;
     /// files that were not reviewed for OMSI content (ADR 005) are a warning in a normal build and stop a release build.
     /// </summary>
     public static class WindowsPlayerBuild
@@ -30,14 +30,15 @@ namespace OmsiMapEditor.Editor
         [MenuItem("OMSI MapWorks/Build/Windows Player")]
         public static void Build()
         {
-            Build(false);
+            BuildPlayer(BuildTarget.StandaloneWindows64, OutputPath, false);
         }
 
         /// <summary>A player to hand out: every player file must be reviewed in its current form.</summary>
         [MenuItem("OMSI MapWorks/Build/Windows Player (Release)")]
         public static void BuildRelease()
         {
-            Build(true);
+            BuildPlayer(BuildTarget.StandaloneWindows64, OutputPath, true);
+            PackRelease();
         }
 
         /// <summary>Records the player files as reviewed, after a person checked that none of them is OMSI content.</summary>
@@ -71,8 +72,11 @@ namespace OmsiMapEditor.Editor
                 .ToArray();
         }
 
-        private static void Build(bool release)
+        internal static void BuildPlayer(BuildTarget target, string outputPath, bool release)
         {
+            if (!BuildPipeline.IsBuildTargetSupported(BuildTargetGroup.Standalone, target))
+                throw new InvalidOperationException("Unity build support for " + target + " is not installed.");
+
             var scenes = EnabledScenes();
             if (!scenes.Contains(StartupScenePath))
                 throw new InvalidOperationException("The startup scene is missing from the enabled build scenes.");
@@ -116,25 +120,25 @@ namespace OmsiMapEditor.Editor
 
             CheckLanguageFiles(release);
 
-            Directory.CreateDirectory(Path.GetDirectoryName(OutputPath));
+            Directory.CreateDirectory(Path.GetDirectoryName(outputPath));
             var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
             {
                 scenes = scenes,
-                locationPathName = OutputPath,
-                target = BuildTarget.StandaloneWindows64,
+                locationPathName = outputPath,
+                target = target,
                 options = BuildOptions.None
             });
 
             if (report.summary.result != BuildResult.Succeeded)
             {
-                throw new InvalidOperationException("Windows player build failed: " + report.summary.result);
+                throw new InvalidOperationException(target + " player build failed: " + report.summary.result);
             }
 
-            CopyLanguageFiles();
-            CheckNoHiddenFolders();
-            Debug.Log((release ? "Windows release player built: " : "Windows player built: ") + Path.GetFullPath(OutputPath));
-            if (release)
-                PackRelease();
+            var streamingAssets = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(outputPath)),
+                Path.GetFileNameWithoutExtension(outputPath) + "_Data", "StreamingAssets");
+            CopyLanguageFiles(streamingAssets);
+            CheckNoHiddenFolders(streamingAssets);
+            Debug.Log(target + (release ? " release player built: " : " player built: ") + Path.GetFullPath(outputPath));
         }
 
         private const string LanguageSourceFolder = "locales";
@@ -162,10 +166,9 @@ namespace OmsiMapEditor.Editor
         /// Puts the language files into the player's StreamingAssets, next to the data every installation and update carries. They are
         /// plain files, so a translation can be added or changed there without a build.
         /// </summary>
-        private static void CopyLanguageFiles()
+        private static void CopyLanguageFiles(string streamingAssets)
         {
-            var playerFolder = Path.GetDirectoryName(Path.GetFullPath(OutputPath));
-            var target = Path.Combine(playerFolder, Path.GetFileNameWithoutExtension(OutputPath) + "_Data", "StreamingAssets", LanguageSourceFolder);
+            var target = Path.Combine(streamingAssets, LanguageSourceFolder);
             if (Directory.Exists(target))
                 Directory.Delete(target, true);
             foreach (var file in Directory.GetFiles(LanguageSourceFolder, "*", SearchOption.AllDirectories))
@@ -184,10 +187,8 @@ namespace OmsiMapEditor.Editor
         /// Stops the build when StreamingAssets holds a hidden (dot) folder: such a folder is a state folder of a developer tool, not
         /// part of the program, and a file in it that vanishes while the release is zipped breaks the build.
         /// </summary>
-        private static void CheckNoHiddenFolders()
+        private static void CheckNoHiddenFolders(string streaming)
         {
-            var streaming = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(OutputPath)),
-                Path.GetFileNameWithoutExtension(OutputPath) + "_Data", "StreamingAssets");
             if (!Directory.Exists(streaming))
                 return;
             var hidden = Directory.GetDirectories(streaming, ".*", SearchOption.AllDirectories)

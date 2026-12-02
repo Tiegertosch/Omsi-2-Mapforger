@@ -190,7 +190,7 @@ namespace OmsiMapEditor.UI
             }
             Application.OpenURL(url);
             if (logFile != null)
-                ShowInExplorer(logFile);
+                ShowReportFiles(logFile);
         }
 
         /// <summary>The facts every report carries; the open map only when the report is about this session.</summary>
@@ -198,7 +198,7 @@ namespace OmsiMapEditor.UI
         {
             void Fact(string name, string value) => report.Facts.Add(new KeyValuePair<string, string>(name, value));
             Fact("MapWorks", Application.version + " (Unity " + Application.unityVersion + (Application.isEditor ? ", in the Unity editor" : string.Empty) + ")");
-            Fact("Windows", SystemInfo.operatingSystem);
+            Fact("OS", SystemInfo.operatingSystem);
             Fact("Graphics", SystemInfo.graphicsDeviceName + ", " + SystemInfo.graphicsDeviceVersion + ", " + SystemInfo.graphicsMemorySize.ToString(CultureInfo.InvariantCulture) + " MB");
             Fact("Processor", SystemInfo.processorType + ", " + SystemInfo.systemMemorySize.ToString(CultureInfo.InvariantCulture) + " MB memory");
             Fact("Screen", Screen.width.ToString(CultureInfo.InvariantCulture) + " × " + Screen.height.ToString(CultureInfo.InvariantCulture));
@@ -268,15 +268,24 @@ namespace OmsiMapEditor.UI
             }
         }
 
-        private static void ShowInExplorer(string file)
+        private static void ShowReportFiles(string file)
         {
             try
             {
-                Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + file + "\"") { UseShellExecute = false });
+                if (Application.platform == RuntimePlatform.LinuxPlayer || Application.platform == RuntimePlatform.LinuxEditor)
+                {
+                    var start = new ProcessStartInfo("xdg-open") { UseShellExecute = false };
+                    start.ArgumentList.Add(Path.GetDirectoryName(Path.GetFullPath(file)));
+                    Process.Start(start)?.Dispose();
+                }
+                else if (Application.platform == RuntimePlatform.WindowsPlayer || Application.platform == RuntimePlatform.WindowsEditor)
+                {
+                    Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + file + "\"") { UseShellExecute = false })?.Dispose();
+                }
             }
             catch (Exception exception) when (exception is System.ComponentModel.Win32Exception || exception is InvalidOperationException)
             {
-                Debug.LogWarning("Bug report: Explorer could not be opened: " + exception.Message);
+                Debug.LogWarning("Bug report: the file manager could not be opened: " + exception.Message);
             }
         }
     }
