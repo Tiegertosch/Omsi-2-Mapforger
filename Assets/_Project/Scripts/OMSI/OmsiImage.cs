@@ -29,27 +29,48 @@ namespace OmsiMapEditor.OMSI
 
         public byte[] Pixels { get; }
 
-        /// <summary>Halves the image with a 2 × 2 box filter until neither side exceeds <paramref name="maximumSize"/>.</summary>
+        /// <summary>Reduces the image with a box filter in one pass until neither side exceeds <paramref name="maximumSize"/>.</summary>
         public OmsiImage Reduce(int maximumSize)
         {
-            var image = this;
-            while ((image.Width > maximumSize || image.Height > maximumSize) && image.Width > 1 && image.Height > 1)
+            if (maximumSize <= 0 || (Width <= maximumSize && Height <= maximumSize) || Width <= 1 || Height <= 1)
+                return this;
+            var shift = 0;
+            int width = Width, height = Height;
+            while ((width > maximumSize || height > maximumSize) && width > 1 && height > 1)
             {
-                int width = image.Width / 2, height = image.Height / 2, channels = image.Channels;
-                var pixels = new byte[width * height * channels];
-                for (var y = 0; y < height; y++)
-                    for (var x = 0; x < width; x++)
-                        for (var channel = 0; channel < channels; channel++)
-                        {
-                            var sum = image.Pixels[((2 * y) * image.Width + 2 * x) * channels + channel] +
-                                      image.Pixels[((2 * y) * image.Width + 2 * x + 1) * channels + channel] +
-                                      image.Pixels[((2 * y + 1) * image.Width + 2 * x) * channels + channel] +
-                                      image.Pixels[((2 * y + 1) * image.Width + 2 * x + 1) * channels + channel];
-                            pixels[(y * width + x) * channels + channel] = (byte)((sum + 2) / 4);
-                        }
-                image = new OmsiImage(width, height, channels, pixels);
+                width >>= 1;
+                height >>= 1;
+                shift++;
             }
-            return image;
+            if (shift == 0)
+                return this;
+
+            var step = 1 << shift;
+            var count = step * step;
+            var halfCount = count / 2;
+            var channels = Channels;
+            var pixels = new byte[width * height * channels];
+            for (var y = 0; y < height; y++)
+            {
+                var startY = y * step;
+                for (var x = 0; x < width; x++)
+                {
+                    var startX = x * step;
+                    var target = (y * width + x) * channels;
+                    for (var channel = 0; channel < channels; channel++)
+                    {
+                        long sum = 0;
+                        for (var dy = 0; dy < step; dy++)
+                        {
+                            var rowBase = ((startY + dy) * Width + startX) * channels + channel;
+                            for (var dx = 0; dx < step; dx++)
+                                sum += Pixels[rowBase + dx * channels];
+                        }
+                        pixels[target + channel] = (byte)((sum + halfCount) / count);
+                    }
+                }
+            }
+            return new OmsiImage(width, height, channels, pixels);
         }
     }
 
@@ -62,8 +83,8 @@ namespace OmsiMapEditor.OMSI
 
     /// <summary>
     /// A block-compressed DDS surface kept compressed, so a graphics card can use it directly: the mip levels from the
-    /// largest down, each stored rows from top to bottom in 4 × 4 blocks. The levels stay in the bytes of the file,
-    /// which are not copied.
+    /// largest kept level down, each stored rows from top to bottom in 4 × 4 blocks. When top mip levels are skipped,
+    /// only the kept levels are copied so the full file buffer is not retained.
     /// </summary>
     public sealed class OmsiCompressedImage
     {
@@ -118,15 +139,27 @@ namespace OmsiMapEditor.OMSI
         /// <exception cref="InvalidDataException">The file looks like a handled format but is damaged or uses an unsupported variant.</exception>
         public static bool TryDecode(byte[] bytes, out OmsiImage image)
         {
+            return TryDecode(bytes, 0, out image);
+        }
+
+        /// <summary>
+        /// Decodes an image scaled so neither side exceeds <paramref name="maximumSize"/> when positive. For mipmapped DDS
+        /// files, the first mip level within the limit is decoded directly instead of decoding the full top mip first.
+        /// </summary>
+        /// <exception cref="InvalidDataException">The file looks like a handled format but is damaged or uses an unsupported variant.</exception>
+        public static bool TryDecode(byte[] bytes, int maximumSize, out OmsiImage image)
+        {
             if (bytes == null)
                 throw new ArgumentNullException(nameof(bytes));
             image = null;
             if (bytes.Length >= 4 && bytes[0] == 'D' && bytes[1] == 'D' && bytes[2] == 'S' && bytes[3] == ' ')
-                image = DecodeDds(bytes);
+                image = DecodeDds(bytes, maximumSize);
             else if (bytes.Length >= 2 && bytes[0] == 'B' && bytes[1] == 'M')
                 image = DecodeBmp(bytes);
             else if (LooksLikeTga(bytes))
                 image = DecodeTga(bytes);
+            if (image != null && maximumSize > 0)
+                image = image.Reduce(maximumSize);
             return image != null;
         }
 
@@ -181,7 +214,18 @@ namespace OmsiMapEditor.OMSI
             }
             if (offsets.Count == 0)
                 return false;
-            image = new OmsiCompressedImage(format, keptWidth, keptHeight, bytes, offsets, sizes);
+            var data = bytes;
+            if (offsets[0] > 128)
+            {
+                var firstOffset = offsets[0];
+                var last = offsets.Count - 1;
+                var keptBytes = offsets[last] + sizes[last] - firstOffset;
+                data = new byte[keptBytes];
+                Buffer.BlockCopy(bytes, firstOffset, data, 0, keptBytes);
+                for (var index = 0; index < offsets.Count; index++)
+                    offsets[index] -= firstOffset;
+            }
+            image = new OmsiCompressedImage(format, keptWidth, keptHeight, data, offsets, sizes);
             return true;
         }
 
@@ -422,31 +466,44 @@ namespace OmsiMapEditor.OMSI
         private const int DdpfRgb = 0x40;
         private const int DdpfLuminance = 0x20000;
 
-        /// <summary>Decodes the top mip level. Alpha-only and luminance surfaces become one-channel images.</summary>
-        private static OmsiImage DecodeDds(byte[] bytes)
+        /// <summary>Decodes the top mip level, or the first mip level within <paramref name="maximumSize"/>. Alpha-only and luminance surfaces become one-channel images.</summary>
+        private static OmsiImage DecodeDds(byte[] bytes, int maximumSize)
         {
             Need(bytes, 128);
+            var headerFlags = Int32(bytes, 8);
             var height = Int32(bytes, 12);
             var width = Int32(bytes, 16);
             CheckSize(width, height);
+            var mipCount = (headerFlags & 0x20000) != 0 ? Math.Max(1, Int32(bytes, 28)) : 1;
             var flags = Int32(bytes, 80);
             var fourCc = Int32(bytes, 84);
             var bits = Int32(bytes, 88);
-            var data = 128;
 
             if ((flags & DdpfFourCc) != 0)
             {
+                int blockSize;
+                BlockDecoder decoder;
                 switch (fourCc)
                 {
                     case 0x31545844: // DXT1
-                        return DecodeBlocks(bytes, data, width, height, 8, DecodeDxt1Block);
+                        blockSize = 8;
+                        decoder = DecodeDxt1Block;
+                        break;
                     case 0x33545844: // DXT3
-                        return DecodeBlocks(bytes, data, width, height, 16, DecodeDxt3Block);
+                        blockSize = 16;
+                        decoder = DecodeDxt3Block;
+                        break;
                     case 0x35545844: // DXT5
-                        return DecodeBlocks(bytes, data, width, height, 16, DecodeDxt5Block);
+                        blockSize = 16;
+                        decoder = DecodeDxt5Block;
+                        break;
                     default:
                         throw new InvalidDataException("Unsupported DDS compression '" + FourCcText(fourCc) + "'.");
                 }
+                SelectDdsMip(bytes, width, height, mipCount, maximumSize,
+                    (w, h) => (long)Math.Max(1, (w + 3) / 4) * Math.Max(1, (h + 3) / 4) * blockSize,
+                    out var mipWidth, out var mipHeight, out var mipOffset);
+                return DecodeBlocks(bytes, mipOffset, mipWidth, mipHeight, blockSize, decoder);
             }
 
             if (bits != 8 && bits != 16 && bits != 24 && bits != 32)
@@ -456,15 +513,18 @@ namespace OmsiMapEditor.OMSI
             var blue = (uint)Int32(bytes, 100);
             var alpha = (uint)Int32(bytes, 104);
             var bytesPerPixel = bits / 8;
-            Need(bytes, data + (long)width * height * bytesPerPixel);
+            SelectDdsMip(bytes, width, height, mipCount, maximumSize,
+                (w, h) => (long)w * h * bytesPerPixel,
+                out var selectedWidth, out var selectedHeight, out var data);
+            Need(bytes, data + (long)selectedWidth * selectedHeight * bytesPerPixel);
 
             var singleChannel = (flags & DdpfAlpha) != 0 && (flags & DdpfRgb) == 0 ||
                                 (flags & DdpfLuminance) != 0 && (flags & DdpfAlphaPixels) == 0;
             if (singleChannel && bits == 8)
             {
-                var plain = new byte[width * height];
+                var plain = new byte[selectedWidth * selectedHeight];
                 Array.Copy(bytes, data, plain, 0, plain.Length);
-                return new OmsiImage(width, height, 1, plain);
+                return new OmsiImage(selectedWidth, selectedHeight, 1, plain);
             }
             if ((flags & DdpfLuminance) != 0)
             {
@@ -473,15 +533,52 @@ namespace OmsiMapEditor.OMSI
                 blue = red;
             }
 
-            var pixels = new byte[width * height * 4];
-            for (var index = 0; index < width * height; index++)
+            var pixels = new byte[selectedWidth * selectedHeight * 4];
+            for (var index = 0; index < selectedWidth * selectedHeight; index++)
             {
                 uint value = 0;
                 for (var part = 0; part < bytesPerPixel; part++)
                     value |= (uint)bytes[data + index * bytesPerPixel + part] << (8 * part);
                 WriteMasked(pixels, index * 4, value, red, green, blue, (flags & (DdpfAlphaPixels | DdpfAlpha)) != 0 ? alpha : 0);
             }
-            return new OmsiImage(width, height, 4, pixels);
+            return new OmsiImage(selectedWidth, selectedHeight, 4, pixels);
+        }
+
+        private static void SelectDdsMip(byte[] bytes, int width, int height, int mipCount, int maximumSize,
+            Func<int, int, long> levelBytes, out int selectedWidth, out int selectedHeight, out int selectedOffset)
+        {
+            selectedWidth = width;
+            selectedHeight = height;
+            selectedOffset = 128;
+            if (maximumSize <= 0 || mipCount <= 1)
+                return;
+
+            long offset = 128;
+            int currentWidth = width, currentHeight = height;
+            var found = false;
+            for (var level = 0; level < mipCount; level++)
+            {
+                var size = levelBytes(currentWidth, currentHeight);
+                if (offset + size > bytes.Length)
+                    break;
+                selectedWidth = currentWidth;
+                selectedHeight = currentHeight;
+                selectedOffset = (int)offset;
+                found = true;
+                if (currentWidth <= maximumSize && currentHeight <= maximumSize)
+                    break;
+                offset += size;
+                if (currentWidth == 1 && currentHeight == 1)
+                    break;
+                currentWidth = Math.Max(1, currentWidth / 2);
+                currentHeight = Math.Max(1, currentHeight / 2);
+            }
+            if (!found)
+            {
+                selectedWidth = width;
+                selectedHeight = height;
+                selectedOffset = 128;
+            }
         }
 
         private static string FourCcText(int fourCc)
