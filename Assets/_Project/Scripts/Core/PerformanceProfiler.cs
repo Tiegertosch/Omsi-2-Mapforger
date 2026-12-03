@@ -31,6 +31,22 @@ namespace OmsiMapEditor.Core
         CanvasPaths3D,
         CanvasTraffic3D,
         CanvasSignalRoutes,
+        ObjectsBuildKind,
+        ObjectsTextureDds,
+        ObjectsTextureImage,
+        ObjectsTextureEncoded,
+        ObjectsTextureCompress,
+        ObjectsMaterialReorder,
+        ObjectsModelFlags,
+        ObjectsPreviewUpdate,
+        ShellToolUpdate,
+        ShellAerialUpdate,
+        ShellToolPreview,
+        ShellLayoutUpdate,
+        SplineDelete,
+        SplineDeleteEdit,
+        SplineDeleteRefresh,
+        ObjectsTexturePrepared,
         Count
     }
 
@@ -71,6 +87,15 @@ namespace OmsiMapEditor.Core
 
             Set(infos, ProfilerScopeId.ObjectsUpdate, "Objects Update", null);
             Set(infos, ProfilerScopeId.ObjectsPlacements, "Objects Placements", ProfilerScopeId.ObjectsUpdate);
+            Set(infos, ProfilerScopeId.ObjectsBuildKind, "Object Model Builds", ProfilerScopeId.ObjectsUpdate);
+            Set(infos, ProfilerScopeId.ObjectsTextureDds, "DDS Upload", ProfilerScopeId.ObjectsBuildKind);
+            Set(infos, ProfilerScopeId.ObjectsTextureImage, "Decoded Image Upload", ProfilerScopeId.ObjectsBuildKind);
+            Set(infos, ProfilerScopeId.ObjectsTextureEncoded, "PNG/JPEG Decode and Upload", ProfilerScopeId.ObjectsBuildKind);
+            Set(infos, ProfilerScopeId.ObjectsTexturePrepared, "Worker-Decoded Texture Upload", ProfilerScopeId.ObjectsBuildKind);
+            Set(infos, ProfilerScopeId.ObjectsTextureCompress, "Runtime Texture Compression", ProfilerScopeId.ObjectsBuildKind);
+            Set(infos, ProfilerScopeId.ObjectsMaterialReorder, "Object Material Reorder", ProfilerScopeId.ObjectsUpdate);
+            Set(infos, ProfilerScopeId.ObjectsModelFlags, "Object Model Flags", ProfilerScopeId.ObjectsUpdate);
+            Set(infos, ProfilerScopeId.ObjectsPreviewUpdate, "Object Preview Update", ProfilerScopeId.ObjectsUpdate);
 
             Set(infos, ProfilerScopeId.ObjectsLateUpdate, "Objects Late Update", null);
             Set(infos, ProfilerScopeId.ObjectsVisibility, "Objects Visibility", ProfilerScopeId.ObjectsLateUpdate);
@@ -81,6 +106,14 @@ namespace OmsiMapEditor.Core
             Set(infos, ProfilerScopeId.ShellInspectorFollow, "Shell Inspector Follow", ProfilerScopeId.ShellLateUpdate);
             Set(infos, ProfilerScopeId.ShellCameraSync, "Shell Camera Sync", ProfilerScopeId.ShellLateUpdate);
             Set(infos, ProfilerScopeId.ShellVisibilitySync, "Shell Visibility Sync", ProfilerScopeId.ShellLateUpdate);
+            Set(infos, ProfilerScopeId.ShellToolUpdate, "Shell Tools and Rollback", ProfilerScopeId.ShellLateUpdate);
+            Set(infos, ProfilerScopeId.ShellAerialUpdate, "Shell Aerial Update", ProfilerScopeId.ShellLateUpdate);
+            Set(infos, ProfilerScopeId.ShellToolPreview, "Shell Signal and Terrain", ProfilerScopeId.ShellLateUpdate);
+            Set(infos, ProfilerScopeId.ShellLayoutUpdate, "Shell Map Layout", ProfilerScopeId.ShellLateUpdate);
+
+            Set(infos, ProfilerScopeId.SplineDelete, "Spline Delete", null);
+            Set(infos, ProfilerScopeId.SplineDeleteEdit, "Spline Delete Edits", ProfilerScopeId.SplineDelete);
+            Set(infos, ProfilerScopeId.SplineDeleteRefresh, "Spline Delete View Refresh", ProfilerScopeId.SplineDelete);
 
             Set(infos, ProfilerScopeId.CanvasRedraw, "Canvas Redraw", null);
             Set(infos, ProfilerScopeId.CanvasTiles2D, "Canvas Tiles 2D", ProfilerScopeId.CanvasRedraw);
@@ -269,9 +302,11 @@ namespace OmsiMapEditor.Core
         public const double DefaultSpikeThresholdMs = 33.3;
 
         private const int ScopeCount = (int)ProfilerScopeId.Count;
+        private const int SlowFramesInReport = 5;
 
         private sealed class FrameSlot
         {
+            public double TimestampSeconds;
             public double FrameMs;
             public double MainThreadMs;
             public double RenderThreadMs;
@@ -458,6 +493,7 @@ namespace OmsiMapEditor.Core
 
             var safeFrameMs = SanitizeNonNegative(frameMs);
             var slot = frameSlots[frameHead];
+            slot.TimestampSeconds = timestampSeconds >= 0.0 ? timestampSeconds : sessionStopwatch.Elapsed.TotalSeconds;
             slot.FrameMs = safeFrameMs;
             slot.MainThreadMs = SanitizeNonNegative(mainThreadMs);
             slot.RenderThreadMs = SanitizeNonNegative(renderThreadMs);
@@ -484,7 +520,7 @@ namespace OmsiMapEditor.Core
                     "Frame {0:F1} ms (threshold {1:F1} ms)",
                     safeFrameMs,
                     SpikeThresholdMs);
-                AppendEventLocked("FrameSpike", safeFrameMs, detail, timestampSeconds, isFrameSpike: true);
+                AppendEventLocked("FrameSpike", safeFrameMs, detail, slot.TimestampSeconds, isFrameSpike: true);
             }
         }
 
@@ -717,19 +753,7 @@ namespace OmsiMapEditor.Core
                     if (info.Parent.HasValue)
                         continue;
 
-                    AppendScopeLine(sb, culture, info.DisplayName, stat);
-                    scratchPrintedScopes[(int)stat.Scope] = true;
-
-                    for (var j = 0; j < scratchReportScopes.Count; j++)
-                    {
-                        var child = scratchReportScopes[j];
-                        var childInfo = ProfilerScopeMetadata.GetInfo(child.Scope);
-                        if (childInfo.Parent == stat.Scope)
-                        {
-                            AppendScopeLine(sb, culture, "  " + childInfo.DisplayName, child);
-                            scratchPrintedScopes[(int)child.Scope] = true;
-                        }
-                    }
+                    AppendScopeTree(sb, culture, info.DisplayName, stat, 0);
                 }
 
                 for (var i = 0; i < scratchReportScopes.Count; i++)
@@ -742,9 +766,11 @@ namespace OmsiMapEditor.Core
                     var label = info.Parent.HasValue
                         ? string.Format(culture, "{0} ({1})", info.DisplayName, ProfilerScopeMetadata.GetInfo(info.Parent.Value).DisplayName)
                         : info.DisplayName;
-                    AppendScopeLine(sb, culture, label, stat);
+                    AppendScopeTree(sb, culture, label, stat, 0);
                 }
             }
+
+            AppendSlowFrames(sb, culture);
 
             sb.AppendLine();
             sb.AppendLine("--- Recent Spikes & Events ---");
@@ -784,6 +810,49 @@ namespace OmsiMapEditor.Core
             }
 
             return sb.ToString();
+        }
+
+        private void AppendScopeTree(StringBuilder sb, CultureInfo culture, string label, ProfilerScopeStats stat, int depth)
+        {
+            AppendScopeLine(sb, culture, new string(' ', depth * 2) + label, stat);
+            scratchPrintedScopes[(int)stat.Scope] = true;
+            foreach (var child in scratchReportScopes)
+            {
+                var info = ProfilerScopeMetadata.GetInfo(child.Scope);
+                if (info.Parent == stat.Scope)
+                    AppendScopeTree(sb, culture, info.DisplayName, child, depth + 1);
+            }
+        }
+
+        private void AppendSlowFrames(StringBuilder sb, CultureInfo culture)
+        {
+            var slow = new List<FrameSlot>();
+            var oldest = GetOldestFrameIndex();
+            for (var i = 0; i < frameCount; i++)
+            {
+                var frame = frameSlots[(oldest + i) % frameCapacity];
+                if (frame.FrameMs > SpikeThresholdMs)
+                    slow.Add(frame);
+            }
+            if (slow.Count == 0)
+                return;
+
+            slow.Sort((left, right) => right.FrameMs.CompareTo(left.FrameMs));
+            sb.AppendLine();
+            sb.AppendLine("--- Slowest Frames in Sample Window ---");
+            sb.AppendLine("Scope times are inclusive wall time. GC runs count collections observed in the frame interval.");
+            for (var i = 0; i < Math.Min(slow.Count, SlowFramesInReport); i++)
+            {
+                var frame = slow[i];
+                sb.AppendFormat(culture, "[{0:F2}s] {1:F2} ms | GC runs: {2}", frame.TimestampSeconds, frame.FrameMs, frame.GcCollections);
+                var minimumMs = Math.Max(1.0, frame.FrameMs / 10.0);
+                for (var scope = 0; scope < ScopeCount; scope++)
+                {
+                    if (frame.ScopeMs[scope] >= minimumMs)
+                        sb.AppendFormat(culture, " | {0} {1:F2} ms", ProfilerScopeMetadata.GetInfo((ProfilerScopeId)scope).DisplayName, frame.ScopeMs[scope]);
+                }
+                sb.AppendLine();
+            }
         }
 
         private void ClearCurrentAccumulators()

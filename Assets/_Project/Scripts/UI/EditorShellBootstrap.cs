@@ -871,20 +871,30 @@ namespace OmsiMapEditor.UI
             {
                 if (benchmarkFrames != null && Time.frameCount > benchmarkOpenFrame)
                     benchmarkFrames.Add(Time.unscaledDeltaTime * 1000.0);
-                TickTopology();
-                EnforceTypePick();
-                KeepInterfaceScaleForWindow();
-                RefreshToolHint();
-                ReloadAfterPendingRollBack();
+                using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ShellToolUpdate))
+                {
+                    TickTopology();
+                    EnforceTypePick();
+                    KeepInterfaceScaleForWindow();
+                    RefreshToolHint();
+                    ReloadAfterPendingRollBack();
+                }
                 using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ShellInspectorFollow))
                     FollowInspectorWithCamera();
                 if (groundRenderer == null || mapCanvas == null || rootElement == null)
                     return;
-                TickSignalPreview(Time.unscaledDeltaTime);
-                PumpAerial();
-                TickTerrain();
-                var panelWidth = rootElement.worldBound.width;
-                mapCanvas.FitInsets = FreeMapInsets();
+                using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ShellToolPreview))
+                    TickSignalPreview(Time.unscaledDeltaTime);
+                using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ShellAerialUpdate))
+                    PumpAerial();
+                using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ShellToolPreview))
+                    TickTerrain();
+                float panelWidth;
+                using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ShellLayoutUpdate))
+                {
+                    panelWidth = rootElement.worldBound.width;
+                    mapCanvas.FitInsets = FreeMapInsets();
+                }
                 if (!mapCanvas.HasView || float.IsNaN(panelWidth) || panelWidth <= 0f)
                 {
                     groundRenderer.SetView(Rect.zero, Vector2.zero, 0f);
@@ -3017,8 +3027,13 @@ namespace OmsiMapEditor.UI
             foreach (var pair in moreSplines)
                 if (!ids.Contains(pair.Value.Id))
                     ids.Add(pair.Value.Id);
+            using var deleteScope = PerformanceProfiler.Active.Scope(ProfilerScopeId.SplineDelete);
             var steps = new List<ObjectEditStep>();
-            var changes = new List<OmsiSplineChange>();
+            var changedTiles = new List<OmsiTileSummary>();
+            var changedTerrainTiles = new List<OmsiTileSummary>();
+            var seenTiles = new HashSet<OmsiTileSummary>();
+            var seenTerrainTiles = new HashSet<OmsiTileSummary>();
+            var deletedId = 0;
             var reasons = new List<string>();
             var refusedCount = 0;
             var refusedId = 0;
@@ -3039,7 +3054,8 @@ namespace OmsiMapEditor.UI
                 OmsiSplineChangeResult result;
                 try
                 {
-                    result = session.DeleteSpline(currentSummary, tile, record);
+                    using (PerformanceProfiler.Active.Scope(ProfilerScopeId.SplineDeleteEdit))
+                        result = session.DeleteSpline(currentSummary, tile, record);
                 }
                 catch (Exception exception)
                 {
@@ -3057,8 +3073,15 @@ namespace OmsiMapEditor.UI
                             reasons.Add(blocker.ToString());
                     continue;
                 }
+                if (steps.Count == 0 && result.Change.SplineIds.Count > 0)
+                    deletedId = result.Change.SplineIds[0];
                 steps.Add(new ObjectEditStep { SplineChange = result.Change });
-                changes.Add(result.Change);
+                foreach (var changedTile in result.Change.Tiles)
+                    if (seenTiles.Add(changedTile))
+                        changedTiles.Add(changedTile);
+                foreach (var changedTile in result.Change.TerrainTiles)
+                    if (seenTerrainTiles.Add(changedTile))
+                        changedTerrainTiles.Add(changedTile);
             }
             if (steps.Count == 0)
             {
@@ -3071,11 +3094,9 @@ namespace OmsiMapEditor.UI
                 return;
             }
             PushHistory(steps.Count == 1 ? steps[0] : new ObjectEditStep { Group = steps });
-            var deletedId = changes[0].SplineIds.Count > 0 ? changes[0].SplineIds[0] : 0;
             ClearSelectedSpline();
-            foreach (var change in changes)
-                RefreshSplineViews(change);
-            RenderInspector();
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.SplineDeleteRefresh))
+                RefreshSplineViews(changedTiles, changedTerrainTiles);
             if (abortMessage != null)
                 SetStatus(abortMessage);
             else if (ids.Count == 1)
@@ -3546,17 +3567,22 @@ namespace OmsiMapEditor.UI
         /// <summary>Draws the changed splines again from above and in 3D and updates the counts.</summary>
         private void RefreshSplineViews(OmsiSplineChange change)
         {
+            RefreshSplineViews(change.Tiles, change.TerrainTiles);
+        }
+
+        private void RefreshSplineViews(IReadOnlyList<OmsiTileSummary> tiles, IReadOnlyList<OmsiTileSummary> terrainTiles)
+        {
             // Free ends moved, so the guide lines are read again.
             roadGuideLines = null;
             mapCanvas?.RefreshSplines();
             // Rows along the changed splines follow them.
             objectRenderer?.RefreshPlacements();
-            if (groundRenderer != null && !groundRenderer.RefreshSplines(change.Tiles))
+            if (groundRenderer != null && !groundRenderer.RefreshSplines(tiles))
                 Debug.Log("Spline surfaces of the changed tiles are built once the ground has finished loading.");
-            if (change.TerrainTiles.Count > 0)
+            if (terrainTiles.Count > 0)
             {
-                groundRenderer?.RefreshTerrain(change.TerrainTiles);
-                objectRenderer?.RefreshTerrain(change.TerrainTiles, session.Source);
+                groundRenderer?.RefreshTerrain(terrainTiles);
+                objectRenderer?.RefreshTerrain(terrainTiles, session.Source);
                 // The road tool follows the fitted terrain from now on.
                 if (roadTerrain != null)
                     roadTerrain = new OmsiTerrainSampler(currentSummary, session.Source);
@@ -3588,7 +3614,7 @@ namespace OmsiMapEditor.UI
                 }
             }
             UpdateCounts();
-            foreach (var tile in change.Tiles)
+            foreach (var tile in tiles)
                 UpdateBrowserEntry(tile);
             UpdateMapStateLabel();
             RenderInspector();
