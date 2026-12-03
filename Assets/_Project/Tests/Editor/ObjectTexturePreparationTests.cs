@@ -61,5 +61,23 @@ namespace OmsiMapEditor.Tests
             Assert.That(requested, Is.EqualTo(8));
             Assert.That(released, Is.EqualTo(requested));
         }
+
+        [Test]
+        public void DownscalesLargeImageToMaximumEdgeAndReservesReducedBytes()
+        {
+            const string jpeg = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYHCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgr/wAARCAAQAAgDAREAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAWAQEBAQAAAAAAAAAAAAAAAAAKCAn/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwAXpTb+CGVQNe//2Q==";
+            var reserved = 0;
+            var image = ObjectTexturePreparation.TryDecode(Convert.FromBase64String(jpeg), bytes => { reserved += bytes; return true; }, _ => Assert.Fail("Valid JPEG released its reservation."), maximumEdge: 8);
+
+            Assert.That(image, Is.Not.Null);
+            Assert.That(image.Width, Is.EqualTo(4));
+            Assert.That(image.Height, Is.EqualTo(8));
+            Assert.That(reserved, Is.EqualTo(4 * 8 * 3));
+            Assert.That(image.Data.Length, Is.EqualTo(reserved));
+            Assert.That(image.Data[0], Is.GreaterThan(240));
+            Assert.That(image.Data[2], Is.LessThan(15));
+            Assert.That(image.Data[4 * 4 * 3], Is.LessThan(15));
+            Assert.That(image.Data[4 * 4 * 3 + 2], Is.GreaterThan(240));
+        }
     }
 }

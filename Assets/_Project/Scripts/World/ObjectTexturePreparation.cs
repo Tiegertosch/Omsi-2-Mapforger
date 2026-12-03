@@ -6,10 +6,11 @@ namespace OmsiMapEditor.World
 {
     internal static class ObjectTexturePreparation
     {
-        // Keep the existing texture resolution; larger inputs use Unity's legacy decoder.
-        private const int MaximumEdge = 2048;
+        // Match MapObjectRenderer.MaximumTextureSize; decode up to 4K on workers and downscale before retaining.
+        private const int DefaultMaximumEdge = 1024;
+        private const int MaximumInputEdge = 4096;
 
-        public static ImageResult TryDecode(byte[] encoded, Func<int, bool> reserve, Action<int> release)
+        public static ImageResult TryDecode(byte[] encoded, Func<int, bool> reserve, Action<int> release, int maximumEdge = DefaultMaximumEdge)
         {
             if (encoded == null || encoded.Length < 8)
                 return null;
@@ -27,21 +28,30 @@ namespace OmsiMapEditor.World
                 var info = ImageInfo.FromStream(input);
                 if (!info.HasValue || info.Value.BitsPerChannel != 8 ||
                     info.Value.Width <= 0 || info.Value.Height <= 0 ||
-                    info.Value.Width > MaximumEdge || info.Value.Height > MaximumEdge)
+                    info.Value.Width > MaximumInputEdge || info.Value.Height > MaximumInputEdge)
                     return null;
                 // Leave uncommon JPEG color spaces to Unity's decoder.
                 if (jpeg && info.Value.ColorComponents != ColorComponents.RedGreenBlue &&
                     info.Value.ColorComponents != ColorComponents.Grey)
                     return null;
                 var components = jpeg ? ColorComponents.RedGreenBlue : ColorComponents.RedGreenBlueAlpha;
-                var requiredBytes = info.Value.Width * info.Value.Height * (int)components;
+                var channels = (int)components;
+                ComputeReducedSize(info.Value.Width, info.Value.Height, maximumEdge, out var targetWidth, out var targetHeight, out var shift);
+                var requiredBytes = targetWidth * targetHeight * channels;
                 if (!reserve(requiredBytes))
                     return null;
                 byteCount = requiredBytes;
                 input.Position = 0;
                 var image = ImageResult.FromStream(input, components);
-                if (image.Width != info.Value.Width || image.Height != info.Value.Height || image.Data.Length != byteCount)
+                if (image.Width != info.Value.Width || image.Height != info.Value.Height ||
+                    image.Data.Length != info.Value.Width * info.Value.Height * channels)
                     return null;
+                if (shift > 0)
+                {
+                    image.Data = ReducePixels(image.Data, image.Width, targetWidth, targetHeight, channels, shift);
+                    image.Width = targetWidth;
+                    image.Height = targetHeight;
+                }
                 // Stb returns top-to-bottom rows, matching the renderer's existing Direct3D UV convention.
                 retained = true;
                 return image;
@@ -55,6 +65,50 @@ namespace OmsiMapEditor.World
                 if (!retained && byteCount != 0)
                     release(byteCount);
             }
+        }
+
+        private static void ComputeReducedSize(int width, int height, int maximumEdge, out int targetWidth, out int targetHeight, out int shift)
+        {
+            targetWidth = width;
+            targetHeight = height;
+            shift = 0;
+            if (maximumEdge <= 0)
+                return;
+            while ((targetWidth > maximumEdge || targetHeight > maximumEdge) && targetWidth > 1 && targetHeight > 1)
+            {
+                targetWidth >>= 1;
+                targetHeight >>= 1;
+                shift++;
+            }
+        }
+
+        private static byte[] ReducePixels(byte[] source, int sourceWidth, int targetWidth, int targetHeight, int channels, int shift)
+        {
+            var step = 1 << shift;
+            var count = step * step;
+            var halfCount = count / 2;
+            var pixels = new byte[targetWidth * targetHeight * channels];
+            for (var y = 0; y < targetHeight; y++)
+            {
+                var startY = y * step;
+                for (var x = 0; x < targetWidth; x++)
+                {
+                    var startX = x * step;
+                    var target = (y * targetWidth + x) * channels;
+                    for (var channel = 0; channel < channels; channel++)
+                    {
+                        var sum = 0;
+                        for (var dy = 0; dy < step; dy++)
+                        {
+                            var rowBase = ((startY + dy) * sourceWidth + startX) * channels + channel;
+                            for (var dx = 0; dx < step; dx++)
+                                sum += source[rowBase + dx * channels];
+                        }
+                        pixels[target + channel] = (byte)((sum + halfCount) / count);
+                    }
+                }
+            }
+            return pixels;
         }
     }
 }

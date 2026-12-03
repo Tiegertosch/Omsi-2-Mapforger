@@ -102,7 +102,7 @@ namespace OmsiMapEditor.World
             var attempts = Volatile.Read(ref reading.ReadAttemptsFinished);
             var queued = streamUploads.Count + reading.Finished.Count;
             return string.Format(CultureInfo.InvariantCulture,
-                "Object loading at export: {0}; {1}/{2} map kind reads attempted, {3} uploaded, ~{4} ready to upload; {5} resident textures, {6} source texture cache entries; {7:0.#} ms upload budget checked between kinds",
+                "Object loading at export: {0}; {1}/{2} map kind reads attempted, {3} uploaded, ~{4} ready to upload; {5} resident textures, {6} source texture cache entries; {7:0.#} ms upload budget checked per texture",
                 phase, attempts, mapOrder.Count, reading.Kinds, queued, textureCount, reading.Textures.Count, UploadBudgetMilliseconds) +
                 "\n" + DescribeTexturePreparation(reading);
         }
@@ -288,15 +288,25 @@ namespace OmsiMapEditor.World
             // The ground's tiles are built within the same budget each frame; they go first.
             var watch = System.Diagnostics.Stopwatch.StartNew();
             var uploaded = 0;
-            while (uploaded < streamUploads.Count && !(ground != null && ground.IsBuilding) && watch.Elapsed.TotalMilliseconds < UploadBudgetMilliseconds)
+            var didWork = false;
+            while (uploaded < streamUploads.Count && !(ground != null && ground.IsBuilding))
             {
-                var kind = streamUploads[uploaded++];
+                if (didWork && watch.Elapsed.TotalMilliseconds >= UploadBudgetMilliseconds)
+                    break;
+                var kind = streamUploads[uploaded];
+                if (!WarmKindTextures(kind, watch, ref didWork))
+                    break;
+                if (didWork && watch.Elapsed.TotalMilliseconds >= UploadBudgetMilliseconds)
+                    break;
                 BuildKind(kind);
                 AddKind(kind);
+                didWork = true;
+                uploaded++;
                 reading.Kinds++;
                 reading.Budget.Release();
             }
-            streamUploads.RemoveRange(0, uploaded);
+            if (uploaded > 0)
+                streamUploads.RemoveRange(0, uploaded);
 
             var done = reading.Workers.IsCompleted && reading.Finished.IsEmpty && streamUploads.Count == 0;
             if (addedKinds.Count > 0 && (done || Time.unscaledTime >= nextStreamPlacement))
@@ -330,6 +340,27 @@ namespace OmsiMapEditor.World
         private TextureData StreamTexture(string relativePath)
         {
             return stream != null && stream.Textures.TryGetValue(relativePath, out var texture) && texture.IsValueCreated ? texture.Value : null;
+        }
+
+        /// <summary>Drops any prepared or raw pixel buffers for a texture already resident or unused so worker budget is not held.</summary>
+        private void ReleaseStreamTexture(string relativePath)
+        {
+            var data = StreamTexture(relativePath);
+            if (data == null)
+                return;
+            lock (data)
+            {
+                if (data.Prepared != null)
+                {
+                    var bytes = data.Prepared.Data != null ? data.Prepared.Data.Length : 0;
+                    data.Prepared = null;
+                    if (bytes != 0)
+                        stream?.ReleaseTextureBytes(bytes);
+                }
+                data.Compressed = null;
+                data.Image = null;
+                data.Encoded = null;
+            }
         }
 
         /// <summary>

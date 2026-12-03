@@ -564,8 +564,13 @@ namespace OmsiMapEditor.World
                 kind.TreeTexturePath = model.TreeTexturePath;
                 return kind;
             }
-            foreach (var material in model.Materials)
+            for (var index = 0; index < model.Materials.Count; index++)
             {
+                if (model.Triangles[index].Count == 0)
+                    continue;
+                var material = model.Materials[index];
+                if (material.HasGeneratedTexture)
+                    continue;
                 if (material.TexturePath != null)
                     texture(material.TexturePath);
                 if (material.TransparencyTexturePath != null)
@@ -700,11 +705,20 @@ namespace OmsiMapEditor.World
         private void ContinueUpload()
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
-            while (pendingKind < pending.Kinds.Count && watch.Elapsed.TotalMilliseconds < UploadBudgetMilliseconds)
+            var didWork = false;
+            while (pendingKind < pending.Kinds.Count)
             {
-                var kind = pending.Kinds[pendingKind++];
+                if (didWork && watch.Elapsed.TotalMilliseconds >= UploadBudgetMilliseconds)
+                    break;
+                var kind = pending.Kinds[pendingKind];
+                if (!WarmKindTextures(kind, watch, ref didWork))
+                    break;
+                if (didWork && watch.Elapsed.TotalMilliseconds >= UploadBudgetMilliseconds)
+                    break;
                 BuildKind(kind);
                 AddKind(kind);
+                didWork = true;
+                pendingKind++;
             }
             if (pendingKind < pending.Kinds.Count)
                 return;
@@ -715,6 +729,58 @@ namespace OmsiMapEditor.World
             NotifyModelsChanged();
             if (data.Problems.Count > 0)
                 Debug.LogWarning("Object models: " + data.Problems.Count + " problem(s)\n" + string.Join("\n", data.Problems));
+        }
+
+        /// <summary>
+        /// Uploads uncached textures for <paramref name="kind"/> one at a time within the frame budget so a kind with
+        /// many textures does not overrun the frame. Returns true once every texture <see cref="BuildKind"/> needs is resident.
+        /// </summary>
+        private bool WarmKindTextures(KindData kind, System.Diagnostics.Stopwatch watch, ref bool didWork)
+        {
+            if (template == null || kind?.Model == null)
+                return true;
+            var model = kind.Model;
+            if (model.IsTree)
+            {
+                if (!kind.CrownArea.HasValue)
+                {
+                    if (kind.TreeTexturePath != null)
+                        ReleaseStreamTexture(kind.TreeTexturePath);
+                    return true;
+                }
+                return WarmTexture(kind.TreeTexturePath, watch, ref didWork);
+            }
+            if (model.VertexCount == 0)
+                return true;
+            for (var index = 0; index < model.Materials.Count; index++)
+            {
+                if (model.Triangles[index].Count == 0)
+                    continue;
+                var source = model.Materials[index];
+                if (source.HasGeneratedTexture)
+                    continue;
+                if (!WarmTexture(source.TexturePath, watch, ref didWork))
+                    return false;
+                if (!WarmTexture(source.TransparencyTexturePath, watch, ref didWork))
+                    return false;
+            }
+            return true;
+        }
+
+        private bool WarmTexture(string relativePath, System.Diagnostics.Stopwatch watch, ref bool didWork)
+        {
+            if (relativePath == null)
+                return true;
+            if (textures.ContainsKey(relativePath))
+            {
+                ReleaseStreamTexture(relativePath);
+                return true;
+            }
+            if (didWork && watch.Elapsed.TotalMilliseconds >= UploadBudgetMilliseconds)
+                return false;
+            TextureFor(relativePath);
+            didWork = true;
+            return true;
         }
 
         /// <summary>Takes an uploaded kind into <see cref="kinds"/> and <see cref="drawOrder"/>; tiles waiting for it are built again.</summary>
@@ -879,6 +945,8 @@ namespace OmsiMapEditor.World
                 return Texture2D.whiteTexture;
             if (textures.TryGetValue(relativePath, out var existing))
             {
+                if (transientData == null)
+                    ReleaseStreamTexture(relativePath);
                 RegisterKindTexture(relativePath);
                 return existing;
             }
@@ -928,14 +996,66 @@ namespace OmsiMapEditor.World
                     texture = new Texture2D(2, 2, TextureFormat.RGBA32, true);
                     if (texture.LoadImage(data.Encoded, false))
                     {
-                        // LoadImage stores the image upright for Unity; turn it over to match the Direct3D coordinates.
+                        var sourceWidth = texture.width;
+                        var sourceHeight = texture.height;
                         var pixels = texture.GetPixels32();
-                        var flipped = new Color32[pixels.Length];
-                        for (var row = 0; row < texture.height; row++)
-                            Array.Copy(pixels, row * texture.width, flipped, (texture.height - 1 - row) * texture.width, texture.width);
-                        texture.SetPixels32(flipped);
+                        var targetWidth = sourceWidth;
+                        var targetHeight = sourceHeight;
+                        var shift = 0;
+                        while ((targetWidth > MaximumTextureSize || targetHeight > MaximumTextureSize) && targetWidth > 1 && targetHeight > 1)
+                        {
+                            targetWidth >>= 1;
+                            targetHeight >>= 1;
+                            shift++;
+                        }
+                        if (shift > 0)
+                        {
+                            // Downscale and flip vertically in one pass so oversized fallbacks never compress at 4K/8K.
+                            var step = 1 << shift;
+                            var count = step * step;
+                            var halfCount = count / 2;
+                            var reduced = new Color32[targetWidth * targetHeight];
+                            for (var y = 0; y < targetHeight; y++)
+                            {
+                                var sourceStartY = (targetHeight - 1 - y) * step;
+                                for (var x = 0; x < targetWidth; x++)
+                                {
+                                    var sourceStartX = x * step;
+                                    int r = 0, g = 0, b = 0, a = 0;
+                                    for (var dy = 0; dy < step; dy++)
+                                    {
+                                        var rowBase = (sourceStartY + dy) * sourceWidth + sourceStartX;
+                                        for (var dx = 0; dx < step; dx++)
+                                        {
+                                            var pixel = pixels[rowBase + dx];
+                                            r += pixel.r;
+                                            g += pixel.g;
+                                            b += pixel.b;
+                                            a += pixel.a;
+                                        }
+                                    }
+                                    reduced[y * targetWidth + x] = new Color32(
+                                        (byte)((r + halfCount) / count),
+                                        (byte)((g + halfCount) / count),
+                                        (byte)((b + halfCount) / count),
+                                        (byte)((a + halfCount) / count));
+                                }
+                            }
+                            Destroy(texture);
+                            texture = new Texture2D(targetWidth, targetHeight, TextureFormat.RGBA32, true);
+                            texture.SetPixels32(reduced);
+                        }
+                        else
+                        {
+                            // LoadImage stores the image upright for Unity; turn it over to match the Direct3D coordinates.
+                            var flipped = new Color32[pixels.Length];
+                            for (var row = 0; row < sourceHeight; row++)
+                                Array.Copy(pixels, row * sourceWidth, flipped, (sourceHeight - 1 - row) * sourceWidth, sourceWidth);
+                            texture.SetPixels32(flipped);
+                        }
                         texture.Apply(true, false);
-                        CompressObjectTexture(texture);
+                        if (texture.width % 4 == 0 && texture.height % 4 == 0)
+                            CompressObjectTexture(texture);
                         texture.Apply(false, true);
                     }
                     else

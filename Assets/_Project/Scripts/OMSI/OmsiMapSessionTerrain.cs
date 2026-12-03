@@ -495,9 +495,22 @@ namespace OmsiMapEditor.OMSI
         /// <summary>A tile's picture for the view: its smaller copy when it has one, else the picture; null when it has none.</summary>
         public byte[] ReadImageryForView(OmsiTileSummary tile, out OmsiImageryMeta meta, out bool sharper)
         {
-            var full = ReadImagery(tile, out meta);
-            sharper = full != null && Workspace.IsModified(ImageryViewPath(tile));
-            return sharper ? Workspace.ReadAllBytes(ImageryViewPath(tile)) : full;
+            meta = null;
+            sharper = false;
+            if (tile == null || Workspace == null)
+                return null;
+            var path = ImageryPath(tile);
+            if (!Workspace.IsModified(path))
+                return null;
+            if (Workspace.IsModified(path + ".txt"))
+                meta = OmsiImageryMeta.Parse(System.Text.Encoding.UTF8.GetString(Workspace.ReadAllBytes(path + ".txt")));
+            var viewPath = ImageryViewPath(tile);
+            if (Workspace.IsModified(viewPath))
+            {
+                sharper = true;
+                return Workspace.ReadAllBytes(viewPath);
+            }
+            return Workspace.ReadAllBytes(path);
         }
 
         /// <summary>A tile's imagery (a JPEG), or null when it has none.</summary>
