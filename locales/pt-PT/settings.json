@@ -14,5 +14,13 @@
   "settings.inspector_at_edge": "Manter o inspetor na margem direita em vez de junto ao elemento selecionado",
   "settings.interface_size.label": "Tamanho da interface (%)",
   "settings.interface_size.hint": "Dimensiona toda a interface além da escala de ecrã do Windows. Uma janela demasiado pequena para o tamanho escolhido mostra-o mais pequeno.",
-  "settings.interface_size.tooltip": "Torna a interface maior ou menor. 100 % segue a escala de ecrã do Windows."
+  "settings.interface_size.tooltip": "Torna a interface maior ou menor. 100 % segue a escala de ecrã do Windows.",
+  "settings.visibility_radius.label": "Raio de visibilidade (quadrículas)",
+  "@settings.visibility_radius.label": "Label of the drop-down list for the rendering visibility radius in tiles in Settings > General",
+  "settings.visibility_radius.unlimited": "Sem limite",
+  "@settings.visibility_radius.unlimited": "Choice in the visibility radius drop-down list meaning all tiles are rendered without a distance limit",
+  "settings.visibility_radius.hint": "Limita as quadrículas, estradas e objetos desenhados à volta do centro da vista 3D para manter a fluidez em mapas grandes.",
+  "@settings.visibility_radius.hint": "Hover tooltip on the visibility radius row in Settings > General",
+  "settings.visibility_limit_2d": "Limitar também a vista de cima em 2D",
+  "@settings.visibility_limit_2d": "Checkbox in Settings > General to apply the visibility radius to the 2D top-down view as well"
 }

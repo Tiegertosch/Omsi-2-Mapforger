@@ -2418,3 +2418,17 @@ Für beide Plattformen gelten dieselben Prüfungen auf Editor-only-Werkzeuge, by
 **Grund und Folgen**
 
 Die Karten- und Bearbeitungslogik ist plattformneutral. Für die Desktop-Anbindung nutzt Linux Zenity (`zenity` im `PATH`) für Dateidialoge und `xdg-open` für Berichtsordner. Linux-Nutzer installieren Updates von Hand über die GitHub-Release-Seite. Zenity-Dateifilter ignorieren die Groß- und Kleinschreibung wie unter Windows. Beim Lesen von Karten und den referenzierten Modellen, Splines und Texturen werden abweichend geschriebene Pfade nur dann aufgelöst, wenn kein exakter und genau ein passender Treffer vorliegt. Beim Export bleibt die Schreibweise vorhandener Dateien erhalten. Andere Werkzeuge, etwa der Straßentyp-Editor beim Kopieren von Begleitdateien zu Texturen, können weiterhin die exakte Schreibweise benötigen.
+
+## ADR 107: Kachelsichtweite um den Blickpunkt
+
+**Status**
+
+Angenommen.
+
+**Entscheidung**
+
+Die 3D-Ansicht zeichnet Kacheln in einem Quadrat von `2R + 1` Kacheln je Achse um das Orbit-Ziel. Unter **Settings > General** stehen 3, 5, 7 (Standard), 10, 15 und „Unlimited“ zur Wahl. Die Draufsicht bleibt unbegrenzt, sofern die Begrenzung dort nicht eigens eingeschaltet wird. Dann bestimmt die Mitte des Kartenausschnitts die mittlere Kachel. Beide Einstellungen gelten sofort und werden lokal in `PlayerPrefs` gespeichert.
+
+**Grund und Folgen**
+
+Ein gemeinsames Kachelfenster hält Darstellung und Trefferauswahl bei großen Karten zusammen und spart Zeichenarbeit. Ausgeblendete Kacheln bleiben geladen; die Geländehöhen und die Karte als Ganzes bleiben bearbeitbar. Die Grenze blendet Kacheln ohne Übergang ein und aus. Ebenenschalter und Deckkraft bleiben unabhängig. Aktive Markierungen und Werkzeugvorschauen werden nicht ausgeblendet.

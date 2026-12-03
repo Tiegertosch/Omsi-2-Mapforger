@@ -13,7 +13,7 @@ namespace OmsiMapEditor.UI
     /// </summary>
     internal sealed partial class MapCanvasElement
     {
-        private readonly List<Vector2> signalRouteMarkers = new List<Vector2>();
+        private readonly List<OmsiMapPoint> signalRouteMarkers = new List<OmsiMapPoint>();
         private readonly List<Vector2[]> signalRouteLines = new List<Vector2[]>();
         private readonly List<Vector2> signalRoutePoints = new List<Vector2>();
         private readonly List<Vector2[]> signalRouteAlternatives = new List<Vector2[]>();
@@ -26,8 +26,7 @@ namespace OmsiMapEditor.UI
         {
             signalRouteMarkers.Clear();
             if (signals != null && summary != null)
-                foreach (var point in signals)
-                    signalRouteMarkers.Add(WorldToMap(point));
+                signalRouteMarkers.AddRange(signals);
             MarkDirtyRepaint();
         }
 
@@ -117,7 +116,7 @@ namespace OmsiMapEditor.UI
             MarkDirtyRepaint();
         }
 
-        private void DrawSignalRoutes(Painter2D painter, Rect visible, MapOrbitCamera? camera = null)
+        private void DrawSignalRoutes(Painter2D painter, Rect? viewport, MapOrbitCamera? camera = null)
         {
             if (!ShowsSignalRoutes)
                 return;
@@ -159,9 +158,13 @@ namespace OmsiMapEditor.UI
             painter.lineWidth = 2f;
             painter.strokeColor = routeColor;
             painter.fillColor = handleFillColor;
-            foreach (var marker in signalRouteMarkers)
+            var window = CurrentVisibilityWindow();
+            foreach (var point in signalRouteMarkers)
             {
-                if (!threeDimensional && !visible.Contains(marker))
+                if (!IsPointInVisibility(point, window))
+                    continue;
+                var marker = WorldToMap(point);
+                if (viewport.HasValue && !viewport.Value.Contains(marker))
                     continue;
                 if (!HandleScreen(marker, float.NaN, camera, out var at))
                     continue;

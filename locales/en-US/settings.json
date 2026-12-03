@@ -17,5 +17,13 @@
   "settings.interface_size.hint": "Scales the whole interface on top of the Windows display scale. A window too small for the chosen size shows it smaller.",
   "@settings.interface_size.hint": "Explains the interface size under the list; 'smaller' because a small window limits the scale",
   "settings.interface_size.tooltip": "Makes the interface larger or smaller. 100 % follows the Windows display scale.",
-  "@settings.interface_size.tooltip": "Tooltip of the interface size list"
+  "@settings.interface_size.tooltip": "Tooltip of the interface size list",
+  "settings.visibility_radius.label": "Visibility radius (tiles)",
+  "@settings.visibility_radius.label": "Label of the drop-down list for the rendering visibility radius in tiles in Settings > General",
+  "settings.visibility_radius.unlimited": "Unlimited",
+  "@settings.visibility_radius.unlimited": "Choice in the visibility radius drop-down list meaning all tiles are rendered without a distance limit",
+  "settings.visibility_radius.hint": "Limits rendered tiles, roads and objects around the view center in 3D to keep large maps smooth.",
+  "@settings.visibility_radius.hint": "Hover tooltip on the visibility radius row in Settings > General",
+  "settings.visibility_limit_2d": "Also limit 2D top-down view",
+  "@settings.visibility_limit_2d": "Checkbox in Settings > General to apply the visibility radius to the 2D top-down view as well"
 }

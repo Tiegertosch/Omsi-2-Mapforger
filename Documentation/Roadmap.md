@@ -16,6 +16,10 @@
 - [ ] Linux-x64-Player und Windows-Player auf dem Stand dieses Patches bauen und jeweils einen Smoke-Test durchführen. Unter Linux auch Mods mit abweichender Groß-/Kleinschreibung in Asset-Pfaden prüfen.
 - [ ] Linux-Archiv nach der Prüfung von Hand an dasselbe GitHub-Release wie Windows-Setup und Windows-Zip anhängen. [Entwicklungsumgebung](DevelopmentSetup.md#kommandozeile)
 
+## Kachelsichtweite (ADR 107)
+
+- [x] Sichtweite in 3D und optional in der Draufsicht über **Settings > General** ändern. Ebenenschalter, Auswahl und Werkzeugvorschauen bleiben unabhängig davon.
+
 ## Schritt 2: OMSI-Bestandsformate untersuchen
 
 Grundorf wurde als erste Beispielkarte untersucht. Ein schreibgeschützter Importer liest `global.cfg`, Kachel-`.map`-Dateien und Terrain-Höhen. Die Unity-Editorübersicht zeichnet Kacheln, Objektpunkte und angenäherte Spline-Linien. Der Importumfang und die feste Grenze für OMSI-Spielinhalte stehen in [GrundorfFormatInventory.md](GrundorfFormatInventory.md).
