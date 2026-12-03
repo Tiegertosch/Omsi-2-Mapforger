@@ -444,8 +444,9 @@ namespace OmsiMapEditor.Tests
             Assert.AreEqual(32, full.LevelSize(0));
             Assert.AreEqual(1, reduced.LevelCount);
             Assert.AreEqual(4, reduced.Width);
-            Assert.AreEqual(128 + 32, reduced.LevelOffset(0));
+            Assert.AreEqual(0, reduced.LevelOffset(0));
             Assert.AreEqual(8, reduced.LevelSize(0));
+            Assert.AreEqual(8, reduced.Data.Length);
             Assert.AreEqual(7, reduced.Data[reduced.LevelOffset(0)]);
             var image = new OmsiImage(2, 2, 1, new byte[] { 0, 10, 20, 30 }).Reduce(1);
             Assert.AreEqual(1, image.Width);

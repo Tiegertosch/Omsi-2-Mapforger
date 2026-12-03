@@ -71,6 +71,7 @@ namespace OmsiMapEditor.UI
         private string rowPlan;
         private bool rowPlanWarning;
         private readonly Dictionary<string, VisualElement> tileByPath = new Dictionary<string, VisualElement>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> previewRequested = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private IVisualElementScheduledItem searchRefresh;
 
         private IReadOnlyList<string> library;
@@ -153,6 +154,9 @@ namespace OmsiMapEditor.UI
                 searchRefresh = schedule.Execute(Refresh).StartingIn(SearchDelayMilliseconds);
             });
             tiles = catalog.Tiles;
+            tiles.verticalScroller.valueChanged += _ => RequestVisiblePreviews();
+            tiles.RegisterCallback<GeometryChangedEvent>(_ => RequestVisiblePreviews());
+            tiles.contentContainer.RegisterCallback<GeometryChangedEvent>(_ => RequestVisiblePreviews());
             emptyLabel = catalog.Empty;
 
             folderBar = new VisualElement();
@@ -566,6 +570,7 @@ namespace OmsiMapEditor.UI
         {
             tiles.Clear();
             tileByPath.Clear();
+            previewRequested.Clear();
             AddTiles(0);
             emptyLabel.style.display = entries.Count > 0 ? DisplayStyle.None : DisplayStyle.Flex;
         }
@@ -579,18 +584,52 @@ namespace OmsiMapEditor.UI
             var limit = Math.Min(entries.Count, PageSize * shownPages);
             for (var index = from; index < limit; index++)
                 tiles.Add(entries[index].IsFolder ? FolderTile(entries[index]) : ObjectTile(entries[index]));
-            if (limit >= entries.Count)
-                return;
-            Button more = null;
-            more = new Button(() =>
+            if (limit < entries.Count)
             {
-                more.RemoveFromHierarchy();
-                shownPages++;
-                AddTiles(limit);
-            }) { text = Loc.T("objects.more", ("n", Math.Min(PageSize, entries.Count - limit)), ("total", entries.Count - limit)), tooltip = Loc.T("objects.more.tooltip") };
-            more.AddToClassList("picker-tile");
-            more.AddToClassList("picker-more");
-            tiles.Add(more);
+                Button more = null;
+                more = new Button(() =>
+                {
+                    more.RemoveFromHierarchy();
+                    shownPages++;
+                    AddTiles(limit);
+                }) { text = Loc.T("objects.more", ("n", Math.Min(PageSize, entries.Count - limit)), ("total", entries.Count - limit)), tooltip = Loc.T("objects.more.tooltip") };
+                more.AddToClassList("picker-tile");
+                more.AddToClassList("picker-more");
+                tiles.Add(more);
+            }
+            schedule.Execute(RequestVisiblePreviews);
+        }
+
+        /// <summary>Requests previews only for tiles near the visible viewport, or the first 24 before layout completes.</summary>
+        private void RequestVisiblePreviews()
+        {
+            if (tileByPath.Count == 0)
+                return;
+            var viewport = tiles.contentViewport.worldBound;
+            if (viewport.height <= 0f)
+            {
+                var count = 0;
+                foreach (var pair in tileByPath)
+                {
+                    if (count++ >= 24)
+                        break;
+                    if (previewRequested.Add(pair.Key))
+                        PreviewRequested?.Invoke(pair.Key);
+                }
+                return;
+            }
+            viewport.yMin -= 150f;
+            viewport.yMax += 150f;
+            foreach (var pair in tileByPath)
+            {
+                var bound = pair.Value.worldBound;
+                if (bound.width <= 0f && bound.height <= 0f)
+                    continue;
+                if (!bound.Overlaps(viewport))
+                    continue;
+                if (previewRequested.Add(pair.Key))
+                    PreviewRequested?.Invoke(pair.Key);
+            }
         }
 
         private VisualElement ObjectTile(Entry entry)
@@ -615,7 +654,6 @@ namespace OmsiMapEditor.UI
             var spinner = new SpinnerElement { name = "spinner" };
             spinner.AddToClassList("object-tile-spinner");
             preview.Add(spinner);
-            PreviewRequested?.Invoke(path);
             var name = new Label(entry.Name) { pickingMode = PickingMode.Ignore };
             name.AddToClassList("picker-tile-name");
             tile.Add(name);
