@@ -797,6 +797,7 @@ namespace OmsiMapEditor.UI
             objectRenderer.SetGround(groundRenderer);
             objectRenderer.Loaded += ReportLoaded;
             objectRenderer.ModelsChanged += () => mapCanvas?.UpdateModelFlags();
+            ApplyVisibilityLimit();
             if (mapCanvas != null)
             {
                 mapCanvas.HasModel = objectRenderer.HasModel;
@@ -855,6 +856,13 @@ namespace OmsiMapEditor.UI
             }
         }
 
+        private void SyncRendererVisibilityWindows()
+        {
+            var window = mapCanvas?.CurrentVisibilityWindow() ?? TileVisibilityWindow.Unlimited;
+            groundRenderer?.SetVisibilityWindow(window);
+            objectRenderer?.SetVisibilityWindow(window);
+        }
+
         /// <summary>Keeps the ground camera on the screen rectangle and view of the map view.</summary>
         private void LateUpdate()
         {
@@ -876,6 +884,8 @@ namespace OmsiMapEditor.UI
             if (!mapCanvas.HasView || float.IsNaN(panelWidth) || panelWidth <= 0f)
             {
                 groundRenderer.SetView(Rect.zero, Vector2.zero, 0f);
+                groundRenderer.SetVisibilityWindow(TileVisibilityWindow.Unlimited);
+                objectRenderer?.SetVisibilityWindow(TileVisibilityWindow.Unlimited);
                 return;
             }
 
@@ -898,6 +908,7 @@ namespace OmsiMapEditor.UI
             {
                 groundRenderer.SetView(screenRect, mapCanvas.Center, bounds.height * mapCanvas.MetersPerPixel);
             }
+            SyncRendererVisibilityWindows();
         }
 
         /// <summary>Switches between editing the map from above and looking at it in 3D.</summary>

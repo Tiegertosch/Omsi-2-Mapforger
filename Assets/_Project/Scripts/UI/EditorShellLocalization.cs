@@ -96,6 +96,7 @@ namespace OmsiMapEditor.UI
         private void OnLanguageChanged()
         {
             LocBindings.Refresh(rootElement);
+            RefreshVisibilityRadiusChoices();
             RefreshStatusText();
             if (currentSummary == null && mapStateLabel != null)
                 mapStateLabel.text = Loc.T("status.no_map");
