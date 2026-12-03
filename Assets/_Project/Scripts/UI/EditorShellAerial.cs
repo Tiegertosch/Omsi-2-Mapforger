@@ -43,6 +43,8 @@ namespace OmsiMapEditor.UI
         private readonly ConcurrentQueue<Action> aerialMainThread = new ConcurrentQueue<Action>();
         private readonly Queue<OmsiTileSummary> storedImagery = new Queue<OmsiTileSummary>();
         private readonly HashSet<long> sharpLoading = new HashSet<long>();
+        private readonly Dictionary<long, bool> sharpTileAvailable = new Dictionary<long, bool>();
+        private long sharpTileWriteCount = -1;
         private bool storedImageryReading;
         private readonly Dictionary<long, string> imagerySources = new Dictionary<long, string>();
         private SatelliteWindow satelliteWindow;
@@ -955,16 +957,42 @@ namespace OmsiMapEditor.UI
             }
             var wanted = new List<KeyValuePair<double, OmsiTileSummary>>();
             if (groundRenderer.ImageryVisible && metresPerPixel < tileSize / ImageryPictureSize * 0.9)
+            {
+                var writeCount = session.Workspace.WriteCount;
+                if (writeCount != sharpTileWriteCount)
+                {
+                    sharpTileAvailable.Clear();
+                    sharpTileWriteCount = writeCount;
+                }
+                var maxDistance = reach + tileSize * 0.75;
                 foreach (var tile in currentSummary.Tiles)
                 {
-                    if (!tile.IsAvailable || (HasOwnPicture(tile) ? !OwnPictureIsSharper(tile) : !session.Workspace.IsModified(OmsiMapSession.ImageryViewPath(tile))))
+                    if (!tile.IsAvailable)
                         continue;
                     var dx = (tile.X + 0.5) * tileSize - centreX;
                     var dy = (tile.Y + 0.5) * tileSize - centreY;
                     var distance = Math.Sqrt(dx * dx + dy * dy);
-                    if (distance < reach + tileSize * 0.75)
-                        wanted.Add(new KeyValuePair<double, OmsiTileSummary>(distance, tile));
+                    if (distance >= maxDistance)
+                        continue;
+                    if (HasOwnPicture(tile))
+                    {
+                        if (!OwnPictureIsSharper(tile))
+                            continue;
+                    }
+                    else
+                    {
+                        var key = MapTileKey(tile);
+                        if (!sharpTileAvailable.TryGetValue(key, out var hasSharp))
+                        {
+                            hasSharp = session.Workspace.IsModified(OmsiMapSession.ImageryViewPath(tile));
+                            sharpTileAvailable[key] = hasSharp;
+                        }
+                        if (!hasSharp)
+                            continue;
+                    }
+                    wanted.Add(new KeyValuePair<double, OmsiTileSummary>(distance, tile));
                 }
+            }
             wanted.Sort((a, b) => a.Key.CompareTo(b.Key));
             if (wanted.Count > SharpTileLimit)
                 wanted.RemoveRange(SharpTileLimit, wanted.Count - SharpTileLimit);
@@ -1435,6 +1463,8 @@ namespace OmsiMapEditor.UI
             aerialTask = null;
             storedImagery.Clear();
             sharpLoading.Clear();
+            sharpTileAvailable.Clear();
+            sharpTileWriteCount = -1;
             storedImageryReading = false;
             imagerySources.Clear();
             imageryStamps.Clear();
