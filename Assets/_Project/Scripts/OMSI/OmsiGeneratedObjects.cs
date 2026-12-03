@@ -262,6 +262,8 @@ namespace OmsiMapEditor.OMSI
                     generated.Files["texture\\" + OmsiJunctionMarkings.WhiteTexture] = OmsiJunctionMarkings.PlainBitmap(240, 240, 235);
                 else if (string.Equals(mesh.Texture, OmsiJunctionMarkings.YellowTexture, StringComparison.OrdinalIgnoreCase))
                     generated.Files["texture\\" + OmsiJunctionMarkings.YellowTexture] = OmsiJunctionMarkings.PlainBitmap(245, 190, 30);
+                else if (string.Equals(mesh.Texture, OmsiJunctionMarkings.RedTexture, StringComparison.OrdinalIgnoreCase))
+                    generated.Files["texture\\" + OmsiJunctionMarkings.RedTexture] = OmsiJunctionMarkings.MarkingBitmap(OmsiJunctionMarkings.RedTexture);
 
             var sco = new StringBuilder();
             sco.Append("Made by OMSI MapWorks: a junction of ").Append(layout.Arms.Count).Append(" arms.\r\n");

@@ -809,7 +809,8 @@ namespace OmsiMapEditor.UI
                 var polygon = AreaPolygon(markingMade.Areas[markingArea]);
                 if (polygon != null)
                     shown.Add(polygon);
-                plan = Loc.T("markings.plan.area_selected", ("fill", MarkingTexts.FillInlineName(markingMade.Areas[markingArea].Fill)));
+                plan = Loc.T("markings.plan.area_selected", ("fill", MarkingTexts.FillInlineName(markingMade.Areas[markingArea].Fill)),
+                    ("striped", MarkingTexts.FillHasAngle(markingMade.Areas[markingArea].Fill)));
             }
             else if (markingArrow >= 0)
             {
@@ -960,7 +961,8 @@ namespace OmsiMapEditor.UI
                 markingArea = areaHit;
                 markingOptions.ShowArea(markingMade.Areas[areaHit]);
                 UpdateMarkingPreview();
-                SetStatus(Loc.T("markings.status.area_selected", ("fill", MarkingTexts.FillInlineName(markingMade.Areas[areaHit].Fill))));
+                SetStatus(Loc.T("markings.status.area_selected", ("fill", MarkingTexts.FillInlineName(markingMade.Areas[areaHit].Fill)),
+                    ("striped", MarkingTexts.FillHasAngle(markingMade.Areas[areaHit].Fill))));
                 return;
             }
             // Free carriageway: a point is set, unless something is selected, which the click lets go of first.

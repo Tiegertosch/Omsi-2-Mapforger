@@ -41,7 +41,18 @@ namespace OmsiMapEditor.OMSI
         YellowLaneLine,
 
         /// <summary>A yellow Fahrstreifenbegrenzung, as for road works.</summary>
-        YellowBoundary
+        YellowBoundary,
+
+        /// <summary>
+        /// Haifischzähne (sign 342): triangles with a 0.5 m base on the line, 0.6 m high, 0.25 m between their bases. They lie
+        /// beside the line, on the side <see cref="OmsiJunctionMarkings"/> gives bands beside a line: across one arm (between
+        /// anchors or free points of that arm) in the arm away from the junction, so their tips point at the traffic that gives
+        /// way; on any other line to the right of its way from its start to its end.
+        /// </summary>
+        SharkTeeth,
+
+        /// <summary>Radfurt: a Breitstrich of 0.25 m in 0.5 m strokes with 0.2 m gaps, along the edges of a cycle crossing.</summary>
+        CycleCrossing
     }
 
     /// <summary>How a marking style is drawn and named.</summary>
@@ -79,8 +90,14 @@ namespace OmsiMapEditor.OMSI
         public bool TwoLines { get; }
         public bool Yellow { get; }
 
-        /// <summary>True for a band beside its line rather than on it, as a pedestrian crossing lies in its arm.</summary>
-        public bool Beside => Style == OmsiMarkingStyle.Crosswalk;
+        /// <summary>True for a band beside its line rather than on it, as a pedestrian crossing or shark teeth lie in their arm.</summary>
+        public bool Beside => Style == OmsiMarkingStyle.Crosswalk || Style == OmsiMarkingStyle.SharkTeeth;
+
+        /// <summary>
+        /// True for triangles standing on the line (<see cref="OmsiMarkingStyle.SharkTeeth"/>): <see cref="Stroke"/> is each base,
+        /// <see cref="Gap"/> the space between two bases and <see cref="Width"/> their height, beside the line.
+        /// </summary>
+        public bool Teeth => Style == OmsiMarkingStyle.SharkTeeth;
 
         public static readonly IReadOnlyList<OmsiMarkingStyleInfo> All = new[]
         {
@@ -95,7 +112,12 @@ namespace OmsiMapEditor.OMSI
                 "Fußgängerüberweg (sign 293): bars 0.5 m wide and 0.5 m apart, 4 m long; drawn across an arm, it lies in the arm behind the line", 4.0, 0.5, 0.5,
                 false, false),
             new OmsiMarkingStyleInfo(OmsiMarkingStyle.YellowLaneLine, "yellowlaneline", "Yellow lane line", "A yellow Leitlinie, as for road works", 0.12, 3.0, 6.0, false, true),
-            new OmsiMarkingStyleInfo(OmsiMarkingStyle.YellowBoundary, "yellowboundary", "Yellow boundary", "A yellow Fahrstreifenbegrenzung, as for road works", 0.12, 0.0, 0.0, false, true)
+            new OmsiMarkingStyleInfo(OmsiMarkingStyle.YellowBoundary, "yellowboundary", "Yellow boundary", "A yellow Fahrstreifenbegrenzung, as for road works", 0.12, 0.0, 0.0, false, true),
+            new OmsiMarkingStyleInfo(OmsiMarkingStyle.SharkTeeth, "sharkteeth", "Shark teeth",
+                "Haifischzähne (sign 342): triangles with a 0.5 m base, 0.6 m high, 0.25 m apart; drawn across an arm, they lie in the arm behind the line, their tips towards the traffic giving way",
+                0.6, 0.5, 0.25, false, false),
+            new OmsiMarkingStyleInfo(OmsiMarkingStyle.CycleCrossing, "cyclecrossing", "Cycle crossing", "Radfurt: a Breitstrich of 0.25 m, 0.5 m strokes, 0.2 m gaps", 0.25, 0.5, 0.2,
+                false, false)
         };
 
         public static OmsiMarkingStyleInfo Of(OmsiMarkingStyle style)
@@ -245,13 +267,20 @@ namespace OmsiMapEditor.OMSI
         Hatched,
 
         /// <summary>A yellow Sperrfläche, as for road works.</summary>
-        YellowHatched
+        YellowHatched,
+
+        /// <summary>
+        /// A red surface, as cycle crossings and cycle lanes are coloured: the whole area filled, in its own texture
+        /// (<see cref="OmsiJunctionMarkings.RedTexture"/>); the area's angle means nothing to it.
+        /// </summary>
+        Red
     }
 
     /// <summary>How a fill is drawn and named.</summary>
     public sealed class OmsiMarkingFillInfo
     {
-        private OmsiMarkingFillInfo(OmsiMarkingFill fill, string key, string name, string description, double stroke, double gap, bool yellow)
+        private OmsiMarkingFillInfo(OmsiMarkingFill fill, string key, string name, string description, double stroke, double gap, bool yellow,
+            bool solid = false, string texture = null)
         {
             Fill = fill;
             Key = key;
@@ -260,7 +289,15 @@ namespace OmsiMapEditor.OMSI
             Stroke = stroke;
             Gap = gap;
             Yellow = yellow;
+            Solid = solid;
+            Texture = texture ?? (yellow ? OmsiJunctionMarkings.YellowTexture : OmsiJunctionMarkings.WhiteTexture);
         }
+
+        /// <summary>True for an area filled whole rather than striped; <see cref="Stroke"/> and <see cref="Gap"/> are 0 then.</summary>
+        public bool Solid { get; }
+
+        /// <summary>The name of the plain texture the fill is drawn in.</summary>
+        public string Texture { get; }
 
         public OmsiMarkingFill Fill { get; }
 
@@ -280,7 +317,9 @@ namespace OmsiMapEditor.OMSI
         {
             new OmsiMarkingFillInfo(OmsiMarkingFill.Hatched, "hatched", "Restricted area", "Sperrfläche (sign 298): stripes 0.5 m wide, 1 m apart, 45° to the traffic",
                 0.5, 1.0, false),
-            new OmsiMarkingFillInfo(OmsiMarkingFill.YellowHatched, "yellowhatched", "Yellow restricted area", "A yellow Sperrfläche, as for road works", 0.5, 1.0, true)
+            new OmsiMarkingFillInfo(OmsiMarkingFill.YellowHatched, "yellowhatched", "Yellow restricted area", "A yellow Sperrfläche, as for road works", 0.5, 1.0, true),
+            new OmsiMarkingFillInfo(OmsiMarkingFill.Red, "red", "Red surface", "A red surface filling the whole area, as on a cycle crossing or cycle lane", 0.0, 0.0,
+                false, true, OmsiJunctionMarkings.RedTexture)
         };
 
         public static OmsiMarkingFillInfo Of(OmsiMarkingFill fill)
@@ -428,11 +467,17 @@ namespace OmsiMapEditor.OMSI
         /// <summary>Areas lie a little lower than lines, so the lines round them never flicker with their stripes.</summary>
         public const double AreaLift = 0.015;
 
+        /// <summary>Solid areas (<see cref="OmsiMarkingFill.Red"/>) lie lower still, so stripes over them never flicker with them.</summary>
+        public const double SolidLift = 0.010;
+
         /// <summary>The largest curvature a line takes; beyond it short curves loop back on themselves.</summary>
         public const double MaximumCurvature = 0.8;
 
         public const string WhiteTexture = "MapWorks_marking_white.bmp";
         public const string YellowTexture = "MapWorks_marking_yellow.bmp";
+
+        /// <summary>The texture of red surfaces (<see cref="OmsiMarkingFill.Red"/>); written only where an object has one.</summary>
+        public const string RedTexture = "MapWorks_marking_red.bmp";
 
         /// <summary>Points along curves lie this far apart at most.</summary>
         private const double SampleMeters = 0.25;
@@ -1342,7 +1387,7 @@ namespace OmsiMapEditor.OMSI
             var all = new List<OmsiMarkingAnchor>(anchors);
             if (!all.Exists(anchor => anchor.IsCrossing))
                 all.AddRange(CrossingAnchorsIn(frame, anchors, list));
-            OmsiGeneratedMesh white = null, yellow = null;
+            OmsiGeneratedMesh white = null, yellow = null, red = null;
             OmsiGeneratedMesh MeshFor(bool isYellow) => isYellow
                 ? yellow = yellow ?? new OmsiGeneratedMesh { Texture = YellowTexture }
                 : white = white ?? new OmsiGeneratedMesh { Texture = WhiteTexture };
@@ -1353,6 +1398,12 @@ namespace OmsiMapEditor.OMSI
                 var path = PathIn(frame, all, list[piece.Line]);
                 var info = OmsiMarkingStyleInfo.Of(piece.Style);
                 var mesh = MeshFor(info.Yellow);
+                if (info.Teeth)
+                {
+                    foreach (var tooth in TeethIn(all, list[piece.Line], path, piece, info))
+                        AddTooth(frame, mesh, tooth);
+                    continue;
+                }
                 var distances = Distances(path);
                 var offsets = info.TwoLines ? new[] { -info.Width, info.Width } : new[] { info.Beside ? BesideOffset(all, list[piece.Line], path, info.Width) : 0.0 };
                 // The line's own strokes run on from its start across its pieces; another style starts at the piece.
@@ -1380,7 +1431,11 @@ namespace OmsiMapEditor.OMSI
                     if (outline == null)
                         continue;
                     var info = OmsiMarkingFillInfo.Of(area.Fill);
-                    Hatch(frame, MeshFor(info.Yellow), outline, StripeDegrees(all, area), info.Stroke, info.Gap);
+                    // A red area has no stripes to turn: its bands run along its longest side, the fewest there are.
+                    if (info.Solid)
+                        Solid(frame, red = red ?? new OmsiGeneratedMesh { Texture = info.Texture }, outline, StripeDegrees(all, area) - area.Angle);
+                    else
+                        Hatch(frame, MeshFor(info.Yellow), outline, StripeDegrees(all, area), info.Stroke, info.Gap);
                 }
             if (arrows != null)
                 foreach (var arrow in arrows)
@@ -1393,6 +1448,225 @@ namespace OmsiMapEditor.OMSI
                 meshes.Add(white);
             if (yellow != null && yellow.Triangles.Count > 0)
                 meshes.Add(yellow);
+            if (red != null && red.Triangles.Count > 0)
+                meshes.Add(red);
+        }
+
+        // ---- Shark teeth ----
+
+        /// <summary>
+        /// The shark teeth of a piece of a line in the object frame, each as its corners (x, y, height): the two ends of its base
+        /// on the line, then its tip <see cref="OmsiMarkingStyleInfo.Width"/> beside it. Heights are the line's, without any lift;
+        /// none for a hidden piece or one in another style. Which side the teeth lie on is the rule at
+        /// <see cref="OmsiMarkingStyle.SharkTeeth"/>.
+        /// </summary>
+        /// <param name="frame">The frame the line takes its way and heights from; null for the usual ways at the anchors' heights.</param>
+        /// <param name="anchors">The anchors of the arms, points and crossings, as <see cref="AllAnchors(IOmsiMarkingFrame, OmsiMarkingSet)"/> gives them.</param>
+        /// <param name="lines">The lines of the junction, as the piece was cut from them.</param>
+        public static List<double[][]> ToothTriangles(IOmsiMarkingFrame frame, IReadOnlyList<OmsiMarkingAnchor> anchors, IList<OmsiMarkingLine> lines,
+            OmsiMarkingPiece piece)
+        {
+            if (anchors == null)
+                throw new ArgumentNullException(nameof(anchors));
+            if (lines == null)
+                throw new ArgumentNullException(nameof(lines));
+            if (piece == null)
+                throw new ArgumentNullException(nameof(piece));
+            var info = OmsiMarkingStyleInfo.Of(piece.Style);
+            if (piece.Hidden || !info.Teeth || piece.Line < 0 || piece.Line >= lines.Count)
+                return new List<double[][]>();
+            var path = PathIn(frame, anchors, lines[piece.Line]);
+            return path == null ? new List<double[][]>() : TeethIn(anchors, lines[piece.Line], path, piece, info);
+        }
+
+        /// <summary>
+        /// The teeth of a piece: the line's run of teeth sits in the middle of the line, so its ends look alike; a piece in another
+        /// style has a run of its own in its middle. Only teeth wholly within the piece are kept.
+        /// </summary>
+        private static List<double[][]> TeethIn(IReadOnlyList<OmsiMarkingAnchor> anchors, OmsiMarkingLine line, List<double[]> path, OmsiMarkingPiece piece,
+            OmsiMarkingStyleInfo info)
+        {
+            var teeth = new List<double[][]>();
+            var distances = Distances(path);
+            var length = distances[distances.Length - 1];
+            var runFrom = piece.Style == line.Style ? 0.0 : piece.From;
+            var runTo = piece.Style == line.Style ? length : piece.To;
+            var period = info.Stroke + info.Gap;
+            var count = (int)Math.Floor((runTo - runFrom + info.Gap) / period + 1e-9);
+            if (count < 1)
+                return teeth;
+            var first = runFrom + (runTo - runFrom - (count * period - info.Gap)) / 2.0;
+            // Beside the line as a pedestrian crossing lies; where no arm says which side, right of the line's way.
+            var side = BesideSide(anchors, line, path);
+            if (side == 0.0)
+                side = 1.0;
+            for (var index = 0; index < count; index++)
+            {
+                var start = first + index * period;
+                var end = start + info.Stroke;
+                if (start < piece.From - 1e-6 || end > piece.To + 1e-6)
+                    continue;
+                var a = At(path, distances, start);
+                var b = At(path, distances, end);
+                var dx = b[0] - a[0];
+                var dy = b[1] - a[1];
+                var size = Math.Sqrt(dx * dx + dy * dy);
+                if (size < 1e-9)
+                    continue;
+                // Right of the direction (dx, dy) in plan is (dy, -dx).
+                var across = side * info.Width / size;
+                var tip = new[] { (a[0] + b[0]) / 2.0 + dy * across, (a[1] + b[1]) / 2.0 - dx * across, (a[2] + b[2]) / 2.0 };
+                teeth.Add(new[] { a, b, tip });
+            }
+            return teeth;
+        }
+
+        /// <summary>A tooth as a triangle <see cref="Lift"/> above the frame's surface where it has one, else above its own heights.</summary>
+        private static void AddTooth(IOmsiMarkingFrame frame, OmsiGeneratedMesh mesh, double[][] tooth)
+        {
+            var first = mesh.Positions.Count / 3;
+            foreach (var corner in tooth)
+            {
+                mesh.Positions.Add(corner[0]);
+                mesh.Positions.Add((frame?.SurfaceHeight(corner[0], corner[1]) ?? corner[2]) + Lift);
+                mesh.Positions.Add(corner[1]);
+                mesh.Uvs.Add(0.0);
+                mesh.Uvs.Add(0.0);
+            }
+            AddOnSurface(frame, mesh, new List<int[]> { new[] { first, first + 1, first + 2 } }, Lift);
+        }
+
+        // ---- Solid fills ----
+
+        /// <summary>A solid area is laid in bands this wide at most, so each follows the surface with few splits of its own.</summary>
+        private const double SolidBand = 2.0;
+
+        /// <summary>
+        /// Fills an outline whole by the even-odd rule, as <see cref="Hatch"/> lays its stripes, but without gaps: in bands along the
+        /// given direction, each from where the outline crosses it to where it crosses it again. The bands break at every corner of
+        /// the outline and wherever it crosses itself, and at most <see cref="SolidBand"/> apart, so within a band each side runs
+        /// straight and the band covers exactly what the outline encloses there; next bands meet on the same points. Each point lies
+        /// <see cref="SolidLift"/> above the frame's surface where it has one, else above its side of the outline; each band follows
+        /// the surface on its own (<see cref="AddOnSurface"/>).
+        /// </summary>
+        private static void Solid(IOmsiMarkingFrame frame, OmsiGeneratedMesh mesh, List<double[]> outline, double degrees)
+        {
+            var radians = degrees * Math.PI / 180.0;
+            var ux = Math.Cos(radians);
+            var uy = Math.Sin(radians);
+            var count = outline.Count;
+            // u runs along the bands, v across them.
+            var u = new double[count];
+            var v = new double[count];
+            for (var index = 0; index < count; index++)
+            {
+                u[index] = outline[index][0] * ux + outline[index][1] * uy;
+                v[index] = -outline[index][0] * uy + outline[index][1] * ux;
+            }
+            var breaks = new List<double>(v);
+            for (var first = 0; first < count; first++)
+                for (var second = first + 2; second < count; second++)
+                    if ((first > 0 || second < count - 1) && SidesCross(outline, first, second, out var crossing))
+                        breaks.Add(v[first] + (v[(first + 1) % count] - v[first]) * crossing);
+            breaks.Sort();
+            var levels = new List<double>();
+            foreach (var level in breaks)
+            {
+                if (levels.Count > 0)
+                {
+                    var previous = levels[levels.Count - 1];
+                    if (level - previous < 1e-9)
+                        continue;
+                    var parts = (int)Math.Ceiling((level - previous) / SolidBand - 1e-9);
+                    for (var part = 1; part < parts; part++)
+                        levels.Add(previous + (level - previous) * part / parts);
+                }
+                levels.Add(level);
+            }
+            // Where a side crosses a level: its own corner on that level exactly, so next bands meet on the same points.
+            double[] SidePoint(int side, double level)
+            {
+                var next = (side + 1) % count;
+                if (level == v[side])
+                    return outline[side];
+                if (level == v[next])
+                    return outline[next];
+                var share = (level - v[side]) / (v[next] - v[side]);
+                return new[]
+                {
+                    outline[side][0] + (outline[next][0] - outline[side][0]) * share, outline[side][1] + (outline[next][1] - outline[side][1]) * share,
+                    outline[side][2] + (outline[next][2] - outline[side][2]) * share
+                };
+            }
+            double Along(int side, double level)
+            {
+                var next = (side + 1) % count;
+                return u[side] + (u[next] - u[side]) * (level - v[side]) / (v[next] - v[side]);
+            }
+            var sides = new List<int>();
+            for (var band = 0; band + 1 < levels.Count; band++)
+            {
+                var low = levels[band];
+                var high = levels[band + 1];
+                var middle = (low + high) / 2.0;
+                sides.Clear();
+                for (var index = 0; index < count; index++)
+                {
+                    var next = (index + 1) % count;
+                    if (Math.Min(v[index], v[next]) < middle && Math.Max(v[index], v[next]) > middle)
+                        sides.Add(index);
+                }
+                // Even-odd: between the first crossing and the second, the third and the fourth, and so on.
+                sides.Sort((a, b) => Along(a, middle).CompareTo(Along(b, middle)));
+                var triangles = new List<int[]>();
+                for (var pair = 0; pair + 1 < sides.Count; pair += 2)
+                {
+                    var ring = new List<double[]>
+                    {
+                        SidePoint(sides[pair], low), SidePoint(sides[pair + 1], low), SidePoint(sides[pair + 1], high), SidePoint(sides[pair], high)
+                    };
+                    // Where the band starts or ends in a corner of the outline, it is a triangle.
+                    for (var index = ring.Count - 1; index >= 0 && ring.Count > 2; index--)
+                    {
+                        var next = ring[(index + 1) % ring.Count];
+                        if (Math.Abs(ring[index][0] - next[0]) < 1e-9 && Math.Abs(ring[index][1] - next[1]) < 1e-9)
+                            ring.RemoveAt(index);
+                    }
+                    if (ring.Count < 3)
+                        continue;
+                    var first = mesh.Positions.Count / 3;
+                    foreach (var point in ring)
+                    {
+                        mesh.Positions.Add(point[0]);
+                        mesh.Positions.Add((frame?.SurfaceHeight(point[0], point[1]) ?? point[2]) + SolidLift);
+                        mesh.Positions.Add(point[1]);
+                        mesh.Uvs.Add(0.0);
+                        mesh.Uvs.Add(0.0);
+                    }
+                    for (var corner = 2; corner < ring.Count; corner++)
+                        triangles.Add(new[] { first, first + corner - 1, first + corner });
+                }
+                if (triangles.Count > 0)
+                    AddOnSurface(frame, mesh, triangles, SolidLift);
+            }
+        }
+
+        /// <summary>Whether two sides of an outline, each from its point to the next, cross within both, and where along the first.</summary>
+        private static bool SidesCross(List<double[]> outline, int first, int second, out double share)
+        {
+            var a = outline[first];
+            var b = outline[(first + 1) % outline.Count];
+            var c = outline[second];
+            var d = outline[(second + 1) % outline.Count];
+            double rx = b[0] - a[0], ry = b[1] - a[1], sx = d[0] - c[0], sy = d[1] - c[1];
+            var denominator = rx * sy - ry * sx;
+            share = 0.0;
+            if (Math.Abs(denominator) < 1e-12)
+                return false;
+            double qx = c[0] - a[0], qy = c[1] - a[1];
+            share = (qx * sy - qy * sx) / denominator;
+            var other = (qx * ry - qy * rx) / denominator;
+            return share > 0.0 && share < 1.0 && other > 0.0 && other < 1.0;
         }
 
         /// <summary>
@@ -1785,6 +2059,18 @@ namespace OmsiMapEditor.OMSI
         /// </summary>
         private static double BesideOffset(IReadOnlyList<OmsiMarkingAnchor> anchors, OmsiMarkingLine line, List<double[]> path, double width)
         {
+            var side = BesideSide(anchors, line, path);
+            return side == 0.0 ? 0.0 : side > 0.0 ? width / 2.0 : -width / 2.0;
+        }
+
+        /// <summary>
+        /// Which side of a line lies in its arm away from the junction: 1 for the right of its way, -1 for the left, 0 for a line
+        /// not across one arm. A line across one arm runs between two anchors or free points of that arm (row anchors at its end or
+        /// mouth, or points set on it, on a star junction as on a road piece's three arms); the arm leaves the junction against the
+        /// inward direction at the line's start. Lines between arms or from a crossing have no such side.
+        /// </summary>
+        private static double BesideSide(IReadOnlyList<OmsiMarkingAnchor> anchors, OmsiMarkingLine line, List<double[]> path)
+        {
             var from = Find(anchors, line.From);
             var to = Find(anchors, line.To);
             if (from == null || to == null || from.IsCrossing || to.IsCrossing || from.Arm != to.Arm || path.Count < 2)
@@ -1794,7 +2080,7 @@ namespace OmsiMapEditor.OMSI
             // The arm leaves the junction against its inward direction; right of the line is (dy, -dx).
             var outX = -Math.Sin(from.InwardDegrees * Math.PI / 180.0);
             var outY = -Math.Cos(from.InwardDegrees * Math.PI / 180.0);
-            return dy * outX - dx * outY >= 0.0 ? width / 2.0 : -width / 2.0;
+            return dy * outX - dx * outY >= 0.0 ? 1.0 : -1.0;
         }
 
         /// <summary>
@@ -2553,6 +2839,19 @@ namespace OmsiMapEditor.OMSI
                 break;
             }
             return arrows;
+        }
+
+        /// <summary>
+        /// The plain picture (<see cref="PlainBitmap"/>) of a texture of the markings by its name: <see cref="YellowTexture"/> in
+        /// yellow, <see cref="RedTexture"/> in red (RGB 170, 60, 50) and any other in white.
+        /// </summary>
+        public static byte[] MarkingBitmap(string texture)
+        {
+            if (string.Equals(texture, YellowTexture, StringComparison.OrdinalIgnoreCase))
+                return PlainBitmap(245, 190, 30);
+            if (string.Equals(texture, RedTexture, StringComparison.OrdinalIgnoreCase))
+                return PlainBitmap(170, 60, 50);
+            return PlainBitmap(240, 240, 235);
         }
 
         /// <summary>

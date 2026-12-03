@@ -53,7 +53,10 @@ namespace OmsiMapEditor.UI
                 get
                 {
                     if (Kind == Kind.Area)
-                        return Loc.T(OmsiMarkingFillInfo.Of(Fill).Yellow ? "markings.tile.yellow_area" : "markings.tile.restricted_area"); // i18n:keys
+                    {
+                        var fillInfo = OmsiMarkingFillInfo.Of(Fill);
+                        return Loc.T(fillInfo.Solid ? "markings.tile.red_area" : fillInfo.Yellow ? "markings.tile.yellow_area" : "markings.tile.restricted_area"); // i18n:keys
+                    }
                     if (Kind == Kind.Line)
                         return MarkingTexts.StyleName(Style);
                     var info = OmsiMarkingArrowInfo.Of(Arrow);
@@ -446,7 +449,8 @@ namespace OmsiMapEditor.UI
                     : kind == Kind.Area ? "markings.context.next.area" : "markings.context.next.arrow"); // i18n:keys
             scopeRow.style.display = Shown(selected == Kind.Line);
             curvatureRow.style.display = Shown(kind == Kind.Line);
-            angleRow.style.display = Shown(kind == Kind.Area);
+            // A solid area has no stripes, so no angle.
+            angleRow.style.display = Shown(kind == Kind.Area && !(choice.Kind == Kind.Area && OmsiMarkingFillInfo.Of(choice.Fill).Solid));
             // A new arrow lies where its lane is clicked; only a selected one has a distance to change.
             distanceRow.style.display = Shown(selected == Kind.Arrow);
             deleteRow.style.display = Shown(selected.HasValue);
@@ -562,6 +566,9 @@ namespace OmsiMapEditor.UI
             private static readonly Color White = new Color(0.94f, 0.94f, 0.92f);
             private static readonly Color Yellow = new Color(0.96f, 0.75f, 0.12f);
 
+            // The red of a cycle crossing (RGB 170/60/50, as the texture of the surface).
+            private static readonly Color Red = new Color(0.667f, 0.235f, 0.196f);
+
             private readonly Item item;
 
             public MarkingPreview(Item item)
@@ -589,6 +596,11 @@ namespace OmsiMapEditor.UI
             {
                 painter.fillColor = info.Yellow ? Yellow : White;
                 var middle = size.y / 2f;
+                if (info.Teeth)
+                {
+                    DrawTeeth(painter, size, info);
+                    return;
+                }
                 // Wider lines show wider; a crossing shows its bars across the line.
                 var thickness = info.Beside ? size.y - 14f : 2f + (float)info.Width * 8f;
                 var period = (float)(info.Stroke + info.Gap);
@@ -608,8 +620,34 @@ namespace OmsiMapEditor.UI
                 }
             }
 
+            /// <summary>Triangles standing on the line with their tips up: Stroke is each base, Gap the space between, Width the height.</summary>
+            private static void DrawTeeth(Painter2D painter, Vector2 size, OmsiMarkingStyleInfo info)
+            {
+                var period = (float)(info.Stroke + info.Gap);
+                var scale = Mathf.Clamp((size.x - 12f) / (2.5f * period), 4f, 24f);
+                var height = Mathf.Min((float)info.Width * scale, size.y - 14f);
+                var baseLine = size.y / 2f + height / 2f;
+                painter.fillColor = White;
+                for (var start = 6f; start + (float)info.Stroke * scale <= size.x - 6f + 0.5f; start += period * scale)
+                {
+                    var width = (float)info.Stroke * scale;
+                    painter.BeginPath();
+                    painter.MoveTo(new Vector2(start, baseLine));
+                    painter.LineTo(new Vector2(start + width, baseLine));
+                    painter.LineTo(new Vector2(start + width / 2f, baseLine - height));
+                    painter.ClosePath();
+                    painter.Fill();
+                }
+            }
+
             private static void DrawArea(Painter2D painter, Vector2 size, OmsiMarkingFillInfo info)
             {
+                if (info.Solid)
+                {
+                    painter.fillColor = Red;
+                    Box(painter, 8f, 6f, size.x - 8f, size.y - 6f);
+                    return;
+                }
                 var colour = info.Yellow ? Yellow : White;
                 var left = 8f;
                 var right = size.x - 8f;

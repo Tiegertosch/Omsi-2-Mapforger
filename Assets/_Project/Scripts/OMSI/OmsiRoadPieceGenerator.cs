@@ -1885,7 +1885,6 @@ namespace OmsiMapEditor.OMSI
                 OmsiJunctionMarkings.AddMeshes(markingFrame, set, added);
                 foreach (var mesh in added)
                 {
-                    var yellow = string.Equals(mesh.Texture, OmsiJunctionMarkings.YellowTexture, StringComparison.OrdinalIgnoreCase);
                     var name = mesh.Texture;
                     if (!ownFiles.TryGetValue(name, out var file))
                     {
@@ -1896,7 +1895,7 @@ namespace OmsiMapEditor.OMSI
                             file = stem + "_" + number.ToString(CultureInfo.InvariantCulture) + extension;
                         usedStems.Add(Path.GetFileNameWithoutExtension(file));
                         ownFiles.Add(name, file);
-                        ownFileBytes.Add(file, yellow ? OmsiJunctionMarkings.PlainBitmap(245, 190, 30) : OmsiJunctionMarkings.PlainBitmap(240, 240, 235));
+                        ownFileBytes.Add(file, OmsiJunctionMarkings.MarkingBitmap(name));
                     }
                     mesh.Texture = file;
                     meshes.Add(mesh);
