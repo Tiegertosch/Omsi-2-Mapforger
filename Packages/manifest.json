@@ -1,7 +1,9 @@
 {
   "dependencies": {
     "com.unity.render-pipelines.universal": "17.6.0",
+    "com.unity.sdk.linux-x86_64": "1.1.1",
     "com.unity.test-framework": "1.8.0",
+    "com.unity.toolchain.linux-x86_64-linux": "1.1.1",
     "com.unity.modules.imageconversion": "1.0.0",
     "com.unity.modules.physicscore2d": "1.0.0",
     "com.unity.modules.tetgen": "1.0.0",
