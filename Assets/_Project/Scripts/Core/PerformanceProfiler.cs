@@ -31,6 +31,9 @@ namespace OmsiMapEditor.Core
         CanvasPaths3D,
         CanvasTraffic3D,
         CanvasSignalRoutes,
+        SplineDelete,
+        SplineDeleteEdit,
+        SplineDeleteRefresh,
         Count
     }
 
@@ -81,6 +84,10 @@ namespace OmsiMapEditor.Core
             Set(infos, ProfilerScopeId.ShellInspectorFollow, "Shell Inspector Follow", ProfilerScopeId.ShellLateUpdate);
             Set(infos, ProfilerScopeId.ShellCameraSync, "Shell Camera Sync", ProfilerScopeId.ShellLateUpdate);
             Set(infos, ProfilerScopeId.ShellVisibilitySync, "Shell Visibility Sync", ProfilerScopeId.ShellLateUpdate);
+
+            Set(infos, ProfilerScopeId.SplineDelete, "Spline Delete", null);
+            Set(infos, ProfilerScopeId.SplineDeleteEdit, "Spline Delete Edits", ProfilerScopeId.SplineDelete);
+            Set(infos, ProfilerScopeId.SplineDeleteRefresh, "Spline Delete View Refresh", ProfilerScopeId.SplineDelete);
 
             Set(infos, ProfilerScopeId.CanvasRedraw, "Canvas Redraw", null);
             Set(infos, ProfilerScopeId.CanvasTiles2D, "Canvas Tiles 2D", ProfilerScopeId.CanvasRedraw);
