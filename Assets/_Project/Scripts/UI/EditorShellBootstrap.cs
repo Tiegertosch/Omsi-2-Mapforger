@@ -3646,7 +3646,7 @@ namespace OmsiMapEditor.UI
                     : catalog.Ports(selectedTile, selectedObject, currentSummary.TileSizeMeters, pose[0], pose[1], pose[2], pose[3], pose[4], pose[5]);
                 if (ports != null && ports.Count > 0)
                     foreach (var check in OmsiJunctionCatalog.Check(currentSummary, ports, null, catalog.PortsAround(currentSummary, selectedTile)))
-                        markers.Add(Marker(check));
+                        markers.Add(Marker(check, isSelected: true));
             }
             mapCanvas.SetJunctionMarkers(markers);
         }
@@ -3658,11 +3658,15 @@ namespace OmsiMapEditor.UI
             RefreshJunctionMarkers();
         }
 
-        private static JunctionMarker Marker(OmsiJunctionPortCheck check)
+        private static JunctionMarker Marker(OmsiJunctionPortCheck check, bool isSelected = false)
         {
             return new JunctionMarker
             {
-                Position = check.Port.Position, Height = (float)check.Port.Height, HeadingDegrees = (float)check.Port.OutwardHeadingDegrees, State = check.State
+                Position = check.Port.Position,
+                Height = (float)check.Port.Height,
+                HeadingDegrees = (float)check.Port.OutwardHeadingDegrees,
+                State = check.State,
+                IsSelected = isSelected
             };
         }
 
