@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using OmsiMapEditor.Core;
 using OmsiMapEditor.Core.Localization;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -29,6 +30,9 @@ namespace OmsiMapEditor.UI
         private EditorShellScale.Result? interfaceScaleResult;
         private int interfaceScaleWindowWidth;
         private DropdownField interfaceSizeDropdown;
+        private PopupField<int> visibilityRadiusDropdown;
+        private int visibilityRadiusTiles = TileVisibilitySettings.DefaultRadiusTiles;
+        private bool visibilityLimitTopDown;
 
         /// <summary>Calculates and sets the panel scale (Windows dpi, "Interface size", default factor, window limit).</summary>
         private void ApplyInterfaceScale()
@@ -103,6 +107,10 @@ namespace OmsiMapEditor.UI
             var edgeToggle = new Toggle { name = "settings-inspector-edge" };
             edgeToggle.AddToClassList("form-toggle");
             body.Add(edgeToggle);
+            var visibilityRadiusSlot = SettingsDropdownRow(body, "settings-visibility-radius-label", "settings.visibility_radius.label", "settings-visibility-radius-list");
+            var topDownToggle = new Toggle { name = "settings-visibility-limit-2d" };
+            topDownToggle.AddToClassList("form-toggle");
+            body.Add(topDownToggle);
             SettingsHeading(body, "settings-content-heading", "settings.section.content");
             var dlcToggle = new Toggle { name = "settings-hide-dlc" };
             dlcToggle.AddToClassList("form-toggle");
@@ -139,6 +147,7 @@ namespace OmsiMapEditor.UI
             });
             SetUpInterfaceSizeSetting(root);
             SetUpInspectorEdgeSetting(root);
+            SetUpVisibilitySetting(visibilityRadiusSlot, topDownToggle);
             var menuItem = root.Q<Button>("settings-menu-item");
             var fileMenu = root.Q<VisualElement>("file-menu");
             if (menuItem != null)
@@ -150,6 +159,74 @@ namespace OmsiMapEditor.UI
 
             LocBindings.Text(menuItem, "menu.file.settings");
             LocBindings.Text(hideDlcToggle, "settings.hide_dlc");
+        }
+
+        private void SetUpVisibilitySetting(VisualElement slot, Toggle topDownToggle)
+        {
+            visibilityRadiusTiles = TileVisibilitySettings.NormalizeRadius(
+                PlayerPrefs.GetInt(TileVisibilitySettings.RadiusKey, TileVisibilitySettings.DefaultRadiusTiles));
+            visibilityLimitTopDown = PlayerPrefs.GetInt(TileVisibilitySettings.LimitTopDownKey, 0) != 0;
+
+            visibilityRadiusDropdown = new PopupField<int>
+            {
+                choices = TileVisibilitySettings.AllowedRadii.ToList(),
+                formatListItemCallback = FormatVisibilityRadius
+            };
+            visibilityRadiusDropdown.SetValueWithoutNotify(visibilityRadiusTiles);
+            visibilityRadiusDropdown.AddToClassList("new-map-dropdown");
+            visibilityRadiusDropdown.AddToClassList("settings-dropdown");
+            RefreshVisibilityRadiusChoices();
+            visibilityRadiusDropdown.RegisterValueChangedCallback(change =>
+            {
+                if (visibilityRadiusTiles == change.newValue)
+                    return;
+                visibilityRadiusTiles = change.newValue;
+                PlayerPrefs.SetInt(TileVisibilitySettings.RadiusKey, visibilityRadiusTiles);
+                PlayerPrefs.Save();
+                ApplyVisibilityLimit();
+            });
+            slot.Add(visibilityRadiusDropdown);
+            LocBindings.Tooltip(slot.parent, "settings.visibility_radius.hint");
+
+            topDownToggle.SetValueWithoutNotify(visibilityLimitTopDown);
+            topDownToggle.RegisterValueChangedCallback(change =>
+            {
+                visibilityLimitTopDown = change.newValue;
+                PlayerPrefs.SetInt(TileVisibilitySettings.LimitTopDownKey, visibilityLimitTopDown ? 1 : 0);
+                PlayerPrefs.Save();
+                ApplyVisibilityLimit();
+            });
+            LocBindings.Text(topDownToggle, "settings.visibility_limit_2d");
+        }
+
+        private void RefreshVisibilityRadiusChoices()
+        {
+            // Assigning the formatter refreshes the displayed text without changing the selection.
+            if (visibilityRadiusDropdown != null)
+                visibilityRadiusDropdown.formatSelectedValueCallback = FormatVisibilityRadius;
+        }
+
+        private static string FormatVisibilityRadius(int radius)
+        {
+            if (radius != TileVisibilitySettings.UnlimitedRadius)
+                return radius.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+            var unlimited = Loc.T("settings.visibility_radius.unlimited");
+            // Unity interprets rich text in popup labels and treats empty or slash-ended menu items as separators.
+            if (string.IsNullOrEmpty(unlimited) || unlimited.IndexOf('<') >= 0 || unlimited.EndsWith("/", StringComparison.Ordinal))
+                return "∞";
+
+            // Unity removes duplicate menu labels even when the underlying values differ.
+            if (TileVisibilitySettings.AllowedRadii.Any(finiteRadius => finiteRadius != TileVisibilitySettings.UnlimitedRadius
+                && finiteRadius.ToString(System.Globalization.CultureInfo.InvariantCulture) == unlimited))
+                unlimited += " (∞)";
+            return unlimited;
+        }
+
+        private void ApplyVisibilityLimit()
+        {
+            mapCanvas?.SetVisibilityLimit(visibilityRadiusTiles, visibilityLimitTopDown);
+            SyncRendererVisibilityWindows();
         }
 
         private static void SettingsHeading(VisualElement body, string name, string key)
@@ -195,6 +272,7 @@ namespace OmsiMapEditor.UI
                 : new List<LocaleInfo>();
             languageDropdown.choices = languageChoices.Select(info => info.NativeName).ToList();
             MarkLanguage();
+            RefreshVisibilityRadiusChoices();
             ShowHideDlcHint();
             contentFoldersButton?.SetEnabled(currentSummary != null); // the folders are those of the open map's installation
             settingsDialog.Show();

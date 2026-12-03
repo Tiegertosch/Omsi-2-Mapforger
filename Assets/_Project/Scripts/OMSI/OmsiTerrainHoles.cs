@@ -143,13 +143,14 @@ namespace OmsiMapEditor.OMSI
             float[] result = null;
             try
             {
-                var scoPath = OmsiRelativePath.Resolve(installationRoot, assetPath);
-                if (File.Exists(scoPath))
+                var scoPath = OmsiRelativePath.ResolveExistingFile(installationRoot, assetPath);
+                if (scoPath != null)
                 {
                     var sceneryObject = OmsiSceneryObject.Parse(File.ReadAllBytes(scoPath));
+                    var objectFolder = Path.GetDirectoryName(Path.GetRelativePath(installationRoot, scoPath)) ?? string.Empty;
                     var corners = new List<float>();
                     foreach (var meshName in sceneryObject.TerrainHoleMeshes)
-                        AddMesh(corners, Path.Combine(Path.GetDirectoryName(assetPath) ?? string.Empty, "model", meshName), assetPath);
+                        AddMesh(corners, Path.Combine(objectFolder, "model", meshName), assetPath);
                     if (corners.Count > 0)
                         result = corners.ToArray();
                 }
@@ -165,8 +166,8 @@ namespace OmsiMapEditor.OMSI
 
         private void AddMesh(List<float> corners, string meshPath, string assetPath)
         {
-            var fullPath = OmsiRelativePath.Resolve(installationRoot, meshPath);
-            if (!File.Exists(fullPath))
+            var fullPath = OmsiRelativePath.ResolveExistingFile(installationRoot, meshPath);
+            if (fullPath == null)
             {
                 Problems.Add("Terrain hole " + meshPath + " not found (" + assetPath + ")");
                 return;

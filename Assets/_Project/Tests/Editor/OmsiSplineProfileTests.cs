@@ -28,7 +28,7 @@ namespace OmsiMapEditor.Tests
             var profile = OmsiSplineProfile.Parse(Encoding.ASCII.GetBytes(Street), @"Splines\Test\street.sli");
 
             Assert.AreEqual(2, profile.Textures.Count);
-            Assert.AreEqual(Path.Combine(@"Splines\Test", "texture", "str_side1.bmp"), profile.Textures[0].Path);
+            Assert.AreEqual(Path.Combine("Splines", "Test", "texture", "str_side1.bmp"), profile.Textures[0].Path);
             Assert.IsFalse(profile.Textures[0].UsesAlpha);
             Assert.IsTrue(profile.Textures[1].UsesAlpha);
             // The profile with a single point is dropped.
@@ -38,6 +38,34 @@ namespace OmsiMapEditor.Tests
             Assert.AreEqual(0.5, profile.Strips[1].Points[1].VPerMeter);
             Assert.IsFalse(profile.EditorOnly);
             Assert.IsTrue(OmsiSplineProfile.Parse(Encoding.ASCII.GetBytes("Invisible Street\r\n[onlyeditor]\r\n" + Street), "invis.sli").EditorOnly);
+        }
+
+        [Test]
+        public void CatalogReadsSplineProfilesReferencedWithDifferentCasing()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "mapforge-spline-" + Guid.NewGuid().ToString("N"));
+            var folder = Path.Combine(root, "Splines", "Roads");
+            Directory.CreateDirectory(folder);
+            try
+            {
+                File.WriteAllText(Path.Combine(folder, "Street.SLI"), Street);
+                var textureFolder = Path.Combine(folder, "Texture");
+                Directory.CreateDirectory(textureFolder);
+                var textureFile = Path.Combine(textureFolder, "Str_Side1.BMP");
+                File.WriteAllBytes(textureFile, new byte[] { 1 });
+
+                var profile = new OmsiSplineProfileCatalog(root).Get(@"splines\roads\street.sli");
+
+                Assert.That(profile, Is.Not.Null);
+                Assert.That(profile.Textures, Has.Count.EqualTo(2));
+                var resolved = OmsiRelativePath.ResolveExistingFile(root, profile.Textures[0].Path);
+                Assert.That(resolved, Is.Not.Null);
+                Assert.That(File.ReadAllBytes(resolved), Is.EqualTo(new byte[] { 1 }));
+            }
+            finally
+            {
+                Directory.Delete(root, true);
+            }
         }
 
         [Test]

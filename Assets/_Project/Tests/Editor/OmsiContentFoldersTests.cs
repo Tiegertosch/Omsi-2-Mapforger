@@ -37,7 +37,7 @@ namespace OmsiMapEditor.Tests
 
         private void Write(string relative)
         {
-            var path = Path.Combine(installation, relative);
+            var path = Path.Combine(installation, relative.Replace('\\', Path.DirectorySeparatorChar));
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             File.WriteAllBytes(path, OmsiTextFile.Encode("[groups]\r\n1\r\nTest\r\n", OmsiTextEncoding.Windows1252));
         }
@@ -81,11 +81,11 @@ namespace OmsiMapEditor.Tests
 
             CollectionAssert.AreEqual(new[]
                 {
-                    @"Sceneryobjects\Buildings_RUE\house.sco", @"Sceneryobjects\loose.sco", @"Sceneryobjects\Mapforge\Grundorf\Junction\made.sco",
-                    @"Sceneryobjects\Mapforge\Other map\Junction\other.sco"
+                    Path.Combine("Sceneryobjects", "Buildings_RUE", "house.sco"), Path.Combine("Sceneryobjects", "loose.sco"), Path.Combine("Sceneryobjects", "Mapforge", "Grundorf", "Junction", "made.sco"),
+                    Path.Combine("Sceneryobjects", "Mapforge", "Other map", "Junction", "other.sco")
                 },
                 catalog.Objects);
-            CollectionAssert.AreEqual(new[] { @"Splines\Mapforge\Grundorf\mine.sli", @"Splines\Strassen\road.sli" }, catalog.SplineProfiles);
+            CollectionAssert.AreEqual(new[] { Path.Combine("Splines", "Mapforge", "Grundorf", "mine.sli"), Path.Combine("Splines", "Strassen", "road.sli") }, catalog.SplineProfiles);
             Assert.IsFalse(catalog.Groups.Keys.Any(path => path.Contains("Trees_MC")));
             CollectionAssert.AreEquivalent(excluded, catalog.ExcludedFolders);
         }
@@ -101,6 +101,54 @@ namespace OmsiMapEditor.Tests
         }
 
         [Test]
+        public void ScansMixedCaseInstallationFoldersAndAssetExtensions()
+        {
+            installation = Path.Combine(testRoot, "Mixed case");
+            Write(@"sceneryOBJECTS\Trees\Oak.SCO");
+            Write(@"sceneryOBJECTS\Omitted\Pine.ScO");
+            Write(@"sPLINES\Rail\Track.SLI");
+            Write(@"sPLINES\Rail\Notes.txt");
+
+            var catalog = OmsiInstallationCatalog.Scan(installation, Array.Empty<string>(), new[] { @"Sceneryobjects\omitted" });
+
+            CollectionAssert.AreEqual(new[] { Path.Combine("sceneryOBJECTS", "Trees", "Oak.SCO") }, catalog.Objects);
+            CollectionAssert.AreEqual(new[] { Path.Combine("sPLINES", "Rail", "Track.SLI") }, catalog.SplineProfiles);
+            CollectionAssert.AreEqual(new[] { @"Sceneryobjects\Omitted", @"Sceneryobjects\Trees" },
+                OmsiContentFolders.FoldersOf(installation, OmsiContentFolders.SceneryObjectsFolder));
+        }
+
+        [Test]
+        public void ResolvesWindowsAsphaltPathToAnExistingNativeRelativePath()
+        {
+            Write(@"Splines\MARCEL\Texture\STR_ASPHDRK.BMP");
+
+            var resolved = OmsiRelativePath.ResolveExistingAssetPath(installation, OmsiRoadTypeWriter.AsphaltTexture);
+
+            Assert.IsNotNull(resolved);
+            Assert.That(Path.GetFileName(resolved), Is.EqualTo("str_asphdrk.bmp").IgnoreCase);
+            Assert.IsTrue(File.Exists(Path.Combine(installation, resolved)));
+            Assert.IsNull(OmsiRelativePath.ResolveExistingAssetPath(installation, @"Splines\Marcel\texture\absent.bmp"));
+            Assert.Throws<ArgumentException>(() => OmsiRelativePath.ResolveExistingAssetPath(installation, @"..\outside.dds"));
+            Assert.Throws<ArgumentException>(() => OmsiRelativePath.ResolveExistingAssetPath(installation, @"C:\outside.dds"));
+        }
+
+        [Test]
+        public void PrefersExactAssetCasingAndRejectsAmbiguousFallback()
+        {
+            Write(@"texture\Road.dds");
+            var exact = Path.Combine(installation, "texture", "Road.dds");
+            var other = Path.Combine(installation, "texture", "road.dds");
+            if (File.Exists(other))
+                Assert.Ignore("Case-only filenames require a case-sensitive file system.");
+            Write(@"texture\road.dds");
+
+            Assert.AreEqual(exact, OmsiRelativePath.ResolveExistingFile(installation, @"texture\Road.dds"));
+            Assert.AreEqual(other, OmsiRelativePath.ResolveExistingFile(installation, @"texture\road.dds"));
+            Assert.IsNull(OmsiRelativePath.ResolveExistingFile(installation, @"texture\ROAD.DDS"));
+            Assert.IsFalse(File.Exists(OmsiRelativePath.Resolve(installation, @"texture\ROAD.DDS")));
+        }
+
+        [Test]
         public void TheEditorsFolderStaysButItsProjectFoldersCanBeLeftOut()
         {
             var folders = new OmsiContentFolders();
@@ -108,9 +156,9 @@ namespace OmsiMapEditor.Tests
 
             CollectionAssert.AreEquivalent(new[] { @"Splines\Rails", @"Sceneryobjects\Mapforge\Other map" }, folders.ExcludedFor(installation));
             var catalog = OmsiInstallationCatalog.Scan(installation, Array.Empty<string>(), folders.ExcludedFor(installation));
-            CollectionAssert.Contains(catalog.Objects, @"Sceneryobjects\Mapforge\Grundorf\Junction\made.sco");
-            CollectionAssert.DoesNotContain(catalog.Objects, @"Sceneryobjects\Mapforge\Other map\Junction\other.sco");
-            CollectionAssert.Contains(catalog.SplineProfiles, @"Splines\Mapforge\Grundorf\mine.sli");
+            CollectionAssert.Contains(catalog.Objects, Path.Combine("Sceneryobjects", "Mapforge", "Grundorf", "Junction", "made.sco"));
+            CollectionAssert.DoesNotContain(catalog.Objects, Path.Combine("Sceneryobjects", "Mapforge", "Other map", "Junction", "other.sco"));
+            CollectionAssert.Contains(catalog.SplineProfiles, Path.Combine("Splines", "Mapforge", "Grundorf", "mine.sli"));
         }
 
         [Test]

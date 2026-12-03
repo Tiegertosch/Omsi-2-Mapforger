@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
+using OmsiMapEditor.Core;
 using OmsiMapEditor.Core.Localization;
 using OmsiMapEditor.OMSI;
 using UnityEngine;
@@ -143,6 +144,7 @@ namespace OmsiMapEditor.World
         private readonly HashSet<string> requestedKinds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         private bool objectsVisible = true;
+        private TileVisibilityWindow visibilityWindow = TileVisibilityWindow.Unlimited;
         private readonly Dictionary<long, OmsiTerrain> terrains = new Dictionary<long, OmsiTerrain>();
 
         // The object about to be placed, drawn under the pointer as one extra instance.
@@ -206,6 +208,12 @@ namespace OmsiMapEditor.World
         {
             get => objectsVisible;
             set => objectsVisible = value;
+        }
+
+        /// <summary>Limits rendered and pickable object tiles to <paramref name="window"/>.</summary>
+        public void SetVisibilityWindow(TileVisibilityWindow window)
+        {
+            visibilityWindow = window;
         }
 
         private void Awake()
@@ -1022,6 +1030,14 @@ namespace OmsiMapEditor.World
         /// <summary>Returns to the stored placements; a committed edit arrives through <see cref="RefreshPlacements"/>.</summary>
         public void EndPreview()
         {
+            foreach (var segment in previewSegments)
+            {
+                segment.Previews = null;
+                segment.Owner.Stale = true;
+                segment.Kind.Dirty = true;
+            }
+            previewSegments.Clear();
+            previewFrames.Clear();
             placementsDirty = true;
         }
 
@@ -1031,12 +1047,28 @@ namespace OmsiMapEditor.World
         {
             if (tile == null || item == null || !instanceOf.TryGetValue(item, out var place))
                 return;
-            place.Frame = PlacementFrame(place.Kind.Model, tile, localX, localY, height, headingDegrees, pitchDegrees, bankDegrees);
-            SetFromFrame(place.Segment, place.Index, place.Frame);
-            // The tile stays in view while the object is, and is built from its records again once the drag ends.
-            Grow(place.Segment, place.Frame);
-            place.Segment.Owner.Stale = true;
-            place.Kind.Dirty = true;
+            var frame = PlacementFrame(place.Kind.Model, tile, localX, localY, height, headingDegrees, pitchDegrees, bankDegrees);
+            previewFrames[item] = frame;
+            ApplyPlacementPreview(place, frame);
+        }
+
+        private void ApplyPlacementPreview(Placement place, Matrix4x4 frame)
+        {
+            place.Frame = frame;
+            var segment = place.Segment;
+            SetFromFrame(segment, place.Index, frame);
+            var bounds = PlacementBounds(place.Kind, frame);
+            Grow(segment, bounds);
+            if (segment.Previews == null)
+            {
+                segment.Previews = new SortedDictionary<int, PreviewInstance>();
+                previewSegments.Add(segment);
+            }
+            if (!segment.Previews.TryGetValue(place.Index, out var preview))
+                segment.Previews.Add(place.Index, preview = new PreviewInstance());
+            preview.Bounds = bounds;
+            if (segment.Owner.Visible || preview.Visible)
+                place.Kind.Dirty = true;
         }
 
         /// <summary>
@@ -1060,12 +1092,20 @@ namespace OmsiMapEditor.World
         /// </summary>
         public bool TryPick(Ray ray, out OmsiTileSummary tile, out OmsiObjectRecord item, out float distance)
         {
+            return TryPick(ray, visibilityWindow, out tile, out item, out distance);
+        }
+
+        /// <summary>Picks using the caller's current view, which may have changed since the last renderer update.</summary>
+        public bool TryPick(Ray ray, TileVisibilityWindow window, out OmsiTileSummary tile, out OmsiObjectRecord item, out float distance)
+        {
             tile = null;
             item = null;
             distance = float.MaxValue;
             foreach (var pair in instanceOf)
             {
                 var place = pair.Value;
+                if (place.Tile != null && !window.ContainsTile(place.Tile.X, place.Tile.Y))
+                    continue;
                 var bounds = LocalBounds(place.Kind);
                 // A sphere around the box rules out most objects cheaply.
                 var centre = place.Frame.MultiplyPoint3x4(bounds.center);

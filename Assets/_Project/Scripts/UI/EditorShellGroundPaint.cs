@@ -121,10 +121,12 @@ namespace OmsiMapEditor.UI
                 return null;
             try
             {
-                var path = OmsiRelativePath.Resolve(installation, relativePath);
+                var path = OmsiRelativePath.ResolveExistingFile(installation, relativePath);
+                if (path == null)
+                    return null;
                 if (groundThumbnails.TryGetValue(path, out var kept) && kept != null)
                     return kept;
-                if (!File.Exists(path) || !OmsiImageReader.TryDecode(File.ReadAllBytes(path), out var image) || image.Width < 1 || image.Height < 1)
+                if (!OmsiImageReader.TryDecode(File.ReadAllBytes(path), out var image) || image.Width < 1 || image.Height < 1)
                     return null;
                 var size = GroundThumbnailSize;
                 var pixels = new Color32[size * size];

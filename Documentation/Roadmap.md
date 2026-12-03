@@ -8,6 +8,18 @@
 - [x] Git- und C#-Konventionen dokumentieren
 - [x] Unity-Import, Kompilierung und Windows-Build auf einer installierten Unity-Umgebung ausführen
 
+## Nativer Linux-x64-Player (ADR 106)
+
+- [x] Separaten Linux-x64-Build mit Unity `6000.6.6f1` und Linux Build Support (Mono) sowie ein separates Release-Archiv für Linux vorsehen.
+- [x] Unter Linux Zenity für Dateidialoge und `xdg-open` für Berichtsordner nutzen. Für Updates die GitHub-Release-Seite öffnen.
+- [x] Groß- und Kleinschreibung in Zenity-Dateifiltern und beim Import von Karten, Modellen, Splines und Texturen berücksichtigen; Schreibweise vorhandener Dateien beim Export erhalten.
+- [ ] Linux-x64-Player und Windows-Player auf dem Stand dieses Patches bauen und jeweils einen Smoke-Test durchführen. Unter Linux auch Mods mit abweichender Groß-/Kleinschreibung in Asset-Pfaden prüfen.
+- [ ] Linux-Archiv nach der Prüfung von Hand an dasselbe GitHub-Release wie Windows-Setup und Windows-Zip anhängen. [Entwicklungsumgebung](DevelopmentSetup.md#kommandozeile)
+
+## Kachelsichtweite (ADR 107)
+
+- [x] Sichtweite in 3D und optional in der Draufsicht über **Settings > General** ändern. Ebenenschalter, Auswahl und Werkzeugvorschauen bleiben unabhängig davon.
+
 ## Schritt 2: OMSI-Bestandsformate untersuchen
 
 Grundorf wurde als erste Beispielkarte untersucht. Ein schreibgeschützter Importer liest `global.cfg`, Kachel-`.map`-Dateien und Terrain-Höhen. Die Unity-Editorübersicht zeichnet Kacheln, Objektpunkte und angenäherte Spline-Linien. Der Importumfang und die feste Grenze für OMSI-Spielinhalte stehen in [GrundorfFormatInventory.md](GrundorfFormatInventory.md).
@@ -284,7 +296,7 @@ Grundorf wurde als erste Beispielkarte untersucht. Ein schreibgeschützter Impor
     - [ ] Zurückgestellt: Umrisse und Modelle aus denselben zerlegten Meshes (~150 MB, Cache über zwei Threads, Umrisse nehmen alle LOD-Stufen); Zusammenfassung (202 MB, verlustfreies Dateimodell)
     - [ ] `ShowMap` beim Öffnen großer Karten kürzer (~425 ms auf Spandau)
   - [ ] Offen mit Zustimmung (Audit, Stufe 5): Kachelliste nur für geänderte Kacheln, Shell-Dienste für Undo und Auswahl, IL2CPP prüfen
-- [x] Updates (ADR 054): neues Release auf GitHub beim Start (höchstens alle 20 Stunden, abschaltbar, Version überspringbar) und unter **Help > Check for updates...** finden, herunterladen, prüfen, Programmdateien nach dem Beenden tauschen und mit dem offenen Projekt neu starten, bei Fehlern zurückrollen; `BuildRelease` packt die Zip fürs Release
+- [x] Windows-Updates (ADR 054): neues Release auf GitHub beim Start (höchstens alle 20 Stunden, abschaltbar, Version überspringbar) und unter **Help > Check for updates...** finden, herunterladen, prüfen, Programmdateien nach dem Beenden tauschen und mit dem offenen Projekt neu starten, bei Fehlern zurückrollen; `BuildRelease` packt die Zip fürs Release
 - [x] Fehler melden (ADR 053): **Help > Report a bug...** öffnet eine vorausgefüllte GitHub-Issue im Browser mit Systemangaben und dem Ende des Logs, das ganze Log liegt als Datei bereit; nach einem Absturz oder einem beendeten Hänger öffnet sich das Formular beim nächsten Start mit dem Log jener Sitzung und Unitys Absturzbericht
 - KI-Pfade nach dem Vorbild der Mod „Traffic“ für Cities: Skylines II (github.com/krzychu124/Traffic, ohne Lizenz: nur das Konzept, kein Code; Plan des Nutzers vom 27. Oktober 2026). Grundlage aus openOMSI: Vorfahrt kommt nur aus `[rule] <Pfad> priority <Wert>` hinter dem Element in der Kachel (ohne Regel 128, Originalkarten 192 auf der Hauptstraße und 64 aus der Nebenstraße), `[blockpath]` wirkt nicht, Pfade verbinden sich über nahe Enden mit passender Richtung:
   - [x] Etappe 1 (ADR 046): Pfade anzeigen – Ansichtsknopf „Paths“ und `-paths`; Spuren der Splines und `[path]` der Objekte nach Art (Straße, Fußweg, Gleis) gefärbt und einzeln ausblendbar, mit Richtungspfeilen; Pfadenden ohne Anschluss rot; Klick zeigt Element, Pfad und Regeln im Inspector; im Hintergrund und nur für sichtbare Kacheln

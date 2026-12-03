@@ -14,5 +14,13 @@
   "settings.inspector_at_edge": "Držet inspektor u pravého okraje místo u vybraného prvku",
   "settings.interface_size.label": "Velikost rozhraní (%)",
   "settings.interface_size.hint": "Změní velikost celého rozhraní nad rámec škálování zobrazení ve Windows. Okno příliš malé pro zvolenou velikost ji zobrazí menší.",
-  "settings.interface_size.tooltip": "Zvětší nebo zmenší rozhraní. 100 % odpovídá škálování zobrazení ve Windows."
+  "settings.interface_size.tooltip": "Zvětší nebo zmenší rozhraní. 100 % odpovídá škálování zobrazení ve Windows.",
+  "settings.visibility_radius.label": "Dosah zobrazení (dlaždice)",
+  "@settings.visibility_radius.label": "Label of the drop-down list for the rendering visibility radius in tiles in Settings > General",
+  "settings.visibility_radius.unlimited": "Bez omezení",
+  "@settings.visibility_radius.unlimited": "Choice in the visibility radius drop-down list meaning all tiles are rendered without a distance limit",
+  "settings.visibility_radius.hint": "Omezuje vykreslování dlaždic, silnic a objektů kolem středu 3D pohledu, aby zobrazení velkých map zůstalo plynulé.",
+  "@settings.visibility_radius.hint": "Hover tooltip on the visibility radius row in Settings > General",
+  "settings.visibility_limit_2d": "Omezit i 2D pohled shora",
+  "@settings.visibility_limit_2d": "Checkbox in Settings > General to apply the visibility radius to the 2D top-down view as well"
 }

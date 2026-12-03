@@ -1553,9 +1553,6 @@ namespace OmsiMapEditor.OMSI
         public static List<string> SurfaceTextures(string installationRoot, ICollection<string> excludedFolders = null)
         {
             var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            var splines = Path.Combine(installationRoot, OmsiContentFolders.SplinesFolder);
-            if (!Directory.Exists(splines))
-                return new List<string>();
             foreach (var file in OmsiContentFolders.EnumerateFiles(installationRoot, OmsiContentFolders.SplinesFolder, "*.sli", excludedFolders))
             {
                 var relative = file.Substring(installationRoot.Length).TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);

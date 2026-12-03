@@ -14,5 +14,13 @@
   "settings.inspector_at_edge": "Trzymaj inspektor przy prawej krawędzi zamiast przy wybranym elemencie",
   "settings.interface_size.label": "Rozmiar interfejsu (%)",
   "settings.interface_size.hint": "Skaluje cały interfejs dodatkowo do skali ekranu Windows. Okno zbyt małe dla wybranego rozmiaru pokazuje go mniejszy.",
-  "settings.interface_size.tooltip": "Powiększa lub zmniejsza interfejs. 100 % odpowiada skali ekranu Windows."
+  "settings.interface_size.tooltip": "Powiększa lub zmniejsza interfejs. 100 % odpowiada skali ekranu Windows.",
+  "settings.visibility_radius.label": "Promień widoczności (kafelki)",
+  "@settings.visibility_radius.label": "Label of the drop-down list for the rendering visibility radius in tiles in Settings > General",
+  "settings.visibility_radius.unlimited": "Bez ograniczeń",
+  "@settings.visibility_radius.unlimited": "Choice in the visibility radius drop-down list meaning all tiles are rendered without a distance limit",
+  "settings.visibility_radius.hint": "Ogranicza wyświetlanie kafelków, dróg i obiektów wokół środka widoku 3D, aby duże mapy działały płynnie.",
+  "@settings.visibility_radius.hint": "Hover tooltip on the visibility radius row in Settings > General",
+  "settings.visibility_limit_2d": "Ogranicz także widok 2D z góry",
+  "@settings.visibility_limit_2d": "Checkbox in Settings > General to apply the visibility radius to the 2D top-down view as well"
 }

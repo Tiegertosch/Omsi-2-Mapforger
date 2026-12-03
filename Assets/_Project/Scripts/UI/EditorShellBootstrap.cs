@@ -797,6 +797,7 @@ namespace OmsiMapEditor.UI
             objectRenderer.SetGround(groundRenderer);
             objectRenderer.Loaded += ReportLoaded;
             objectRenderer.ModelsChanged += () => mapCanvas?.UpdateModelFlags();
+            ApplyVisibilityLimit();
             if (mapCanvas != null)
             {
                 mapCanvas.HasModel = objectRenderer.HasModel;
@@ -855,6 +856,13 @@ namespace OmsiMapEditor.UI
             }
         }
 
+        private void SyncRendererVisibilityWindows()
+        {
+            var window = mapCanvas?.CurrentVisibilityWindow() ?? TileVisibilityWindow.Unlimited;
+            groundRenderer?.SetVisibilityWindow(window);
+            objectRenderer?.SetVisibilityWindow(window);
+        }
+
         /// <summary>Keeps the ground camera on the screen rectangle and view of the map view.</summary>
         private void LateUpdate()
         {
@@ -876,6 +884,8 @@ namespace OmsiMapEditor.UI
             if (!mapCanvas.HasView || float.IsNaN(panelWidth) || panelWidth <= 0f)
             {
                 groundRenderer.SetView(Rect.zero, Vector2.zero, 0f);
+                groundRenderer.SetVisibilityWindow(TileVisibilityWindow.Unlimited);
+                objectRenderer?.SetVisibilityWindow(TileVisibilityWindow.Unlimited);
                 return;
             }
 
@@ -898,6 +908,7 @@ namespace OmsiMapEditor.UI
             {
                 groundRenderer.SetView(screenRect, mapCanvas.Center, bounds.height * mapCanvas.MetersPerPixel);
             }
+            SyncRendererVisibilityWindows();
         }
 
         /// <summary>Switches between editing the map from above and looking at it in 3D.</summary>
@@ -3199,7 +3210,7 @@ namespace OmsiMapEditor.UI
             if (!alt)
                 heading = Math.Round(heading / 5.0) * 5.0;
             var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath);
-            var plain = File.Exists(Path.Combine(root, PlainAsphalt)) ? PlainAsphalt : null;
+            var plain = OmsiRelativePath.ResolveExistingAssetPath(root, PlainAsphalt);
             var turn = rebuild.PlanTurn(draggedArm, heading, plain);
             var unchanged = Math.Abs(OmsiRoadPlanner.Normalize(turn.HeadingDegrees - rebuild.Made.Arms[draggedArm].HeadingDegrees)) < 0.01;
             var degrees = turn.HeadingDegrees.ToString("0.#", CultureInfo.InvariantCulture) + "\u00b0";
@@ -3439,7 +3450,7 @@ namespace OmsiMapEditor.UI
                 if (arms >= 3)
                 {
                     // The plain asphalt of the base game, where installed, so no lane markings run across the junction.
-                    var plain = File.Exists(Path.Combine(root, PlainAsphalt)) ? PlainAsphalt : null;
+                    var plain = OmsiRelativePath.ResolveExistingAssetPath(root, PlainAsphalt);
                     var headings = arms == 3 ? new[] { 90.0, 270.0, 0.0 } : new[] { 0.0, 90.0, 180.0, 270.0 };
                     var layoutArms = new List<OmsiJunctionArm>();
                     foreach (var heading in headings)
@@ -3646,7 +3657,7 @@ namespace OmsiMapEditor.UI
                     : catalog.Ports(selectedTile, selectedObject, currentSummary.TileSizeMeters, pose[0], pose[1], pose[2], pose[3], pose[4], pose[5]);
                 if (ports != null && ports.Count > 0)
                     foreach (var check in OmsiJunctionCatalog.Check(currentSummary, ports, null, catalog.PortsAround(currentSummary, selectedTile)))
-                        markers.Add(Marker(check));
+                        markers.Add(Marker(check, isSelected: true));
             }
             mapCanvas.SetJunctionMarkers(markers);
         }
@@ -3658,11 +3669,15 @@ namespace OmsiMapEditor.UI
             RefreshJunctionMarkers();
         }
 
-        private static JunctionMarker Marker(OmsiJunctionPortCheck check)
+        private static JunctionMarker Marker(OmsiJunctionPortCheck check, bool isSelected = false)
         {
             return new JunctionMarker
             {
-                Position = check.Port.Position, Height = (float)check.Port.Height, HeadingDegrees = (float)check.Port.OutwardHeadingDegrees, State = check.State
+                Position = check.Port.Position,
+                Height = (float)check.Port.Height,
+                HeadingDegrees = (float)check.Port.OutwardHeadingDegrees,
+                State = check.State,
+                IsSelected = isSelected
             };
         }
 
@@ -4086,7 +4101,7 @@ namespace OmsiMapEditor.UI
             string assetPath;
             try
             {
-                var plain = File.Exists(Path.Combine(root, PlainAsphalt)) ? PlainAsphalt : null;
+                var plain = OmsiRelativePath.ResolveExistingAssetPath(root, PlainAsphalt);
                 var name = friendlyName ?? "Junction " + Path.GetFileNameWithoutExtension(arms[0].ProfilePath) + " x " + Path.GetFileNameWithoutExtension(arms[arms.Count - 1].ProfilePath);
                 assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, name, OmsiJunctionGenerator.Junction(arms, plain, "Mapforge " + name));
             }
@@ -4294,7 +4309,7 @@ namespace OmsiMapEditor.UI
             string assetPath;
             try
             {
-                var plain = File.Exists(Path.Combine(root, PlainAsphalt)) ? PlainAsphalt : null;
+                var plain = OmsiRelativePath.ResolveExistingAssetPath(root, PlainAsphalt);
                 var name = "Transition " + Path.GetFileNameWithoutExtension(arms[0].ProfilePath) + " x " + Path.GetFileNameWithoutExtension(arms[1].ProfilePath);
                 assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, name, OmsiJunctionGenerator.Junction(arms, plain, "Mapforge " + name));
             }

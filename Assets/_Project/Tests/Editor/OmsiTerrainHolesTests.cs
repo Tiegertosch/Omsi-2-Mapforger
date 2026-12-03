@@ -18,7 +18,7 @@ namespace OmsiMapEditor.Tests
             Directory.CreateDirectory(Path.Combine(installation, "Sceneryobjects", "Kreuz", "model"));
             Directory.CreateDirectory(Path.Combine(installation, "Splines", "Rail"));
             File.WriteAllText(Path.Combine(installation, "Sceneryobjects", "Kreuz", "crossing.sco"),
-                "[mesh]\r\ncrossing.o3d\r\n\r\n[terrainhole]\r\ncrossing_hole.x\r\n");
+                "[mesh]\r\ncrossing.o3d\r\n\r\n[terrainhole]\r\nCROSSING_HOLE.x\r\n");
             // A square of 10 m from x -5 to 5 and z 0 to 10 in the object frame, at height 0.
             File.WriteAllText(Path.Combine(installation, "Sceneryobjects", "Kreuz", "model", "crossing_hole.x"),
                 "xof 0303txt 0032\nMesh Hole {\n  4; -5;0;0;, 5;0;0;, 5;0;10;, -5;0;10;;\n  1; 4;0,1,2,3;;\n}\n");
@@ -78,7 +78,7 @@ namespace OmsiMapEditor.Tests
             var placements = new List<OmsiHolePlacement>
             {
                 // Turned east at the east edge of tile 0, 0, so the square reaches into tile 1, 0.
-                new OmsiHolePlacement { TileX = 0, TileY = 0, AssetPath = @"Sceneryobjects\Kreuz\crossing.sco", LocalX = 295, LocalY = 150, HeadingDegrees = 90 },
+                new OmsiHolePlacement { TileX = 0, TileY = 0, AssetPath = @"Sceneryobjects\KREUZ\crossing.sco", LocalX = 295, LocalY = 150, HeadingDegrees = 90 },
                 new OmsiHolePlacement { TileX = 0, TileY = 0, AssetPath = @"Sceneryobjects\Kreuz\plain.sco", LocalX = 50, LocalY = 50 }
             };
             var spline = new OmsiSplineRecord { AssetPath = @"Splines\Rail\cutting.sli", LocalX = 100, LocalY = 0, HeadingDegrees = 0, LengthMeters = 100 };

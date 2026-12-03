@@ -373,7 +373,9 @@ namespace OmsiMapEditor.UI
             if (!showPaths || pathLines.Count == 0 || OrbitDistance > PathMetersPerPixel * layout.height)
                 return;
             var reach = OrbitDistance * 2f;
-            var near = new Rect(OrbitTarget.x - reach, OrbitTarget.y - reach, reach * 2f, reach * 2f);
+            var area = new Rect(OrbitTarget.x - reach, OrbitTarget.y - reach, reach * 2f, reach * 2f);
+            if (!TryClipRectToVisibility(area, CurrentVisibilityWindow(), out var near))
+                return;
             StrokePaths(painter, line => line.Bounds.Overlaps(near), camera, 1f / camera.PixelsPerMeter(OrbitDistance), 2f,
                 OrbitDistance <= PathArrowMetersPerPixel * layout.height);
         }
