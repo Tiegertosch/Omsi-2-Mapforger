@@ -66,6 +66,13 @@ The traffic sign graphics in `Assets/_Project/UI/Resources/TrafficSigns/` (`prio
 
 The digits on the speed signs (`digit-0` to `digit-9` there) are the outlines of the figures 0 to 9 of the font "Alte DIN 1451 Mittelschrift" by Ludwig Goller, converted to vector paths once with a script; the font file itself is not part of OMSI MapWorks. According to the project owner the font is in the public domain.
 
+## StbImageSharp
+
+MapWorks uses the unmodified .NET Standard 2.0 assembly from [StbImageSharp 2.30.16](https://www.nuget.org/packages/StbImageSharp/2.30.16/) to decode scenery PNG and JPEG textures on worker threads.
+
+- Source and license: [StbImageSharp, commit `125af70cb557033f2c46aec8e82eaaf72ac49817`](https://github.com/StbSharp/StbImageSharp/tree/125af70cb557033f2c46aec8e82eaaf72ac49817). The C# port is distributed under the Unlicense; it is based on [stb_image](https://github.com/nothings/stb/blob/master/stb_image.h), offered under the MIT License or public domain terms.
+- Assembly SHA-256: `da576f9ddc474fff854896eb458dc20b67cc88fc727d98382112a91ef138e535`.
+
 ## OMSI
 
 OMSI and its content are not part of this project. Mapforge reads OMSI files from the user's own installation and does not ship them.

@@ -647,6 +647,7 @@ namespace OmsiMapEditor.UI
                     ShowInspector(!inspectorShown);
                 };
             InitializeSatellite(root, toolsMenu);
+            InitializeProfiler(root, toolsMenu);
 
             if (fileButton != null)
                 fileButton.clicked += () => TogglePopup(fileMenu, helpMenu, editMenu, toolsMenu);
@@ -866,49 +867,67 @@ namespace OmsiMapEditor.UI
         /// <summary>Keeps the ground camera on the screen rectangle and view of the map view.</summary>
         private void LateUpdate()
         {
-            if (benchmarkFrames != null && Time.frameCount > benchmarkOpenFrame)
-                benchmarkFrames.Add(Time.unscaledDeltaTime * 1000.0);
-            TickTopology();
-            EnforceTypePick();
-            KeepInterfaceScaleForWindow();
-            RefreshToolHint();
-            ReloadAfterPendingRollBack();
-            FollowInspectorWithCamera();
-            if (groundRenderer == null || mapCanvas == null || rootElement == null)
-                return;
-            TickSignalPreview(Time.unscaledDeltaTime);
-            PumpAerial();
-            TickTerrain();
-            var panelWidth = rootElement.worldBound.width;
-            mapCanvas.FitInsets = FreeMapInsets();
-            if (!mapCanvas.HasView || float.IsNaN(panelWidth) || panelWidth <= 0f)
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ShellLateUpdate))
             {
-                groundRenderer.SetView(Rect.zero, Vector2.zero, 0f);
-                groundRenderer.SetVisibilityWindow(TileVisibilityWindow.Unlimited);
-                objectRenderer?.SetVisibilityWindow(TileVisibilityWindow.Unlimited);
-                return;
-            }
+                if (benchmarkFrames != null && Time.frameCount > benchmarkOpenFrame)
+                    benchmarkFrames.Add(Time.unscaledDeltaTime * 1000.0);
+                using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ShellToolUpdate))
+                {
+                    TickTopology();
+                    EnforceTypePick();
+                    KeepInterfaceScaleForWindow();
+                    RefreshToolHint();
+                    ReloadAfterPendingRollBack();
+                }
+                using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ShellInspectorFollow))
+                    FollowInspectorWithCamera();
+                if (groundRenderer == null || mapCanvas == null || rootElement == null)
+                    return;
+                using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ShellToolPreview))
+                    TickSignalPreview(Time.unscaledDeltaTime);
+                using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ShellAerialUpdate))
+                    PumpAerial();
+                using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ShellToolPreview))
+                    TickTerrain();
+                float panelWidth;
+                using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ShellLayoutUpdate))
+                {
+                    panelWidth = rootElement.worldBound.width;
+                    mapCanvas.FitInsets = FreeMapInsets();
+                }
+                if (!mapCanvas.HasView || float.IsNaN(panelWidth) || panelWidth <= 0f)
+                {
+                    groundRenderer.SetView(Rect.zero, Vector2.zero, 0f);
+                    groundRenderer.SetVisibilityWindow(TileVisibilityWindow.Unlimited);
+                    objectRenderer?.SetVisibilityWindow(TileVisibilityWindow.Unlimited);
+                    return;
+                }
 
-            // Panel units to screen pixels; screen rectangles start at the bottom left.
-            var scale = Screen.width / panelWidth;
-            var bounds = mapCanvas.worldBound;
-            var screenRect = new Rect(bounds.x * scale, Screen.height - bounds.yMax * scale, bounds.width * scale, bounds.height * scale);
-            if (mapCanvas.ThreeDimensional)
-            {
-                var target = mapCanvas.OrbitTarget;
-                groundRenderer.SetOrbitView(screenRect, new Vector3(target.x, groundRenderer.HeightAt(target), target.y), mapCanvas.OrbitYaw,
-                    mapCanvas.OrbitPitch, mapCanvas.OrbitDistance);
-                // Selection boxes and rings follow models that load, previews and undo, which arrive after the view drew.
-                if (selection.Count > 0)
-                    mapCanvas.Refresh();
-                // The wheel and the camera drags change the distance inside the map view.
-                UpdateZoomLabel();
+                // Panel units to screen pixels; screen rectangles start at the bottom left.
+                var scale = Screen.width / panelWidth;
+                var bounds = mapCanvas.worldBound;
+                var screenRect = new Rect(bounds.x * scale, Screen.height - bounds.yMax * scale, bounds.width * scale, bounds.height * scale);
+                using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ShellCameraSync))
+                {
+                    if (mapCanvas.ThreeDimensional)
+                    {
+                        var target = mapCanvas.OrbitTarget;
+                        groundRenderer.SetOrbitView(screenRect, new Vector3(target.x, groundRenderer.HeightAt(target), target.y), mapCanvas.OrbitYaw,
+                            mapCanvas.OrbitPitch, mapCanvas.OrbitDistance);
+                        // Selection boxes and rings follow models that load, previews and undo, which arrive after the view drew.
+                        if (selection.Count > 0)
+                            mapCanvas.Refresh();
+                        // The wheel and the camera drags change the distance inside the map view.
+                        UpdateZoomLabel();
+                    }
+                    else
+                    {
+                        groundRenderer.SetView(screenRect, mapCanvas.Center, bounds.height * mapCanvas.MetersPerPixel);
+                    }
+                }
+                using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ShellVisibilitySync))
+                    SyncRendererVisibilityWindows();
             }
-            else
-            {
-                groundRenderer.SetView(screenRect, mapCanvas.Center, bounds.height * mapCanvas.MetersPerPixel);
-            }
-            SyncRendererVisibilityWindows();
         }
 
         /// <summary>Switches between editing the map from above and looking at it in 3D.</summary>
@@ -1108,6 +1127,8 @@ namespace OmsiMapEditor.UI
             {
                 if (Array.IndexOf(args, "-newMap") >= 0)
                     OpenNewMapDialog(Argument("-newMap", 1) is string template && !template.StartsWith("-", StringComparison.Ordinal) ? template : null);
+                if (Array.IndexOf(args, "-profiler") >= 0)
+                    OpenProfiler();
                 // Without a map a screenshot shows the welcome screen.
                 var welcomeShot = Argument("-screenshot", 1);
                 if (welcomeShot == null)
@@ -1118,6 +1139,11 @@ namespace OmsiMapEditor.UI
                     yield return null;
                 for (var frame = 0; frame < 10; frame++)
                     yield return null;
+                if (Array.IndexOf(args, "-profiler") >= 0)
+                {
+                    yield return new WaitForSecondsRealtime(0.35f);
+                    UpdateProfilerWindow();
+                }
                 yield return new WaitForEndOfFrame();
                 SaveScreenshot(welcomeShot);
                 if (quit)
@@ -2154,6 +2180,18 @@ namespace OmsiMapEditor.UI
             if (Argument("-benchmark", 1) is string benchmarkReport)
                 yield return RunBenchmark(benchmarkReport);
 
+            if (Array.IndexOf(args, "-profiler") >= 0)
+            {
+                OpenProfiler();
+                for (var frame = 0; frame < 30; frame++)
+                    yield return null;
+                if (Array.IndexOf(args, "-screenshot") >= 0)
+                {
+                    yield return new WaitForSecondsRealtime(0.35f);
+                    UpdateProfilerWindow();
+                }
+            }
+
             var screenshot = Argument("-screenshot", 1);
             if (screenshot != null)
             {
@@ -2835,6 +2873,7 @@ namespace OmsiMapEditor.UI
             var source = session.Source;
             var installationRoot = OmsiObjectOutlineCatalog.InstallationRootOfMap(summary.RootPath);
             var generation = ++routesGeneration;
+            var started = PerformanceProfiler.Active.IsEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             var task = Task.Run(() =>
             {
                 var timetable = variants == null ? OmsiTimetable.Read(source) : OmsiTimetable.ReadForVariants(source, variants);
@@ -2868,6 +2907,11 @@ namespace OmsiMapEditor.UI
                     ShowRoutes(false);
                 if (linesChanged)
                     RenderBarPopup();
+                if (started != 0)
+                    PerformanceProfiler.Active.RecordEvent(
+                        "RoutesRebuild",
+                        (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency,
+                        (routes?.Lines.Count ?? 0) + " lines");
             }).Every(150);
         }
 
@@ -2983,8 +3027,13 @@ namespace OmsiMapEditor.UI
             foreach (var pair in moreSplines)
                 if (!ids.Contains(pair.Value.Id))
                     ids.Add(pair.Value.Id);
+            using var deleteScope = PerformanceProfiler.Active.Scope(ProfilerScopeId.SplineDelete);
             var steps = new List<ObjectEditStep>();
-            var changes = new List<OmsiSplineChange>();
+            var changedTiles = new List<OmsiTileSummary>();
+            var changedTerrainTiles = new List<OmsiTileSummary>();
+            var seenTiles = new HashSet<OmsiTileSummary>();
+            var seenTerrainTiles = new HashSet<OmsiTileSummary>();
+            var deletedId = 0;
             var reasons = new List<string>();
             var refusedCount = 0;
             var refusedId = 0;
@@ -3005,7 +3054,8 @@ namespace OmsiMapEditor.UI
                 OmsiSplineChangeResult result;
                 try
                 {
-                    result = session.DeleteSpline(currentSummary, tile, record);
+                    using (PerformanceProfiler.Active.Scope(ProfilerScopeId.SplineDeleteEdit))
+                        result = session.DeleteSpline(currentSummary, tile, record);
                 }
                 catch (Exception exception)
                 {
@@ -3023,8 +3073,15 @@ namespace OmsiMapEditor.UI
                             reasons.Add(blocker.ToString());
                     continue;
                 }
+                if (steps.Count == 0 && result.Change.SplineIds.Count > 0)
+                    deletedId = result.Change.SplineIds[0];
                 steps.Add(new ObjectEditStep { SplineChange = result.Change });
-                changes.Add(result.Change);
+                foreach (var changedTile in result.Change.Tiles)
+                    if (seenTiles.Add(changedTile))
+                        changedTiles.Add(changedTile);
+                foreach (var changedTile in result.Change.TerrainTiles)
+                    if (seenTerrainTiles.Add(changedTile))
+                        changedTerrainTiles.Add(changedTile);
             }
             if (steps.Count == 0)
             {
@@ -3037,11 +3094,9 @@ namespace OmsiMapEditor.UI
                 return;
             }
             PushHistory(steps.Count == 1 ? steps[0] : new ObjectEditStep { Group = steps });
-            var deletedId = changes[0].SplineIds.Count > 0 ? changes[0].SplineIds[0] : 0;
             ClearSelectedSpline();
-            foreach (var change in changes)
-                RefreshSplineViews(change);
-            RenderInspector();
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.SplineDeleteRefresh))
+                RefreshSplineViews(changedTiles, changedTerrainTiles);
             if (abortMessage != null)
                 SetStatus(abortMessage);
             else if (ids.Count == 1)
@@ -3512,17 +3567,22 @@ namespace OmsiMapEditor.UI
         /// <summary>Draws the changed splines again from above and in 3D and updates the counts.</summary>
         private void RefreshSplineViews(OmsiSplineChange change)
         {
+            RefreshSplineViews(change.Tiles, change.TerrainTiles);
+        }
+
+        private void RefreshSplineViews(IReadOnlyList<OmsiTileSummary> tiles, IReadOnlyList<OmsiTileSummary> terrainTiles)
+        {
             // Free ends moved, so the guide lines are read again.
             roadGuideLines = null;
             mapCanvas?.RefreshSplines();
             // Rows along the changed splines follow them.
             objectRenderer?.RefreshPlacements();
-            if (groundRenderer != null && !groundRenderer.RefreshSplines(change.Tiles))
+            if (groundRenderer != null && !groundRenderer.RefreshSplines(tiles))
                 Debug.Log("Spline surfaces of the changed tiles are built once the ground has finished loading.");
-            if (change.TerrainTiles.Count > 0)
+            if (terrainTiles.Count > 0)
             {
-                groundRenderer?.RefreshTerrain(change.TerrainTiles);
-                objectRenderer?.RefreshTerrain(change.TerrainTiles, session.Source);
+                groundRenderer?.RefreshTerrain(terrainTiles);
+                objectRenderer?.RefreshTerrain(terrainTiles, session.Source);
                 // The road tool follows the fitted terrain from now on.
                 if (roadTerrain != null)
                     roadTerrain = new OmsiTerrainSampler(currentSummary, session.Source);
@@ -3554,7 +3614,7 @@ namespace OmsiMapEditor.UI
                 }
             }
             UpdateCounts();
-            foreach (var tile in change.Tiles)
+            foreach (var tile in tiles)
                 UpdateBrowserEntry(tile);
             UpdateMapStateLabel();
             RenderInspector();
@@ -5422,7 +5482,7 @@ namespace OmsiMapEditor.UI
                         failure = SaveValueEdits(parts, pending);
                         if (failure != null)
                             break;
-                        references = references ?? session.BuildReferenceIndex();
+                        references = references ?? BuildReferenceIndexProfiled();
                         // The roads on a junction lifted in the variant stay with the base map; they are named in the status once the copy
                         // is made. They are found before, as the copy takes the object's place.
                         var variantEnds = session.JunctionRoadEnds(currentSummary, new[]
@@ -5458,7 +5518,7 @@ namespace OmsiMapEditor.UI
                         failure = SaveValueEdits(parts, pending);
                         if (failure != null)
                             break;
-                        references = references ?? session.BuildReferenceIndex();
+                        references = references ?? BuildReferenceIndexProfiled();
                         var result = session.TransferObject(currentSummary, edit.Tile, edit.Record, target, targetX, targetY, references);
                         if (result.Succeeded)
                         {
@@ -5728,57 +5788,84 @@ namespace OmsiMapEditor.UI
         /// <param name="select">The new selection, or null to keep the current one.</param>
         private void RefreshAfterChange(IEnumerable<MapSelectionItem> select)
         {
-            if (select != null)
+            var started = PerformanceProfiler.Active.IsEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+            try
             {
-                var items = new List<MapSelectionItem>(select);
-                selection.Clear();
-                selection.AddRange(items);
-            }
-            for (var index = selection.Count - 1; index >= 0; index--)
-            {
-                var tile = TileHolding(selection[index]);
-                if (tile == null && selection[index].Tile != null)
+                if (select != null)
                 {
-                    // A chrono variant's overlay puts a copy in place of an object whose rules, type or labels changed; the ID finds it.
-                    var id = selection[index].Record.Id;
-                    var current = selection[index].Tile.Objects.Find(candidate => candidate.Id == id);
-                    if (current != null)
-                    {
-                        selection[index].Record = current;
-                        tile = selection[index].Tile;
-                    }
+                    var items = new List<MapSelectionItem>(select);
+                    selection.Clear();
+                    selection.AddRange(items);
                 }
-                if (tile == null)
-                    selection.RemoveAt(index);
-                else
-                    selection[index].Tile = tile;
+                for (var index = selection.Count - 1; index >= 0; index--)
+                {
+                    var tile = TileHolding(selection[index]);
+                    if (tile == null && selection[index].Tile != null)
+                    {
+                        // A chrono variant's overlay puts a copy in place of an object whose rules, type or labels changed; the ID finds it.
+                        var id = selection[index].Record.Id;
+                        var current = selection[index].Tile.Objects.Find(candidate => candidate.Id == id);
+                        if (current != null)
+                        {
+                            selection[index].Record = current;
+                            tile = selection[index].Tile;
+                        }
+                    }
+                    if (tile == null)
+                        selection.RemoveAt(index);
+                    else
+                        selection[index].Tile = tile;
+                }
+                ApplySelection(selection.Count > 0 ? selection[selection.Count - 1].Tile : selectedTile);
+                RefitTerrainAtJunctions();
+                mapCanvas?.Refresh();
+                objectRenderer?.RefreshPlacements();
+                groundRenderer?.RefreshTerrainHoles(currentSummary);
+                // Moved stops and crossings move their routes.
+                ScheduleRoutesRebuild();
+                foreach (var tile in browserEntries.Keys)
+                    UpdateBrowserEntry(tile);
+                UpdateCounts();
+                UpdateObjectBadge();
+                ScheduleObjectListRebuild();
+                InvalidateSignalRoutes();
+                UpdateMapStateLabel();
+                // Undo may have put another file of the junction back; the markings tool reads it anew.
+                if (activeTool == EditorTool.Markings)
+                    UpdateMarkingPreview();
+                // Undo may have put other rules back; the priority tool reads the arms anew.
+                if (activeTool == EditorTool.Priorities)
+                    RefreshPriorityTarget();
+                // Undo may have put another file of the junction back; the lanes tool reads it anew.
+                if (activeTool == EditorTool.Lanes)
+                    UpdateLanePreview();
+                // So does the signals tool.
+                if (activeTool == EditorTool.Signals)
+                    RefreshSignalTarget();
             }
-            ApplySelection(selection.Count > 0 ? selection[selection.Count - 1].Tile : selectedTile);
-            RefitTerrainAtJunctions();
-            mapCanvas?.Refresh();
-            objectRenderer?.RefreshPlacements();
-            groundRenderer?.RefreshTerrainHoles(currentSummary);
-            // Moved stops and crossings move their routes.
-            ScheduleRoutesRebuild();
-            foreach (var tile in browserEntries.Keys)
-                UpdateBrowserEntry(tile);
-            UpdateCounts();
-            UpdateObjectBadge();
-            ScheduleObjectListRebuild();
-            InvalidateSignalRoutes();
-            UpdateMapStateLabel();
-            // Undo may have put another file of the junction back; the markings tool reads it anew.
-            if (activeTool == EditorTool.Markings)
-                UpdateMarkingPreview();
-            // Undo may have put other rules back; the priority tool reads the arms anew.
-            if (activeTool == EditorTool.Priorities)
-                RefreshPriorityTarget();
-            // Undo may have put another file of the junction back; the lanes tool reads it anew.
-            if (activeTool == EditorTool.Lanes)
-                UpdateLanePreview();
-            // So does the signals tool.
-            if (activeTool == EditorTool.Signals)
-                RefreshSignalTarget();
+            finally
+            {
+                if (started != 0)
+                    PerformanceProfiler.Active.RecordEvent(
+                        "RefreshAfterChange",
+                        (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+            }
+        }
+
+        private OmsiReferenceIndex BuildReferenceIndexProfiled()
+        {
+            var started = PerformanceProfiler.Active.IsEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+            try
+            {
+                return session.BuildReferenceIndex();
+            }
+            finally
+            {
+                if (started != 0)
+                    PerformanceProfiler.Active.RecordEvent(
+                        "BuildReferenceIndex",
+                        (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+            }
         }
 
         /// <summary>Starts the terrain tool: its options in the tool panel, and the map's road mode for pointing and holding.</summary>
@@ -7008,6 +7095,11 @@ namespace OmsiMapEditor.UI
                     ToggleObjectsWindow();
                     evt.StopPropagation();
                 }
+                else if (evt.keyCode == KeyCode.F8 && !evt.altKey && !evt.shiftKey)
+                {
+                    ToggleProfiler();
+                    evt.StopPropagation();
+                }
                 return;
             }
 
@@ -7731,7 +7823,7 @@ namespace OmsiMapEditor.UI
             try
             {
                 // One index for all objects; deleting objects does not add references.
-                var references = session.BuildReferenceIndex();
+                var references = BuildReferenceIndexProfiled();
                 foreach (var entry in targets)
                 {
                     var result = session.DeleteObject(currentSummary, entry.Tile, entry.Record, references);

@@ -34,6 +34,8 @@
   "menu.view.satellite.tooltip": "Die Karte auf der Erde platzieren und Luftbilder und Geländehöhen für ihre Kacheln laden, ohne Schlüssel, wie es openMapper tut.",
   "menu.view.road_builder": "Straßenbauer...",
   "menu.view.check": "Karte prüfen...",
+  "menu.view.profiler": "Leistungsprofiler...",
+  "menu.view.profiler.tooltip": "Das Live-Leistungsprofiler-Fenster öffnen (F8).",
   "menu.help.check_updates": "Nach Updates suchen...",
   "menu.help.check_updates.tooltip": "Auf GitHub nach einer neueren Version von MapWorks suchen und sie installieren",
   "menu.help.report_bug": "Fehler melden...",

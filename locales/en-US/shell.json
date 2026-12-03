@@ -34,6 +34,8 @@
   "menu.view.satellite.tooltip": "Place the map on the Earth and load pictures from the air and terrain heights for its tiles, without any key, as openMapper does.",
   "menu.view.road_builder": "Road builder...",
   "menu.view.check": "Check map...",
+  "menu.view.profiler": "Performance profiler...",
+  "menu.view.profiler.tooltip": "Open the live performance profiler window (F8).",
   "menu.help.check_updates": "Check for updates...",
   "menu.help.check_updates.tooltip": "Look on GitHub for a newer release of MapWorks and install it",
   "menu.help.report_bug": "Report a bug...",

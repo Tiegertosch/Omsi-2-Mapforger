@@ -53,12 +53,18 @@ namespace OmsiMapEditor.World
         private static readonly Color EmptyDisplayColour = new Color(0.08f, 0.08f, 0.08f, 1f);
 
         private const int InstancesPerCall = 1023;
+        private const long MaximumObjectTextureBytes = 1024L * 1024L * 1024L;
+        private const float EvictionIntervalSeconds = 2f;
 
         private sealed class TextureData
         {
             public OmsiCompressedImage Compressed;
             public OmsiImage Image;
             public byte[] Encoded;
+            public bool TreeStatsReady;
+            public Color TreeColour;
+            public Vector4? CrownArea;
+            public StbImageSharp.ImageResult Prepared;
         }
 
         private sealed class KindData
@@ -102,6 +108,10 @@ namespace OmsiMapEditor.World
             public Material[] CrossMaterials;
 
             public Matrix4x4[] CrossInstances = new Matrix4x4[0];
+
+            public readonly List<UnityEngine.Object> Resources = new List<UnityEngine.Object>();
+            public readonly HashSet<string> TexturePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public float LastUsedTime;
         }
 
         /// <summary>Where an editable object is drawn: its instance and its frame, also while a drag previews it.</summary>
@@ -182,7 +192,12 @@ namespace OmsiMapEditor.World
         private int laterKinds;
         private int kindsMade;
         private readonly Dictionary<string, Texture2D> textures = new Dictionary<string, Texture2D>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, int> textureRefCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, long> textureBytes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         private readonly List<UnityEngine.Object> owned = new List<UnityEngine.Object>();
+        private long totalTextureBytes;
+        private float nextEvictionCheck;
+        private KindData buildingKind;
 
         /// <summary>Raised on the main thread when the objects of a map are ready, with a short report.</summary>
         public event Action<string> Loaded;
@@ -330,6 +345,10 @@ namespace OmsiMapEditor.World
             laterKinds = 0;
             kindsMade = 0;
             textures.Clear();
+            textureRefCounts.Clear();
+            textureBytes.Clear();
+            totalTextureBytes = 0;
+            buildingKind = null;
             foreach (var item in owned)
                 Destroy(item);
             owned.Clear();
@@ -342,82 +361,96 @@ namespace OmsiMapEditor.World
 
         private void Update()
         {
-            if (loading != null && loading.IsCompleted)
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsUpdate))
             {
-                var task = loading;
-                loading = null;
-                if (loadingGeneration != generation)
-                    return;
-                if (task.IsFaulted)
+                if (loading != null && loading.IsCompleted)
                 {
-                    Debug.LogException(task.Exception);
-                    Loaded?.Invoke(Loc.T("world.objects.failed", ("reason", task.Exception?.GetBaseException().Message ?? string.Empty)));
-                    return;
+                    var task = loading;
+                    loading = null;
+                    if (loadingGeneration != generation)
+                        return;
+                    if (task.IsFaulted)
+                    {
+                        Debug.LogException(task.Exception);
+                        Loaded?.Invoke(Loc.T("world.objects.failed", ("reason", task.Exception?.GetBaseException().Message ?? string.Empty)));
+                        return;
+                    }
+                    pending = task.Result;
+                    pendingKind = 0;
                 }
-                pending = task.Result;
-                pendingKind = 0;
-            }
 
-            if (pending != null)
-                ContinueUpload();
-            if (stream != null)
-                ContinueStream();
+                if (pending != null)
+                    ContinueUpload();
+                if (stream != null)
+                    ContinueStream();
 
-            // A placement or row preview of a kind the map does not use yet; read like a newly placed kind.
-            var previewed = previewAsset != null && !requestedKinds.Contains(previewAsset) ? previewAsset : rowPreviewAsset;
-            if (previewed != null && loading == null && pending == null && summary != null && requestedKinds.Add(previewed))
-            {
-                var missing = new List<string> { previewed };
-                var root = installationRoot;
-                loadingGeneration = generation;
-                loading = Task.Run(() =>
+                // A placement or row preview of a kind the map does not use yet; read like a newly placed kind.
+                var previewed = previewAsset != null && !requestedKinds.Contains(previewAsset) ? previewAsset : rowPreviewAsset;
+                if (previewed != null && loading == null && pending == null && summary != null && requestedKinds.Add(previewed))
                 {
-                    var data = new LoadData();
-                    ReadKinds(missing, root, data);
-                    return data;
-                });
-            }
+                    var missing = new List<string> { previewed };
+                    var root = installationRoot;
+                    loadingGeneration = generation;
+                    loading = Task.Run(() =>
+                    {
+                        var data = new LoadData();
+                        ReadKinds(missing, root, data);
+                        return data;
+                    });
+                }
 
-            if (placementsDirty && pending == null && loading == null && summary != null && (stream == null || stream.TerrainsTaken))
-            {
-                placementsDirty = false;
-                var started = Time.realtimeSinceStartup;
-                UpdatePlacements();
-                lastPlacementSeconds = Time.realtimeSinceStartup - started;
+                if (placementsDirty && pending == null && loading == null && summary != null && (stream == null || stream.TerrainsTaken))
+                {
+                    placementsDirty = false;
+                    var started = Time.realtimeSinceStartup;
+                    UpdatePlacements();
+                    lastPlacementSeconds = Time.realtimeSinceStartup - started;
+                }
+                if (stream == null && loading == null && pending == null && totalTextureBytes > MaximumObjectTextureBytes && Time.unscaledTime >= nextEvictionCheck)
+                {
+                    nextEvictionCheck = Time.unscaledTime + EvictionIntervalSeconds;
+                    EvictUnusedKinds();
+                }
+                using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsPreviewUpdate))
+                    UpdatePreviews();
             }
-            UpdatePreviews();
         }
 
         private void LateUpdate()
         {
             if (!objectsVisible || targetCamera == null || !targetCamera.enabled)
                 return;
-            UpdateVisibility();
-            foreach (var kind in drawOrder)
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsLateUpdate))
             {
-                if (kind.Mesh == null)
-                    continue;
-                if (kind.Dirty)
-                    Gather(kind);
-                if (kind.InstanceCount > 0)
-                    DrawKind(kind, kind.Instances, kind.CrossInstances, kind.InstanceCount);
-            }
+                UpdateVisibility();
+                foreach (var kind in drawOrder)
+                {
+                    if (kind.Mesh == null)
+                        continue;
+                    if (kind.Dirty)
+                        Gather(kind);
+                    if (kind.InstanceCount > 0 || IsActivelyPreviewed(kind.AssetPath))
+                        kind.LastUsedTime = Time.unscaledTime;
+                    if (kind.InstanceCount > 0)
+                        DrawKind(kind, kind.Instances, kind.CrossInstances, kind.InstanceCount);
+                }
 
-            if (previewAsset != null && previewPosition.HasValue && kinds.TryGetValue(previewAsset, out var preview) && preview.Mesh != null)
-            {
-                // Stands where placing puts it: on the terrain, upright; an absolute height is set to the terrain there.
-                var position = previewPosition.Value;
-                var ground = previewHeight ?? GroundAt(position.x + originX, position.y + originY);
-                var frame = Matrix4x4.TRS(new Vector3(position.x, (float)ground, position.y),
-                    Orientation(previewHeading, 0.0, 0.0), Vector3.one);
-                if (previewFrame.HasValue && Math.Abs(position.x + originX - previewFrameX) < 0.01 && Math.Abs(position.y + originY - previewFrameY) < 0.01)
-                    frame = previewFrame.Value;
-                var crossed = ThreeDimensional && preview.CrossMaterial != null;
-                previewInstance[0] = crossed ? CrossMatrix(preview.Model, frame) : InstanceMatrix(preview.Model, frame);
-                DrawKind(preview, previewInstance, previewInstance, 1);
+                if (previewAsset != null && previewPosition.HasValue && kinds.TryGetValue(previewAsset, out var preview) && preview.Mesh != null)
+                {
+                    // Stands where placing puts it: on the terrain, upright; an absolute height is set to the terrain there.
+                    var position = previewPosition.Value;
+                    var ground = previewHeight ?? GroundAt(position.x + originX, position.y + originY);
+                    var frame = Matrix4x4.TRS(new Vector3(position.x, (float)ground, position.y),
+                        Orientation(previewHeading, 0.0, 0.0), Vector3.one);
+                    if (previewFrame.HasValue && Math.Abs(position.x + originX - previewFrameX) < 0.01 && Math.Abs(position.y + originY - previewFrameY) < 0.01)
+                        frame = previewFrame.Value;
+                    var crossed = ThreeDimensional && preview.CrossMaterial != null;
+                    previewInstance[0] = crossed ? CrossMatrix(preview.Model, frame) : InstanceMatrix(preview.Model, frame);
+                    DrawKind(preview, previewInstance, previewInstance, 1);
+                }
+                DrawRowPreview();
+                DrawGroupPreview();
             }
-            DrawRowPreview();
-            DrawGroupPreview();
         }
 
         /// <summary>
@@ -469,12 +502,15 @@ namespace OmsiMapEditor.World
         /// <summary>Draws instances of a kind: its model, or in 3D a tree's crossed planes, then blended materials.</summary>
         private void DrawKind(KindData kind, Matrix4x4[] instances, Matrix4x4[] crossInstances, int count)
         {
-            var crossed = ThreeDimensional && kind.CrossMaterial != null;
-            var mesh = crossed ? treeCross : kind.Mesh;
-            var drawn = crossed ? crossInstances : instances;
-            Draw(mesh, crossed ? kind.CrossMaterials : kind.Materials, drawn, count);
-            if (!crossed && kind.BlendedMaterials != null)
-                Draw(mesh, kind.BlendedMaterials, drawn, count);
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsDrawInstanced))
+            {
+                var crossed = ThreeDimensional && kind.CrossMaterial != null;
+                var mesh = crossed ? treeCross : kind.Mesh;
+                var drawn = crossed ? crossInstances : instances;
+                Draw(mesh, crossed ? kind.CrossMaterials : kind.Materials, drawn, count);
+                if (!crossed && kind.BlendedMaterials != null)
+                    Draw(mesh, kind.BlendedMaterials, drawn, count);
+            }
         }
 
         /// <summary>Draws the first instances with one material per submesh; null materials are left out.</summary>
@@ -499,12 +535,13 @@ namespace OmsiMapEditor.World
             }
         }
 
-        private static void ReadKinds(List<string> assetPaths, string installationRoot, LoadData data)
+        private static void ReadKinds(List<string> assetPaths, string installationRoot, LoadData data,
+            int maximumTextureSize = MaximumTextureSize)
         {
             var catalog = new OmsiObjectModelCatalog(installationRoot);
             foreach (var assetPath in assetPaths)
             {
-                var kind = ReadKind(catalog, assetPath, path => ReadTexture(installationRoot, path, data));
+                var kind = ReadKind(catalog, assetPath, path => ReadTexture(installationRoot, path, data, maximumTextureSize));
                 if (kind != null)
                     data.Kinds.Add(kind);
             }
@@ -521,8 +558,9 @@ namespace OmsiMapEditor.World
             if (model.IsTree)
             {
                 var tree = model.TreeTexturePath != null ? texture(model.TreeTexturePath) : null;
-                kind.TreeColour = AverageOpaqueColour(tree?.Image);
-                kind.CrownArea = CrownArea(tree?.Image);
+                GetTreeStats(tree, out var treeColour, out var crownArea);
+                kind.TreeColour = treeColour;
+                kind.CrownArea = crownArea;
                 kind.TreeTexturePath = model.TreeTexturePath;
                 return kind;
             }
@@ -536,14 +574,36 @@ namespace OmsiMapEditor.World
             return kind;
         }
 
-        private static TextureData ReadTexture(string installationRoot, string relativePath, LoadData data)
+        private static void GetTreeStats(TextureData data, out Color colour, out Vector4? crown)
+        {
+            if (data == null)
+            {
+                colour = AverageOpaqueColour(null);
+                crown = null;
+                return;
+            }
+            lock (data)
+            {
+                if (!data.TreeStatsReady)
+                {
+                    data.TreeColour = AverageOpaqueColour(data.Image);
+                    data.CrownArea = CrownArea(data.Image);
+                    data.TreeStatsReady = true;
+                }
+                colour = data.TreeColour;
+                crown = data.CrownArea;
+            }
+        }
+
+        private static TextureData ReadTexture(string installationRoot, string relativePath, LoadData data,
+            int maximumTextureSize = MaximumTextureSize)
         {
             if (relativePath == null)
                 return null;
             if (data.Textures.TryGetValue(relativePath, out var existing))
                 return existing;
 
-            var texture = ReadTextureFile(installationRoot, relativePath, out var problem);
+            var texture = ReadTextureFile(installationRoot, relativePath, out var problem, maximumTextureSize);
             if (problem != null)
                 data.Problems.Add(problem);
             data.Textures[relativePath] = texture;
@@ -551,7 +611,8 @@ namespace OmsiMapEditor.World
         }
 
         /// <summary>A texture as it goes to the graphics card; empty with a problem when the file cannot be read.</summary>
-        private static TextureData ReadTextureFile(string installationRoot, string relativePath, out string problem)
+        private static TextureData ReadTextureFile(string installationRoot, string relativePath, out string problem,
+            int maximumTextureSize = MaximumTextureSize)
         {
             problem = null;
             var texture = new TextureData();
@@ -559,11 +620,11 @@ namespace OmsiMapEditor.World
             {
                 var bytes = File.ReadAllBytes(OmsiRelativePath.Resolve(installationRoot, relativePath));
                 // DXT1 and DXT5 go to the graphics card as they are; DXT3 has no engine format and is decoded.
-                if (OmsiImageReader.TryReadCompressed(bytes, MaximumTextureSize, out var compressed) && compressed.Format != OmsiBlockFormat.Dxt3 &&
+                if (OmsiImageReader.TryReadCompressed(bytes, maximumTextureSize, out var compressed) && compressed.Format != OmsiBlockFormat.Dxt3 &&
                     compressed.Width % 4 == 0 && compressed.Height % 4 == 0)
                     texture.Compressed = compressed;
-                else if (OmsiImageReader.TryDecode(bytes, out var image))
-                    texture.Image = image.Reduce(MaximumTextureSize);
+                else if (OmsiImageReader.TryDecode(bytes, maximumTextureSize, out var image))
+                    texture.Image = image;
                 else
                     texture.Encoded = bytes;
             }
@@ -651,7 +712,7 @@ namespace OmsiMapEditor.World
             var data = pending;
             pending = null;
             placementsDirty = true;
-            ModelsChanged?.Invoke();
+            NotifyModelsChanged();
             if (data.Problems.Count > 0)
                 Debug.LogWarning("Object models: " + data.Problems.Count + " problem(s)\n" + string.Join("\n", data.Problems));
         }
@@ -677,91 +738,107 @@ namespace OmsiMapEditor.World
             addedKinds.Add(kind.AssetPath);
         }
 
+        private void NotifyModelsChanged()
+        {
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsModelFlags))
+                ModelsChanged?.Invoke();
+        }
+
         private void BuildKind(KindData kind)
         {
+            using var scope = PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsBuildKind);
             if (template == null)
                 return;
-            var model = kind.Model;
-            if (model.IsTree)
+            buildingKind = transientData == null ? kind : null;
+            try
             {
-                if (kind.CrownArea.HasValue)
+                var model = kind.Model;
+                if (model.IsTree)
                 {
-                    // The crown of the texture on a dome, cut out where the leaves are transparent.
-                    kind.Mesh = treeCrown;
-                    var crown = NewMaterial(TextureFor(kind.TreeTexturePath), Color.white, 0.5f, false);
-                    crown.SetVector("_UvRect", kind.CrownArea.Value);
-                    crown.SetFloat("_Cull", (float)CullMode.Off);
-                    kind.Materials = new[] { crown };
-                    // The planes are seen from both sides.
-                    kind.CrossMaterial = NewMaterial(TextureFor(kind.TreeTexturePath), Color.white, 0.5f, false);
-                    kind.CrossMaterial.SetFloat("_Cull", (float)CullMode.Off);
-                    kind.CrossMaterials = new[] { kind.CrossMaterial };
+                    if (kind.CrownArea.HasValue)
+                    {
+                        // The crown of the texture on a dome, cut out where the leaves are transparent.
+                        kind.Mesh = treeCrown;
+                        var crown = NewMaterial(TextureFor(kind.TreeTexturePath), Color.white, 0.5f, false);
+                        crown.SetVector("_UvRect", kind.CrownArea.Value);
+                        crown.SetFloat("_Cull", (float)CullMode.Off);
+                        kind.Materials = new[] { crown };
+                        // The planes are seen from both sides.
+                        kind.CrossMaterial = NewMaterial(TextureFor(kind.TreeTexturePath), Color.white, 0.5f, false);
+                        kind.CrossMaterial.SetFloat("_Cull", (float)CullMode.Off);
+                        kind.CrossMaterials = new[] { kind.CrossMaterial };
+                    }
+                    else
+                    {
+                        kind.Mesh = treeDisc;
+                        kind.Materials = new[] { NewMaterial(Texture2D.whiteTexture, kind.TreeColour, 0f, false) };
+                        kind.Materials[0].SetFloat("_Cull", (float)CullMode.Off);
+                    }
+                    return;
                 }
-                else
-                {
-                    kind.Mesh = treeDisc;
-                    kind.Materials = new[] { NewMaterial(Texture2D.whiteTexture, kind.TreeColour, 0f, false) };
-                    kind.Materials[0].SetFloat("_Cull", (float)CullMode.Off);
-                }
-                return;
-            }
-            if (model.VertexCount == 0)
-                return;
+                if (model.VertexCount == 0)
+                    return;
 
-            var mesh = new Mesh { name = kind.AssetPath };
-            if (model.VertexCount > 65000)
-                mesh.indexFormat = IndexFormat.UInt32;
-            var vertices = new Vector3[model.VertexCount];
-            var normals = new Vector3[model.VertexCount];
-            var uvs = new Vector2[model.VertexCount];
-            for (var index = 0; index < vertices.Length; index++)
+                var mesh = new Mesh { name = kind.AssetPath };
+                if (model.VertexCount > 65000)
+                    mesh.indexFormat = IndexFormat.UInt32;
+                var vertices = new Vector3[model.VertexCount];
+                var normals = new Vector3[model.VertexCount];
+                var uvs = new Vector2[model.VertexCount];
+                for (var index = 0; index < vertices.Length; index++)
+                {
+                    vertices[index] = new Vector3(model.Positions[index * 3], model.Positions[index * 3 + 1], model.Positions[index * 3 + 2]);
+                    normals[index] = new Vector3(model.Normals[index * 3], model.Normals[index * 3 + 1], model.Normals[index * 3 + 2]);
+                    uvs[index] = new Vector2(model.Uvs[index * 2], model.Uvs[index * 2 + 1]);
+                }
+                mesh.vertices = vertices;
+                mesh.normals = normals;
+                mesh.uv = uvs;
+                mesh.subMeshCount = model.Materials.Count;
+                kind.Materials = new Material[model.Materials.Count];
+                for (var index = 0; index < model.Materials.Count; index++)
+                {
+                    mesh.SetTriangles(model.Triangles[index], index, false);
+                    if (model.Triangles[index].Count == 0)
+                        continue;
+                    var source = model.Materials[index];
+                    if (source.HasGeneratedTexture)
+                    {
+                        // Without its script the text is empty: see-through where the material blends or cuts.
+                        if (source.AlphaMode == 0)
+                            kind.Materials[index] = NewMaterial(Texture2D.whiteTexture, EmptyDisplayColour, 0f, false);
+                        continue;
+                    }
+
+                    var colour = new Color(source.Red, source.Green, source.Blue, source.Alpha);
+                    if (!source.IsTransparent)
+                    {
+                        kind.Materials[index] = NewMaterial(TextureFor(source.TexturePath), colour, source.AlphaMode == 1 ? 0.5f : 0f, false);
+                        SetTransparencyTexture(kind.Materials[index], source);
+                        continue;
+                    }
+
+                    // Mostly opaque materials such as a bus shelter with glass panes must hide what lies behind them, so
+                    // their opaque texels write depth; only the rest blends. Plain glass has no opaque texels.
+                    if (source.Alpha >= OpaqueAlpha)
+                    {
+                        kind.Materials[index] = NewMaterial(TextureFor(source.TexturePath), colour, OpaqueAlpha, false);
+                        SetTransparencyTexture(kind.Materials[index], source);
+                    }
+                    kind.BlendedMaterials = kind.BlendedMaterials ?? new Material[model.Materials.Count];
+                    kind.BlendedMaterials[index] = NewMaterial(TextureFor(source.TexturePath), colour, 0f, true);
+                    kind.BlendedMaterials[index].SetFloat("_CutAbove", OpaqueAlpha);
+                    SetTransparencyTexture(kind.BlendedMaterials[index], source);
+                }
+                mesh.RecalculateBounds();
+                (transientData != null ? transientOwned : owned).Add(mesh);
+                buildingKind?.Resources.Add(mesh);
+                kind.Mesh = mesh;
+            }
+            finally
             {
-                vertices[index] = new Vector3(model.Positions[index * 3], model.Positions[index * 3 + 1], model.Positions[index * 3 + 2]);
-                normals[index] = new Vector3(model.Normals[index * 3], model.Normals[index * 3 + 1], model.Normals[index * 3 + 2]);
-                uvs[index] = new Vector2(model.Uvs[index * 2], model.Uvs[index * 2 + 1]);
+                buildingKind = null;
             }
-            mesh.vertices = vertices;
-            mesh.normals = normals;
-            mesh.uv = uvs;
-            mesh.subMeshCount = model.Materials.Count;
-            kind.Materials = new Material[model.Materials.Count];
-            for (var index = 0; index < model.Materials.Count; index++)
-            {
-                mesh.SetTriangles(model.Triangles[index], index, false);
-                if (model.Triangles[index].Count == 0)
-                    continue;
-                var source = model.Materials[index];
-                if (source.HasGeneratedTexture)
-                {
-                    // Without its script the text is empty: see-through where the material blends or cuts.
-                    if (source.AlphaMode == 0)
-                        kind.Materials[index] = NewMaterial(Texture2D.whiteTexture, EmptyDisplayColour, 0f, false);
-                    continue;
-                }
-
-                var colour = new Color(source.Red, source.Green, source.Blue, source.Alpha);
-                if (!source.IsTransparent)
-                {
-                    kind.Materials[index] = NewMaterial(TextureFor(source.TexturePath), colour, source.AlphaMode == 1 ? 0.5f : 0f, false);
-                    SetTransparencyTexture(kind.Materials[index], source);
-                    continue;
-                }
-
-                // Mostly opaque materials such as a bus shelter with glass panes must hide what lies behind them, so
-                // their opaque texels write depth; only the rest blends. Plain glass has no opaque texels.
-                if (source.Alpha >= OpaqueAlpha)
-                {
-                    kind.Materials[index] = NewMaterial(TextureFor(source.TexturePath), colour, OpaqueAlpha, false);
-                    SetTransparencyTexture(kind.Materials[index], source);
-                }
-                kind.BlendedMaterials = kind.BlendedMaterials ?? new Material[model.Materials.Count];
-                kind.BlendedMaterials[index] = NewMaterial(TextureFor(source.TexturePath), colour, 0f, true);
-                kind.BlendedMaterials[index].SetFloat("_CutAbove", OpaqueAlpha);
-                SetTransparencyTexture(kind.BlendedMaterials[index], source);
-            }
-            mesh.RecalculateBounds();
-            owned.Add(mesh);
-            kind.Mesh = mesh;
         }
 
         /// <summary>With [matl_transmap] the opacity comes from that texture's alpha.</summary>
@@ -787,7 +864,8 @@ namespace OmsiMapEditor.World
                 material.SetFloat("_DepthWrite", 0f);
                 material.SetFloat("_Blended", 1f);
             }
-            owned.Add(material);
+            (transientData != null ? transientOwned : owned).Add(material);
+            buildingKind?.Resources.Add(material);
             return material;
         }
 
@@ -800,7 +878,10 @@ namespace OmsiMapEditor.World
             if (relativePath == null)
                 return Texture2D.whiteTexture;
             if (textures.TryGetValue(relativePath, out var existing))
+            {
+                RegisterKindTexture(relativePath);
                 return existing;
+            }
             TextureData data = null;
             if (transientData != null)
                 transientData.Textures.TryGetValue(relativePath, out data);
@@ -810,38 +891,65 @@ namespace OmsiMapEditor.World
                 return Texture2D.whiteTexture;
 
             Texture2D texture = null;
-            if (data.Compressed != null)
+            lock (data)
             {
-                var compressed = data.Compressed;
-                texture = new Texture2D(compressed.Width, compressed.Height,
-                    compressed.Format == OmsiBlockFormat.Dxt1 ? TextureFormat.DXT1 : TextureFormat.DXT5, compressed.LevelCount, false);
-                for (var level = 0; level < compressed.LevelCount; level++)
-                    texture.SetPixelData(compressed.Data, level, compressed.LevelOffset(level));
-                texture.Apply(false, true);
-            }
-            else if (data.Image != null)
-            {
-                texture = UploadImage(data.Image);
-            }
-            else if (data.Encoded != null)
-            {
-                texture = new Texture2D(2, 2, TextureFormat.RGBA32, true);
-                if (texture.LoadImage(data.Encoded, false))
+                if (data.Compressed != null)
                 {
-                    // LoadImage stores the image upright for Unity; turn it over to match the Direct3D coordinates.
-                    var pixels = texture.GetPixels32();
-                    var flipped = new Color32[pixels.Length];
-                    for (var row = 0; row < texture.height; row++)
-                        Array.Copy(pixels, row * texture.width, flipped, (texture.height - 1 - row) * texture.width, texture.width);
-                    texture.SetPixels32(flipped);
-                    texture.Apply(true, false);
-                    texture.Compress(false);
+                    using var scope = PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsTextureDds);
+                    var compressed = data.Compressed;
+                    texture = new Texture2D(compressed.Width, compressed.Height,
+                        compressed.Format == OmsiBlockFormat.Dxt1 ? TextureFormat.DXT1 : TextureFormat.DXT5, compressed.LevelCount, false);
+                    for (var level = 0; level < compressed.LevelCount; level++)
+                        texture.SetPixelData(compressed.Data, level, compressed.LevelOffset(level));
                     texture.Apply(false, true);
                 }
-                else
+                else if (data.Image != null)
                 {
-                    Destroy(texture);
-                    texture = null;
+                    using var scope = PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsTextureImage);
+                    texture = UploadImage(data.Image);
+                }
+                else if (data.Prepared != null)
+                {
+                    using var scope = PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsTexturePrepared);
+                    var image = data.Prepared;
+                    var format = image.Comp == StbImageSharp.ColorComponents.RedGreenBlue ? TextureFormat.RGB24 : TextureFormat.RGBA32;
+                    texture = new Texture2D(image.Width, image.Height, format, true);
+                    texture.SetPixelData(image.Data, 0);
+                    texture.Apply(true, false);
+                    if (image.Width % 4 == 0 && image.Height % 4 == 0)
+                        CompressObjectTexture(texture);
+                    texture.Apply(false, true);
+                    data.Prepared = null;
+                    stream?.ReleaseTextureBytes(image.Data.Length);
+                }
+                else if (data.Encoded != null)
+                {
+                    using var scope = PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsTextureEncoded);
+                    texture = new Texture2D(2, 2, TextureFormat.RGBA32, true);
+                    if (texture.LoadImage(data.Encoded, false))
+                    {
+                        // LoadImage stores the image upright for Unity; turn it over to match the Direct3D coordinates.
+                        var pixels = texture.GetPixels32();
+                        var flipped = new Color32[pixels.Length];
+                        for (var row = 0; row < texture.height; row++)
+                            Array.Copy(pixels, row * texture.width, flipped, (texture.height - 1 - row) * texture.width, texture.width);
+                        texture.SetPixels32(flipped);
+                        texture.Apply(true, false);
+                        CompressObjectTexture(texture);
+                        texture.Apply(false, true);
+                    }
+                    else
+                    {
+                        Destroy(texture);
+                        texture = null;
+                    }
+                }
+                if (transientData == null)
+                {
+                    data.Compressed = null;
+                    data.Image = null;
+                    data.Encoded = null;
+                    data.Prepared = null;
                 }
             }
             if (texture == null)
@@ -850,11 +958,157 @@ namespace OmsiMapEditor.World
             texture.wrapMode = TextureWrapMode.Repeat;
             texture.filterMode = FilterMode.Trilinear;
             texture.anisoLevel = 4;
-            owned.Add(texture);
+            (transientData != null ? transientOwned : owned).Add(texture);
             textures[relativePath] = texture;
             if (transientData != null)
                 transientTextures.Add(relativePath);
+            else
+            {
+                var bytes = EstimateTextureBytes(texture);
+                textureBytes[relativePath] = bytes;
+                totalTextureBytes += bytes;
+                RegisterKindTexture(relativePath);
+            }
             return texture;
+        }
+
+        private void RegisterKindTexture(string relativePath)
+        {
+            if (buildingKind == null || relativePath == null)
+                return;
+            if (buildingKind.TexturePaths.Add(relativePath))
+            {
+                textureRefCounts.TryGetValue(relativePath, out var count);
+                textureRefCounts[relativePath] = count + 1;
+            }
+        }
+
+        private static long EstimateTextureBytes(Texture2D texture)
+        {
+            if (texture == null)
+                return 0;
+            var pixels = (long)texture.width * texture.height;
+            double bytesPerPixel;
+            switch (texture.format)
+            {
+                case TextureFormat.DXT1:
+                case TextureFormat.DXT1Crunched:
+                    bytesPerPixel = 0.5;
+                    break;
+                case TextureFormat.DXT5:
+                case TextureFormat.DXT5Crunched:
+                    bytesPerPixel = 1.0;
+                    break;
+                case TextureFormat.RGB24:
+                    bytesPerPixel = 3.0;
+                    break;
+                case TextureFormat.R8:
+                    bytesPerPixel = 1.0;
+                    break;
+                default:
+                    bytesPerPixel = 4.0;
+                    break;
+            }
+            var baseBytes = (long)(pixels * bytesPerPixel);
+            return texture.mipmapCount > 1 ? (baseBytes * 4) / 3 : baseBytes;
+        }
+
+        private bool IsActivelyPreviewed(string assetPath)
+        {
+            if (string.IsNullOrEmpty(assetPath))
+                return false;
+            if (string.Equals(previewAsset, assetPath, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(rowPreviewAsset, assetPath, StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (groupPreview != null)
+                foreach (var item in groupPreview)
+                    if (string.Equals(item.Asset, assetPath, StringComparison.OrdinalIgnoreCase))
+                        return true;
+            return false;
+        }
+
+        private void UnloadUnusedPreviewKind(string assetPath)
+        {
+            if (string.IsNullOrEmpty(assetPath) || stream != null || loading != null || pending != null)
+                return;
+            if (!IsActivelyPreviewed(assetPath) && kinds.TryGetValue(assetPath, out var kind) && kind.Segments.Count == 0)
+                UnloadKind(kind);
+        }
+
+        private void EvictUnusedKinds()
+        {
+            var targetBytes = (MaximumObjectTextureBytes * 3) / 4;
+            var candidates = new List<KindData>();
+            foreach (var kind in kinds.Values)
+                if (kind.InstanceCount == 0 && !IsActivelyPreviewed(kind.AssetPath))
+                    candidates.Add(kind);
+            candidates.Sort((first, second) => first.LastUsedTime.CompareTo(second.LastUsedTime));
+            var unloaded = false;
+            foreach (var candidate in candidates)
+            {
+                if (totalTextureBytes <= targetBytes)
+                    break;
+                UnloadKind(candidate);
+                unloaded = true;
+            }
+            if (unloaded)
+                placementsDirty = true;
+        }
+
+        private void UnloadKind(KindData kind)
+        {
+            if (kind == null)
+                return;
+            kinds.Remove(kind.AssetPath);
+            requestedKinds.Remove(kind.AssetPath);
+            addedKinds.Remove(kind.AssetPath);
+            drawOrder.Remove(kind);
+            foreach (var resource in kind.Resources)
+            {
+                if (resource == null)
+                    continue;
+                owned.Remove(resource);
+                Destroy(resource);
+            }
+            kind.Resources.Clear();
+            foreach (var path in kind.TexturePaths)
+            {
+                if (!textureRefCounts.TryGetValue(path, out var count))
+                    continue;
+                if (count > 1)
+                {
+                    textureRefCounts[path] = count - 1;
+                    continue;
+                }
+                textureRefCounts.Remove(path);
+                if (textureBytes.TryGetValue(path, out var bytes))
+                {
+                    totalTextureBytes = Math.Max(0L, totalTextureBytes - bytes);
+                    textureBytes.Remove(path);
+                }
+                if (textures.TryGetValue(path, out var texture))
+                {
+                    textures.Remove(path);
+                    if (texture != null)
+                    {
+                        owned.Remove(texture);
+                        Destroy(texture);
+                    }
+                }
+            }
+            kind.TexturePaths.Clear();
+            kind.Mesh = null;
+            kind.Materials = null;
+            kind.BlendedMaterials = null;
+            kind.CrossMaterial = null;
+            kind.CrossMaterials = null;
+            kind.InstanceCount = 0;
+            foreach (var segment in kind.Segments)
+            {
+                segment.Owner.Stale = true;
+                segment.Owner.MissingKinds.Add(kind.AssetPath);
+            }
+            kind.Segments.Clear();
         }
 
         /// <summary>RGBA without transparency becomes DXT1, with transparency DXT5; both a quarter or less of the size.</summary>
@@ -897,9 +1151,15 @@ namespace OmsiMapEditor.World
             }
             texture.Apply(true, false);
             if (image.Width % 4 == 0 && image.Height % 4 == 0)
-                texture.Compress(false);
+                CompressObjectTexture(texture);
             texture.Apply(false, true);
             return texture;
+        }
+
+        private static void CompressObjectTexture(Texture2D texture)
+        {
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsTextureCompress))
+                texture.Compress(false);
         }
 
         /// <summary>
@@ -1219,11 +1479,14 @@ namespace OmsiMapEditor.World
         /// <param name="height">The absolute height it snapped to, such as a junction on a road; null stands it on the terrain.</param>
         public void SetPlacementPreview(string assetPath, Vector2? mapPosition, double headingDegrees, double? height = null)
         {
+            var previous = previewAsset;
             // The kind is read as soon as placement starts, before the pointer reaches the map.
             previewAsset = assetPath;
             previewPosition = mapPosition;
             previewHeading = headingDegrees;
             previewHeight = height;
+            if (!string.Equals(previous, assetPath, StringComparison.OrdinalIgnoreCase))
+                UnloadUnusedPreviewKind(previous);
         }
 
         /// <summary>Shows a group of objects about to be put down, as pasted from the clipboard; null hides it.</summary>
@@ -1238,10 +1501,13 @@ namespace OmsiMapEditor.World
         /// </summary>
         public void SetRowPreview(string assetPath, IEnumerable<OmsiPlacedAttachment> objects)
         {
+            var previous = rowPreviewAsset;
             rowPreviewAsset = assetPath;
             rowPreview.Clear();
             if (assetPath != null && objects != null)
                 rowPreview.AddRange(objects);
+            if (!string.Equals(previous, assetPath, StringComparison.OrdinalIgnoreCase))
+                UnloadUnusedPreviewKind(previous);
         }
 
         /// <summary>

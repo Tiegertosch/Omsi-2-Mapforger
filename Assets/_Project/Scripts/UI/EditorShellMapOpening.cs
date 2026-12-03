@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
+using OmsiMapEditor.Core;
 using OmsiMapEditor.Core.Localization;
 using OmsiMapEditor.OMSI;
 using UnityEngine;
@@ -64,6 +65,7 @@ namespace OmsiMapEditor.UI
             // Label lines typed in the open map are written before the new map is read (the same workspace may be opened again).
             FlushLabelEdits();
             var generation = ++mapOpeningGeneration;
+            var started = PerformanceProfiler.Active.IsEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             var task = Task.Run(() => ReadMap(globalConfigPath, projectFilePath));
             mapOpening = task;
             welcomeScreen?.SetEnabled(false);
@@ -74,10 +76,10 @@ namespace OmsiMapEditor.UI
                 ? Path.GetFileName(Path.GetDirectoryName(Path.GetFullPath(globalConfigPath)))
                 : projectName;
             SetStatusT("map.status.opening", ("name", name));
-            StartCoroutine(FinishOpening(task, generation, projectName, failure, opened));
+            StartCoroutine(FinishOpening(task, generation, projectName, name, started, failure, opened));
         }
 
-        private IEnumerator FinishOpening(Task<MapReading> task, int generation, string projectName, string failure, Action opened)
+        private IEnumerator FinishOpening(Task<MapReading> task, int generation, string projectName, string displayName, long started, string failure, Action opened)
         {
             while (!task.IsCompleted)
                 yield return null;
@@ -98,6 +100,14 @@ namespace OmsiMapEditor.UI
             try
             {
                 ShowMap(task.Result, projectName, false);
+                if (started != 0)
+                {
+                    var elapsedMs = (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                    var detail = currentSummary != null
+                        ? displayName + " (" + currentSummary.Tiles.Count + " tiles)"
+                        : displayName;
+                    PerformanceProfiler.Active.RecordEvent("OpenMap", elapsedMs, detail);
+                }
                 opened?.Invoke();
             }
             catch (Exception exception)
