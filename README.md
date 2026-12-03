@@ -45,6 +45,8 @@ Paint the ground textures of a map with the terrain brush: choose one of the map
 
 ## Current status
 
+- **Tile visibility:** In **Settings > General**, choose how many tiles the 3D view draws around its focus: 3, 5, 7 (the default), 10, 15, or Unlimited. The top-down view stays unlimited unless you turn on **Limit tiles in top-down view**. The settings take effect immediately and don’t change the map.
+
 - **Native Linux x64:** The file picker matches supported file types regardless of case, and map imports can resolve differently cased tile, model, spline and texture paths. Linux and Windows builds and smoke tests for this patch are pending because Unity is unavailable in the local test environment. No Linux release artifact has been published for this patch.
 
 - **Interface rework complete:** The interface rework is finished, with unified dialogs and cleaner bars and menus.
