@@ -303,6 +303,7 @@ namespace OmsiMapEditor.World
         /// </summary>
         public void RefreshPlacements()
         {
+            recordsDirty = true;
             placementsDirty = true;
         }
 

@@ -139,7 +139,9 @@ namespace OmsiMapEditor.World
 
         // Objects along splines by tile, laid out again only when splines or rows changed.
         private Dictionary<OmsiTileSummary, List<KeyValuePair<string, OmsiPlacedAttachment>>> rowsByTile;
+        private readonly HashSet<string> rowKinds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private Snapshot rowRecords = new Snapshot();
+        private bool recordsDirty = true;
 
         // Kinds uploaded and terrain read again since the last update; the tiles that wait for them are built again.
         private readonly HashSet<string> addedKinds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -170,8 +172,10 @@ namespace OmsiMapEditor.World
             previewFrames.Clear();
             tilePlacements.Clear();
             rowsByTile = null;
+            rowKinds.Clear();
             rowFirsts = null;
             rowRecords = new Snapshot();
+            recordsDirty = true;
             addedKinds.Clear();
             changedGround.Clear();
             instanceOf.Clear();
@@ -188,7 +192,9 @@ namespace OmsiMapEditor.World
             {
                 kindOfText.Clear();
                 unrequestedKinds.Clear();
-                var rowsLaid = LayRows();
+                var checkRecords = recordsDirty || rowsByTile == null;
+                recordsDirty = false;
+                var rowsLaid = checkRecords && LayRows();
 
                 // Records leave instanceOf before any tile adds its own, as an object may have moved between two changed tiles.
                 placementPass++;
@@ -198,17 +204,18 @@ namespace OmsiMapEditor.World
                     if (!tilePlacements.TryGetValue(tile, out var placements))
                         tilePlacements[tile] = placements = new TilePlacements { Tile = tile };
                     placements.Pass = placementPass;
-                    List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>> firsts = null;
-                    rowFirsts?.TryGetValue(tile, out firsts);
                     if (!placements.Stale && !WaitsFor(placements))
                     {
+                        if (!checkRecords)
+                            continue;
+                        List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>> firsts = null;
+                        rowFirsts?.TryGetValue(tile, out firsts);
                         placements.Records.Begin(false);
                         DescribeTile(placements.Records, tile, firsts);
                         if (placements.Records.End())
                             continue;
                     }
-                    foreach (var item in placements.Placed)
-                        instanceOf.Remove(item);
+                    placements.Stale = true;
                     rebuild.Add(placements);
                 }
                 goneTiles.Clear();
@@ -224,21 +231,72 @@ namespace OmsiMapEditor.World
                     tilePlacements.Remove(tile);
                 }
 
-                foreach (var placements in rebuild)
+                var budgetRebuilds = stream != null && !checkRecords && rebuild.Count > 1;
+                var rebuiltCount = 0;
+                if (budgetRebuilds)
                 {
-                    List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>> firsts = null;
-                    rowFirsts?.TryGetValue(placements.Tile, out firsts);
-                    BuildTile(placements, firsts);
-                    placements.Records.Begin(true);
-                    DescribeTile(placements.Records, placements.Tile, firsts);
-                    placements.Records.End();
+                    // Update tiles currently in view before off-screen tiles.
+                    var visibleEnd = 0;
+                    for (var index = 0; index < rebuild.Count; index++)
+                    {
+                        if (!rebuild[index].Visible)
+                            continue;
+                        if (index != visibleEnd)
+                        {
+                            var swap = rebuild[visibleEnd];
+                            rebuild[visibleEnd] = rebuild[index];
+                            rebuild[index] = swap;
+                        }
+                        visibleEnd++;
+                    }
+                    var watch = System.Diagnostics.Stopwatch.StartNew();
+                    for (var index = 0; index < rebuild.Count; index++)
+                    {
+                        if (rebuiltCount > 0 && watch.Elapsed.TotalMilliseconds >= UploadBudgetMilliseconds)
+                            break;
+                        var placements = rebuild[index];
+                        foreach (var item in placements.Placed)
+                            instanceOf.Remove(item);
+                        List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>> firsts = null;
+                        rowFirsts?.TryGetValue(placements.Tile, out firsts);
+                        BuildTile(placements, firsts);
+                        placements.Records.Begin(true);
+                        DescribeTile(placements.Records, placements.Tile, firsts);
+                        placements.Records.End();
+                        rebuiltCount++;
+                    }
+                    if (rebuiltCount < rebuild.Count)
+                        placementsDirty = true;
                 }
-                if (rebuild.Count > 0 || goneTiles.Count > 0)
+                else
+                {
+                    foreach (var placements in rebuild)
+                        foreach (var item in placements.Placed)
+                            instanceOf.Remove(item);
+                    foreach (var placements in rebuild)
+                    {
+                        List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>> firsts = null;
+                        rowFirsts?.TryGetValue(placements.Tile, out firsts);
+                        BuildTile(placements, firsts);
+                        placements.Records.Begin(true);
+                        DescribeTile(placements.Records, placements.Tile, firsts);
+                        placements.Records.End();
+                    }
+                    rebuiltCount = rebuild.Count;
+                }
+                if (rebuiltCount > 0 || goneTiles.Count > 0)
                     RestorePlacementPreviews();
-                var rowsBuilt = rowsLaid || addedKinds.Count > 0;
+                var rowsBuilt = rowsLaid;
+                if (!rowsBuilt && addedKinds.Count > 0 && rowKinds.Count > 0)
+                    foreach (var added in addedKinds)
+                        if (rowKinds.Contains(added))
+                        {
+                            rowsBuilt = true;
+                            break;
+                        }
                 if (rowsBuilt)
                     BuildRows();
-                if (rebuild.Count > 0 || goneTiles.Count > 0 || rowsBuilt)
+                if (rebuiltCount > 0 || goneTiles.Count > 0 || rowsBuilt)
                     Assemble();
                 addedKinds.Clear();
                 changedGround.Clear();
@@ -403,6 +461,7 @@ namespace OmsiMapEditor.World
                     return false;
             }
             rowsByTile = new Dictionary<OmsiTileSummary, List<KeyValuePair<string, OmsiPlacedAttachment>>>();
+            rowKinds.Clear();
             rowFirsts = new Dictionary<OmsiTileSummary, List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>>>();
             var layout = new OmsiSplineAttachmentLayout(summary);
             foreach (var tile in summary.Tiles)
@@ -411,6 +470,7 @@ namespace OmsiMapEditor.World
                     var placedRow = layout.Place(tile, row);
                     if (placedRow.Count > 0)
                     {
+                        rowKinds.Add(row.AssetPath);
                         if (!rowsByTile.TryGetValue(tile, out var rows))
                             rowsByTile[tile] = rows = new List<KeyValuePair<string, OmsiPlacedAttachment>>();
                         foreach (var placed in placedRow)
