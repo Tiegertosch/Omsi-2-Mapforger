@@ -135,6 +135,7 @@ namespace OmsiMapEditor.World
             meshRenderer.lightProbeUsage = LightProbeUsage.Off;
             meshRenderer.reflectionProbeUsage = ReflectionProbeUsage.Off;
             contourSurfaces[state.Key] = meshRenderer;
+            surface.SetActive(IsTileVisible(state.X, state.Y));
         }
 
         private void ClearContours()
