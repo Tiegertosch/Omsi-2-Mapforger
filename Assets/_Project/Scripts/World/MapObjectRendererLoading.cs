@@ -22,6 +22,7 @@ namespace OmsiMapEditor.World
     public sealed partial class MapObjectRenderer
     {
         private const int ReadWorkers = 8;
+        private const int MaxInFlightKinds = 24;
 
         /// <summary>Placements are updated at most this often while kinds arrive.</summary>
         private const float StreamPlacementSeconds = 0.5f;
@@ -45,6 +46,7 @@ namespace OmsiMapEditor.World
             public float ViewY;
 
             public readonly ConcurrentQueue<KindData> Finished = new ConcurrentQueue<KindData>();
+            public readonly SemaphoreSlim Budget = new SemaphoreSlim(MaxInFlightKinds, MaxInFlightKinds);
             public readonly ConcurrentDictionary<string, Lazy<TextureData>> Textures =
                 new ConcurrentDictionary<string, Lazy<TextureData>>(StringComparer.OrdinalIgnoreCase);
             public readonly List<string> Problems = new List<string>();
@@ -119,12 +121,36 @@ namespace OmsiMapEditor.World
                         reading.Problems.Add(problem);
                 return data;
             })).Value;
-            string assetPath;
-            while (!reading.Cancel.IsCancellationRequested && (assetPath = NearestWaiting(reading)) != null)
+            while (!reading.Cancel.IsCancellationRequested)
             {
-                var kind = ReadKind(catalog, assetPath, texture);
+                try
+                {
+                    reading.Budget.Wait(reading.Cancel.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                var assetPath = NearestWaiting(reading);
+                if (assetPath == null)
+                {
+                    reading.Budget.Release();
+                    break;
+                }
+                KindData kind;
+                try
+                {
+                    kind = ReadKind(catalog, assetPath, texture);
+                }
+                catch
+                {
+                    reading.Budget.Release();
+                    throw;
+                }
                 if (kind != null)
                     reading.Finished.Enqueue(kind);
+                else
+                    reading.Budget.Release();
             }
             lock (reading.Problems)
                 reading.Problems.AddRange(catalog.Problems);
@@ -200,6 +226,7 @@ namespace OmsiMapEditor.World
                 BuildKind(kind);
                 AddKind(kind);
                 reading.Kinds++;
+                reading.Budget.Release();
             }
             streamUploads.RemoveRange(0, uploaded);
 
@@ -261,16 +288,27 @@ namespace OmsiMapEditor.World
             }
             foreach (var kind in drawOrder)
             {
+                kind.Resources.RemoveAll(item => item is Material material && renewed.ContainsKey(material));
                 if (kind.Materials != null)
                     for (var index = 0; index < kind.Materials.Length; index++)
+                    {
                         kind.Materials[index] = Renew(kind.Materials[index]);
+                        if (kind.Materials[index] != null && !kind.Resources.Contains(kind.Materials[index]))
+                            kind.Resources.Add(kind.Materials[index]);
+                    }
                 if (kind.BlendedMaterials != null)
                     for (var index = 0; index < kind.BlendedMaterials.Length; index++)
+                    {
                         kind.BlendedMaterials[index] = Renew(kind.BlendedMaterials[index]);
+                        if (kind.BlendedMaterials[index] != null && !kind.Resources.Contains(kind.BlendedMaterials[index]))
+                            kind.Resources.Add(kind.BlendedMaterials[index]);
+                    }
                 if (kind.CrossMaterial != null)
                 {
                     kind.CrossMaterial = Renew(kind.CrossMaterial);
                     kind.CrossMaterials = new[] { kind.CrossMaterial };
+                    if (!kind.Resources.Contains(kind.CrossMaterial))
+                        kind.Resources.Add(kind.CrossMaterial);
                 }
                 kind.MadeAs = ++kindsMade;
             }

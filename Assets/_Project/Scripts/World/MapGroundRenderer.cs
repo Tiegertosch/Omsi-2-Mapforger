@@ -49,6 +49,9 @@ namespace OmsiMapEditor.World
         /// <summary>Tiles a decode task reads at once, so nearby tiles show their masks soon.</summary>
         private const int MaskTilesPerTask = 12;
 
+        /// <summary>Ground and spline textures are capped to this edge length and compressed before staying in VRAM.</summary>
+        private const int MaximumTextureSize = 1024;
+
         private sealed class LayerData
         {
             public OmsiGroundTexture Definition;
@@ -1239,7 +1242,7 @@ namespace OmsiMapEditor.World
                     return result;
                 }
                 var bytes = File.ReadAllBytes(path);
-                if (OmsiImageReader.TryDecode(bytes, out var image))
+                if (OmsiImageReader.TryDecode(bytes, MaximumTextureSize, out var image))
                     result.Image = image;
                 else
                     result.Encoded = bytes;
@@ -1266,7 +1269,7 @@ namespace OmsiMapEditor.World
                 var path = OmsiRelativePath.ResolveExistingFile(installationRoot, relativePath);
                 if (path == null)
                     problems.Add(relativePath + " not found");
-                else if (!OmsiImageReader.TryDecode(File.ReadAllBytes(path), out image))
+                else if (!OmsiImageReader.TryDecode(File.ReadAllBytes(path), MaximumTextureSize, out image))
                     problems.Add(relativePath + " has an unsupported format");
             }
             catch (Exception exception) when (exception is IOException || exception is InvalidDataException ||
@@ -1874,11 +1877,15 @@ namespace OmsiMapEditor.World
                 return Texture2D.grayTexture;
 
             var encoded = new Texture2D(2, 2, TextureFormat.RGBA32, true) { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear, anisoLevel = 4 };
-            if (!encoded.LoadImage(texture.Encoded, true))
+            if (!encoded.LoadImage(texture.Encoded, false))
             {
                 Destroy(encoded);
                 return Texture2D.grayTexture;
             }
+            encoded.Apply(true, false);
+            if (encoded.width % 4 == 0 && encoded.height % 4 == 0)
+                encoded.Compress(false);
+            encoded.Apply(false, true);
             owned.Add(encoded);
             return encoded;
         }
@@ -1967,19 +1974,67 @@ namespace OmsiMapEditor.World
             if (shared != null && shared.TryGetValue(image, out var existing))
                 return existing;
 
-            var format = image.Channels == 1 ? TextureFormat.R8 : TextureFormat.RGBA32;
+            TextureFormat format;
+            byte[] flipped;
+            if (image.Channels == 1)
+            {
+                format = TextureFormat.R8;
+                var rowBytes = image.Width;
+                flipped = new byte[image.Pixels.Length];
+                for (var row = 0; row < image.Height; row++)
+                    Buffer.BlockCopy(image.Pixels, row * rowBytes, flipped, (image.Height - 1 - row) * rowBytes, rowBytes);
+            }
+            else
+            {
+                var opaque = true;
+                for (var index = 3; index < image.Pixels.Length && opaque; index += 4)
+                    opaque = image.Pixels[index] == 255;
+
+                if (opaque)
+                {
+                    format = TextureFormat.RGB24;
+                    var width = image.Width;
+                    flipped = new byte[width * image.Height * 3];
+                    for (var row = 0; row < image.Height; row++)
+                    {
+                        var sourceRow = row * width * 4;
+                        var targetRow = (image.Height - 1 - row) * width * 3;
+                        for (var x = 0; x < width; x++)
+                        {
+                            var source = sourceRow + x * 4;
+                            var target = targetRow + x * 3;
+                            flipped[target] = image.Pixels[source];
+                            flipped[target + 1] = image.Pixels[source + 1];
+                            flipped[target + 2] = image.Pixels[source + 2];
+                        }
+                    }
+                }
+                else
+                {
+                    format = TextureFormat.RGBA32;
+                    var rowBytes = image.Width * 4;
+                    flipped = new byte[image.Pixels.Length];
+                    for (var row = 0; row < image.Height; row++)
+                        Buffer.BlockCopy(image.Pixels, row * rowBytes, flipped, (image.Height - 1 - row) * rowBytes, rowBytes);
+                }
+            }
             var texture = new Texture2D(image.Width, image.Height, format, true)
             {
                 wrapMode = wrap,
                 filterMode = FilterMode.Trilinear,
                 anisoLevel = 4
             };
-            var rowBytes = image.Width * image.Channels;
-            var flipped = new byte[image.Pixels.Length];
-            for (var row = 0; row < image.Height; row++)
-                Buffer.BlockCopy(image.Pixels, row * rowBytes, flipped, (image.Height - 1 - row) * rowBytes, rowBytes);
             texture.SetPixelData(flipped, 0);
-            texture.Apply(true, true);
+            if (image.Channels == 4 && image.Width % 4 == 0 && image.Height % 4 == 0)
+            {
+                texture.Apply(true, false);
+                texture.Compress(false);
+                texture.Apply(false, true);
+            }
+            else
+            {
+                texture.Apply(true, true);
+            }
             owned.Add(texture);
             if (shared != null)
                 shared[image] = texture;

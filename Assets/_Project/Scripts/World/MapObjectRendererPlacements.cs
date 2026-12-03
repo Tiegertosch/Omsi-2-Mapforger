@@ -431,17 +431,19 @@ namespace OmsiMapEditor.World
         }
 
         /// <summary>The kind drawn for a path, or null; a kind not read yet is noted for the tile and read later.</summary>
-        private KindData KindOf(string assetPath, HashSet<string> missingKinds)
+        private KindData KindOf(string assetPath, HashSet<string> missingKinds, bool requestIfMissing = true)
         {
             if (!kindOfText.TryGetValue(assetPath, out var kind))
             {
                 kinds.TryGetValue(assetPath, out kind);
                 kindOfText[assetPath] = kind;
-                if (kind == null && !requestedKinds.Contains(assetPath))
-                    unrequestedKinds.Add(assetPath);
             }
             if (kind == null)
+            {
+                if (requestIfMissing && !requestedKinds.Contains(assetPath))
+                    unrequestedKinds.Add(assetPath);
                 missingKinds?.Add(assetPath);
+            }
             return kind;
         }
 
@@ -467,9 +469,10 @@ namespace OmsiMapEditor.World
             placements.Stale = false;
             segmentOf.Clear();
             framesById.Clear();
+            var inWindow = visibilityWindow.ContainsTile(tile.X, tile.Y);
             foreach (var item in tile.Objects)
             {
-                var kind = KindOf(item.AssetPath, placements.MissingKinds);
+                var kind = KindOf(item.AssetPath, placements.MissingKinds, inWindow);
                 if (kind == null || kind.Mesh == null)
                     continue;
                 var frame = PlacementFrame(kind.Model, tile, item.LocalX, item.LocalY, item.Height, item.HeadingDegrees,
@@ -489,7 +492,7 @@ namespace OmsiMapEditor.World
             if (firsts != null)
                 foreach (var first in firsts)
                 {
-                    var rowKind = KindOf(first.Value.Key, placements.MissingKinds);
+                    var rowKind = KindOf(first.Value.Key, placements.MissingKinds, inWindow);
                     if (rowKind == null || rowKind.Mesh == null)
                         continue;
                     var placed = first.Value.Value;
@@ -503,7 +506,7 @@ namespace OmsiMapEditor.World
             // attached parent is placed before its children.
             foreach (var attached in tile.AttachedObjects)
             {
-                var kind = KindOf(attached.AssetPath, placements.MissingKinds);
+                var kind = KindOf(attached.AssetPath, placements.MissingKinds, inWindow);
                 if (!framesById.TryGetValue(attached.ParentId, out var parent) || attached.AttachPointIndex < 0 ||
                     attached.AttachPointIndex >= parent.Value.AttachPoints.Count || kind == null || kind.Mesh == null)
                     continue;
@@ -528,9 +531,10 @@ namespace OmsiMapEditor.World
                 if (!tilePlacements.TryGetValue(pair.Key, out var placements))
                     continue;
                 segmentOf.Clear();
+                var inWindow = visibilityWindow.ContainsTile(pair.Key.X, pair.Key.Y);
                 foreach (var row in pair.Value)
                 {
-                    var kind = KindOf(row.Key, null);
+                    var kind = KindOf(row.Key, placements.MissingKinds, inWindow);
                     if (kind == null || kind.Mesh == null)
                         continue;
                     var placed = row.Value;
@@ -643,6 +647,11 @@ namespace OmsiMapEditor.World
                     if (visible == placements.Visible)
                         continue;
                     placements.Visible = visible;
+                    if (visible && placements.MissingKinds.Count > 0)
+                    {
+                        placements.Stale = true;
+                        placementsDirty = true;
+                    }
                     foreach (var segment in placements.Objects)
                         segment.Kind.Dirty = true;
                     foreach (var segment in placements.Rows)

@@ -24,12 +24,13 @@ namespace OmsiMapEditor.World
         public const int PreviewHeight = 96;
 
         private const int PreviewsPerFrame = 2;
-        private const int PreviewKindsPerRead = 24;
+        private const int PreviewKindsPerRead = 4;
+        private const int PreviewTextureSize = 256;
         private const float PreviewElevation = 30f;
         private const float PreviewAzimuth = 225f;
 
         /// <summary>This many images stay in memory besides those in use; older ones are read from their files again.</summary>
-        private const int PreviewImagesKept = 1500;
+        private const int PreviewImagesKept = 400;
 
         /// <summary>Models read for their previews alone; they never join the kinds of the map.</summary>
         private sealed class PreviewBatch
@@ -48,9 +49,10 @@ namespace OmsiMapEditor.World
         private PreviewBatch previewBatch;
         private RenderTexture previewTarget;
 
-        // While a model is built for its preview alone: where its textures come from and which of them were uploaded for it.
+        // While a model is built for its preview alone: where its textures come from and which of them and Unity objects were created for it.
         private LoadData transientData;
         private readonly List<string> transientTextures = new List<string>();
+        private readonly List<UnityEngine.Object> transientOwned = new List<UnityEngine.Object>();
 
         // Requests of one frame go to the front of the queue in their order, so the tiles shown last are drawn first.
         private int previewRequestFrame = -1;
@@ -132,6 +134,18 @@ namespace OmsiMapEditor.World
                     Debug.LogWarning("Object previews: " + batch.Data.Problems.Count + " problem(s)\n" + string.Join("\n", batch.Data.Problems));
             }
 
+            if (PreviewInUse != null)
+            {
+                for (var index = previewQueue.Count - 1; index >= 0; index--)
+                {
+                    var queued = previewQueue[index];
+                    if (PreviewInUse(queued) || (batch != null && batch.Waiting.Contains(queued)))
+                        continue;
+                    previewQueue.RemoveAt(index);
+                    previewWanted.Remove(queued);
+                }
+            }
+
             var idle = loading == null && pending == null && stream == null;
             var drawn = 0;
             List<string> missing = null;
@@ -166,7 +180,10 @@ namespace OmsiMapEditor.World
                 }
             }
             if (batch != null && batch.Data != null && batch.Waiting.Count == 0)
+            {
+                batch.Data.Textures.Clear();
                 previewBatch = null;
+            }
             if (missing == null)
                 return;
 
@@ -176,7 +193,7 @@ namespace OmsiMapEditor.World
             next.Reading = Task.Run(() =>
             {
                 var data = new LoadData();
-                ReadKinds(missing, root, data);
+                ReadKinds(missing, root, data, PreviewTextureSize);
                 return data;
             });
             previewBatch = next;
@@ -188,7 +205,6 @@ namespace OmsiMapEditor.World
         /// </summary>
         private Texture2D Preview(KindData kind, LoadData transient)
         {
-            var ownedBefore = owned.Count;
             Texture2D image = null;
             try
             {
@@ -196,6 +212,7 @@ namespace OmsiMapEditor.World
                 {
                     transientData = transient;
                     transientTextures.Clear();
+                    transientOwned.Clear();
                     BuildKind(kind);
                 }
                 image = DrawPreview(kind);
@@ -212,9 +229,9 @@ namespace OmsiMapEditor.World
                 transientData = null;
                 if (transient != null)
                 {
-                    for (var index = owned.Count - 1; index >= ownedBefore; index--)
-                        Destroy(owned[index]);
-                    owned.RemoveRange(ownedBefore, owned.Count - ownedBefore);
+                    for (var index = transientOwned.Count - 1; index >= 0; index--)
+                        Destroy(transientOwned[index]);
+                    transientOwned.Clear();
                     foreach (var path in transientTextures)
                         textures.Remove(path);
                     transientTextures.Clear();
@@ -418,6 +435,10 @@ namespace OmsiMapEditor.World
             previewBatch = null;
             previewQueue.Clear();
             previewWanted.Clear();
+            for (var index = transientOwned.Count - 1; index >= 0; index--)
+                Destroy(transientOwned[index]);
+            transientOwned.Clear();
+            transientTextures.Clear();
             if (previewTarget != null)
             {
                 previewTarget.Release();
