@@ -59,6 +59,7 @@ namespace OmsiMapEditor.World
             public OmsiCompressedImage Compressed;
             public OmsiImage Image;
             public byte[] Encoded;
+            public StbImageSharp.ImageResult Prepared;
         }
 
         private sealed class KindData
@@ -387,7 +388,8 @@ namespace OmsiMapEditor.World
                     UpdatePlacements();
                     lastPlacementSeconds = Time.realtimeSinceStartup - started;
                 }
-                UpdatePreviews();
+                using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsPreviewUpdate))
+                    UpdatePreviews();
             }
         }
 
@@ -660,7 +662,7 @@ namespace OmsiMapEditor.World
             var data = pending;
             pending = null;
             placementsDirty = true;
-            ModelsChanged?.Invoke();
+            NotifyModelsChanged();
             if (data.Problems.Count > 0)
                 Debug.LogWarning("Object models: " + data.Problems.Count + " problem(s)\n" + string.Join("\n", data.Problems));
         }
@@ -686,8 +688,15 @@ namespace OmsiMapEditor.World
             addedKinds.Add(kind.AssetPath);
         }
 
+        private void NotifyModelsChanged()
+        {
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsModelFlags))
+                ModelsChanged?.Invoke();
+        }
+
         private void BuildKind(KindData kind)
         {
+            using var scope = PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsBuildKind);
             if (template == null)
                 return;
             var model = kind.Model;
@@ -821,6 +830,7 @@ namespace OmsiMapEditor.World
             Texture2D texture = null;
             if (data.Compressed != null)
             {
+                using var scope = PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsTextureDds);
                 var compressed = data.Compressed;
                 texture = new Texture2D(compressed.Width, compressed.Height,
                     compressed.Format == OmsiBlockFormat.Dxt1 ? TextureFormat.DXT1 : TextureFormat.DXT5, compressed.LevelCount, false);
@@ -830,10 +840,26 @@ namespace OmsiMapEditor.World
             }
             else if (data.Image != null)
             {
+                using var scope = PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsTextureImage);
                 texture = UploadImage(data.Image);
+            }
+            else if (data.Prepared != null)
+            {
+                using var scope = PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsTexturePrepared);
+                var image = data.Prepared;
+                var format = image.Comp == StbImageSharp.ColorComponents.RedGreenBlue ? TextureFormat.RGB24 : TextureFormat.RGBA32;
+                texture = new Texture2D(image.Width, image.Height, format, true);
+                texture.SetPixelData(image.Data, 0);
+                texture.Apply(true, false);
+                if (image.Width % 4 == 0 && image.Height % 4 == 0)
+                    CompressObjectTexture(texture);
+                texture.Apply(false, true);
+                data.Prepared = null;
+                stream.ReleaseTextureBytes(image.Data.Length);
             }
             else if (data.Encoded != null)
             {
+                using var scope = PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsTextureEncoded);
                 texture = new Texture2D(2, 2, TextureFormat.RGBA32, true);
                 if (texture.LoadImage(data.Encoded, false))
                 {
@@ -844,7 +870,7 @@ namespace OmsiMapEditor.World
                         Array.Copy(pixels, row * texture.width, flipped, (texture.height - 1 - row) * texture.width, texture.width);
                     texture.SetPixels32(flipped);
                     texture.Apply(true, false);
-                    texture.Compress(false);
+                    CompressObjectTexture(texture);
                     texture.Apply(false, true);
                 }
                 else
@@ -906,9 +932,15 @@ namespace OmsiMapEditor.World
             }
             texture.Apply(true, false);
             if (image.Width % 4 == 0 && image.Height % 4 == 0)
-                texture.Compress(false);
+                CompressObjectTexture(texture);
             texture.Apply(false, true);
             return texture;
+        }
+
+        private static void CompressObjectTexture(Texture2D texture)
+        {
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsTextureCompress))
+                texture.Compress(false);
         }
 
         /// <summary>

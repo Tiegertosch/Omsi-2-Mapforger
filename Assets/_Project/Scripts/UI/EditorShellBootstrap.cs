@@ -871,20 +871,30 @@ namespace OmsiMapEditor.UI
             {
                 if (benchmarkFrames != null && Time.frameCount > benchmarkOpenFrame)
                     benchmarkFrames.Add(Time.unscaledDeltaTime * 1000.0);
-                TickTopology();
-                EnforceTypePick();
-                KeepInterfaceScaleForWindow();
-                RefreshToolHint();
-                ReloadAfterPendingRollBack();
+                using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ShellToolUpdate))
+                {
+                    TickTopology();
+                    EnforceTypePick();
+                    KeepInterfaceScaleForWindow();
+                    RefreshToolHint();
+                    ReloadAfterPendingRollBack();
+                }
                 using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ShellInspectorFollow))
                     FollowInspectorWithCamera();
                 if (groundRenderer == null || mapCanvas == null || rootElement == null)
                     return;
-                TickSignalPreview(Time.unscaledDeltaTime);
-                PumpAerial();
-                TickTerrain();
-                var panelWidth = rootElement.worldBound.width;
-                mapCanvas.FitInsets = FreeMapInsets();
+                using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ShellToolPreview))
+                    TickSignalPreview(Time.unscaledDeltaTime);
+                using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ShellAerialUpdate))
+                    PumpAerial();
+                using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ShellToolPreview))
+                    TickTerrain();
+                float panelWidth;
+                using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ShellLayoutUpdate))
+                {
+                    panelWidth = rootElement.worldBound.width;
+                    mapCanvas.FitInsets = FreeMapInsets();
+                }
                 if (!mapCanvas.HasView || float.IsNaN(panelWidth) || panelWidth <= 0f)
                 {
                     groundRenderer.SetView(Rect.zero, Vector2.zero, 0f);

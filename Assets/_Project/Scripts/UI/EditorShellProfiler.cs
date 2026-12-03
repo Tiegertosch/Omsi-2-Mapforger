@@ -276,6 +276,9 @@ namespace OmsiMapEditor.UI
                 header.Append(", no map loaded");
             }
 
+            if (currentSummary != null && objectRenderer != null)
+                header.AppendLine().Append(objectRenderer.DescribeObjectLoading());
+
             return PerformanceProfiler.Active.BuildReport(header.ToString(), BenchmarkMemory());
         }
 

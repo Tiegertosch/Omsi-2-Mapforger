@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using OmsiMapEditor.Core;
 using OmsiMapEditor.Core.Localization;
 using OmsiMapEditor.OMSI;
 using UnityEngine;
@@ -22,6 +24,7 @@ namespace OmsiMapEditor.World
     public sealed partial class MapObjectRenderer
     {
         private const int ReadWorkers = 8;
+        private const int PreparedTextureBudgetBytes = 64 * 1024 * 1024;
 
         /// <summary>Placements are updated at most this often while kinds arrive.</summary>
         private const float StreamPlacementSeconds = 0.5f;
@@ -50,15 +53,66 @@ namespace OmsiMapEditor.World
             public readonly List<string> Problems = new List<string>();
             public readonly CancellationTokenSource Cancel = new CancellationTokenSource();
             public Task Workers;
+            public int ReadAttemptsFinished;
+            public int PreparedTextureBytes;
+            public int PreparedTextures;
+            public int EncodedFallbacks;
+            public long PreparationTicks;
             public int Kinds;
+
+            public bool ReserveTextureBytes(int bytes)
+            {
+                while (!Cancel.IsCancellationRequested)
+                {
+                    var current = Volatile.Read(ref PreparedTextureBytes);
+                    if (bytes > PreparedTextureBudgetBytes - current)
+                        return false;
+                    if (Interlocked.CompareExchange(ref PreparedTextureBytes, current + bytes, current) == current)
+                        return true;
+                }
+                return false;
+            }
+
+            public void ReleaseTextureBytes(int bytes) => Interlocked.Add(ref PreparedTextureBytes, -bytes);
         }
 
         private KindStream stream;
+        private string lastTexturePreparation;
         private readonly List<KindData> streamUploads = new List<KindData>();
         private float nextStreamPlacement;
 
         /// <summary>How long the last update of the placements took.</summary>
         private float lastPlacementSeconds;
+
+        public string DescribeObjectLoading()
+        {
+            var reading = stream;
+            var textureCount = textures.Count;
+            if (reading == null)
+            {
+                var status = FormattableString.Invariant($"Object loading at export: {(IsLoading ? "loading additional assets" : "map stream inactive")}; {kinds.Count} resident kinds, {textureCount} resident textures");
+                return lastTexturePreparation == null ? status : status + "\n" + lastTexturePreparation;
+            }
+
+            var phase = reading.Workers == null ? "waiting for ground reads"
+                : reading.Workers.IsCompleted ? "draining uploads"
+                : "workers reading";
+            var attempts = Volatile.Read(ref reading.ReadAttemptsFinished);
+            var queued = streamUploads.Count + reading.Finished.Count;
+            return string.Format(CultureInfo.InvariantCulture,
+                "Object loading at export: {0}; {1}/{2} map kind reads attempted, {3} uploaded, ~{4} ready to upload; {5} resident textures, {6} source texture cache entries; {7:0.#} ms upload budget checked between kinds",
+                phase, attempts, mapOrder.Count, reading.Kinds, queued, textureCount, reading.Textures.Count, UploadBudgetMilliseconds) +
+                "\n" + DescribeTexturePreparation(reading);
+        }
+
+        private static string DescribeTexturePreparation(KindStream reading)
+        {
+            var prepared = Volatile.Read(ref reading.PreparedTextures);
+            var fallbacks = Volatile.Read(ref reading.EncodedFallbacks);
+            var bytes = Volatile.Read(ref reading.PreparedTextureBytes);
+            var workerSeconds = Interlocked.Read(ref reading.PreparationTicks) / (double)System.Diagnostics.Stopwatch.Frequency;
+            return FormattableString.Invariant($"Worker texture preparation: {prepared} prepared, {fallbacks} legacy fallbacks; {bytes / 1048576.0:0.0}/{PreparedTextureBudgetBytes / 1048576} MiB reserved; {workerSeconds:0.00} s summed across workers");
+        }
 
         /// <summary>Starts the workers on the terrain of <paramref name="tiles"/> and the kinds of the map, each with the tiles it stands in.</summary>
         private void StartStream(List<KeyValuePair<long, string>> tiles, Dictionary<string, List<OmsiTileSummary>> kindTiles, IOmsiFileSource source,
@@ -114,6 +168,19 @@ namespace OmsiMapEditor.World
             Func<string, TextureData> texture = relativePath => reading.Textures.GetOrAdd(relativePath, key => new Lazy<TextureData>(() =>
             {
                 var data = ReadTextureFile(reading.InstallationRoot, key, out var problem);
+                if (data.Encoded != null && !reading.Cancel.IsCancellationRequested)
+                {
+                    var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                    data.Prepared = ObjectTexturePreparation.TryDecode(data.Encoded, reading.ReserveTextureBytes, reading.ReleaseTextureBytes);
+                    Interlocked.Add(ref reading.PreparationTicks, System.Diagnostics.Stopwatch.GetTimestamp() - started);
+                    if (data.Prepared != null)
+                    {
+                        data.Encoded = null;
+                        Interlocked.Increment(ref reading.PreparedTextures);
+                    }
+                    else
+                        Interlocked.Increment(ref reading.EncodedFallbacks);
+                }
                 if (problem != null)
                     lock (reading.Problems)
                         reading.Problems.Add(problem);
@@ -125,6 +192,7 @@ namespace OmsiMapEditor.World
                 var kind = ReadKind(catalog, assetPath, texture);
                 if (kind != null)
                     reading.Finished.Enqueue(kind);
+                Interlocked.Increment(ref reading.ReadAttemptsFinished);
             }
             lock (reading.Problems)
                 reading.Problems.AddRange(catalog.Problems);
@@ -209,15 +277,17 @@ namespace OmsiMapEditor.World
                 // Early on nearly every tile waits for a kind and building them takes long; they then wait longer.
                 nextStreamPlacement = Time.unscaledTime + Mathf.Max(StreamPlacementSeconds, 4f * lastPlacementSeconds);
                 placementsDirty = true;
-                ModelsChanged?.Invoke();
+                NotifyModelsChanged();
             }
             if (!done)
                 return;
 
+            lastTexturePreparation = DescribeTexturePreparation(reading);
             stream = null;
-            RenewMaterialsInMapOrder();
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsMaterialReorder))
+                RenewMaterialsInMapOrder();
             placementsDirty = true;
-            ModelsChanged?.Invoke();
+            NotifyModelsChanged();
             if (reading.Workers.IsFaulted)
             {
                 Debug.LogException(reading.Workers.Exception);
@@ -283,6 +353,7 @@ namespace OmsiMapEditor.World
         {
             stream?.Cancel.Cancel();
             stream = null;
+            lastTexturePreparation = null;
             streamUploads.Clear();
         }
     }

@@ -245,6 +245,23 @@ namespace OmsiMapEditor.Tests
         }
 
         [Test]
+        public void ReportCorrelatesSlowFramesWithTheirOwnGcAndScopes()
+        {
+            var profiler = new PerformanceProfiler(frameCapacity: 3, eventCapacity: 1);
+            profiler.SetEnabled(true);
+            profiler.RecordScopeSample(ProfilerScopeId.ObjectsUpdate, 50.0);
+            profiler.EndFrame(55.0, 0, 0, 0, 2, 0, 0, 0, timestampSeconds: 1.0);
+            profiler.RecordScopeSample(ProfilerScopeId.ShellLateUpdate, 35.0);
+            profiler.EndFrame(40.0, 0, 0, 0, 0, 0, 0, 0, timestampSeconds: 2.0);
+            profiler.EndFrame(15.0, 0, 0, 0, 1, 0, 0, 0, timestampSeconds: 3.0);
+
+            var report = profiler.BuildReport(null, null);
+            StringAssert.Contains("[1.00s] 55.00 ms | GC runs: 2 | Objects Update 50.00 ms", report);
+            StringAssert.Contains("[2.00s] 40.00 ms | GC runs: 0 | Shell Late Update 35.00 ms", report);
+            StringAssert.DoesNotContain("[3.00s] 15.00 ms", report);
+        }
+
+        [Test]
         public void EdgeCasesEndFrameWithoutBeginFrameAndEmptyProfiler()
         {
             var emptyProfiler = new PerformanceProfiler();

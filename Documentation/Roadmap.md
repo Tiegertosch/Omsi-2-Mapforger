@@ -294,6 +294,10 @@ Grundorf wurde als erste Beispielkarte untersucht. Ein schreibgeschützter Impor
     - [x] Objekte nahe dem Ausschnitt zuerst und sofort zeigen, mit Arbeitern nach dem Boden (ADR 059); Spandau kalt 19,5 statt knapp 30 s
     - [x] Weniger Müll beim Laden: Modelle 363 → 148 MB, Texturen 918 → 679 MB (DDS-Stufen ohne Kopie), Umrisse 409 → 361 MB; danach acht statt vier Arbeiter (Objektdateien kalt 13,5 statt 15,5 s), Umrisse in Ordnerreihenfolge
     - [ ] Zurückgestellt: Umrisse und Modelle aus denselben zerlegten Meshes (~150 MB, Cache über zwei Threads, Umrisse nehmen alle LOD-Stufen); Zusammenfassung (202 MB, verlustfreies Dateimodell)
+    - [x] Live-Profiler: Objektaufbau, Texturformate und Kompression aufschlüsseln und den Stand der Warteschlange sowie GC-Läufe der langsamsten Bilder exportieren
+    - [x] Beim Löschen mehrerer Splines die Ansichten nur einmal aktualisieren; Bearbeitung und Aktualisierung getrennt messen
+    - [x] Geeignete PNG-/JPEG-Objekttexturen beim Kartenladen mit begrenztem Pufferspeicher im Hintergrund dekodieren
+    - [ ] Spline-Löschen und Textur-Dekodierung im Player auf Kwun Tsuen City im Vorher-Nachher-Vergleich messen
     - [ ] `ShowMap` beim Öffnen großer Karten kürzer (~425 ms auf Spandau)
   - [ ] Offen mit Zustimmung (Audit, Stufe 5): Kachelliste nur für geänderte Kacheln, Shell-Dienste für Undo und Auswahl, IL2CPP prüfen
 - [x] Windows-Updates (ADR 054): neues Release auf GitHub beim Start (höchstens alle 20 Stunden, abschaltbar, Version überspringbar) und unter **Help > Check for updates...** finden, herunterladen, prüfen, Programmdateien nach dem Beenden tauschen und mit dem offenen Projekt neu starten, bei Fehlern zurückrollen; `BuildRelease` packt die Zip fürs Release
