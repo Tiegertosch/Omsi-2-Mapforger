@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using OmsiMapEditor.Core;
 using OmsiMapEditor.OMSI;
 using UnityEngine;
 
@@ -183,76 +184,79 @@ namespace OmsiMapEditor.World
         /// </summary>
         private void UpdatePlacements()
         {
-            kindOfText.Clear();
-            unrequestedKinds.Clear();
-            var rowsLaid = LayRows();
-
-            // Records leave instanceOf before any tile adds its own, as an object may have moved between two changed tiles.
-            placementPass++;
-            rebuild.Clear();
-            foreach (var tile in summary.Tiles)
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsPlacements))
             {
-                if (!tilePlacements.TryGetValue(tile, out var placements))
-                    tilePlacements[tile] = placements = new TilePlacements { Tile = tile };
-                placements.Pass = placementPass;
-                List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>> firsts = null;
-                rowFirsts?.TryGetValue(tile, out firsts);
-                if (!placements.Stale && !WaitsFor(placements))
+                kindOfText.Clear();
+                unrequestedKinds.Clear();
+                var rowsLaid = LayRows();
+
+                // Records leave instanceOf before any tile adds its own, as an object may have moved between two changed tiles.
+                placementPass++;
+                rebuild.Clear();
+                foreach (var tile in summary.Tiles)
                 {
-                    placements.Records.Begin(false);
-                    DescribeTile(placements.Records, tile, firsts);
-                    if (placements.Records.End())
-                        continue;
+                    if (!tilePlacements.TryGetValue(tile, out var placements))
+                        tilePlacements[tile] = placements = new TilePlacements { Tile = tile };
+                    placements.Pass = placementPass;
+                    List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>> firsts = null;
+                    rowFirsts?.TryGetValue(tile, out firsts);
+                    if (!placements.Stale && !WaitsFor(placements))
+                    {
+                        placements.Records.Begin(false);
+                        DescribeTile(placements.Records, tile, firsts);
+                        if (placements.Records.End())
+                            continue;
+                    }
+                    foreach (var item in placements.Placed)
+                        instanceOf.Remove(item);
+                    rebuild.Add(placements);
                 }
-                foreach (var item in placements.Placed)
-                    instanceOf.Remove(item);
-                rebuild.Add(placements);
-            }
-            goneTiles.Clear();
-            foreach (var pair in tilePlacements)
-                if (pair.Value.Pass != placementPass)
-                    goneTiles.Add(pair.Key);
-            foreach (var tile in goneTiles)
-            {
-                var placements = tilePlacements[tile];
-                foreach (var item in placements.Placed)
-                    instanceOf.Remove(item);
-                ClearPreviewSegments(placements);
-                tilePlacements.Remove(tile);
-            }
-
-            foreach (var placements in rebuild)
-            {
-                List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>> firsts = null;
-                rowFirsts?.TryGetValue(placements.Tile, out firsts);
-                BuildTile(placements, firsts);
-                placements.Records.Begin(true);
-                DescribeTile(placements.Records, placements.Tile, firsts);
-                placements.Records.End();
-            }
-            if (rebuild.Count > 0 || goneTiles.Count > 0)
-                RestorePlacementPreviews();
-            var rowsBuilt = rowsLaid || addedKinds.Count > 0;
-            if (rowsBuilt)
-                BuildRows();
-            if (rebuild.Count > 0 || goneTiles.Count > 0 || rowsBuilt)
-                Assemble();
-            addedKinds.Clear();
-            changedGround.Clear();
-
-            if (unrequestedKinds.Count > 0 && loading == null)
-            {
-                var missing = new List<string>(unrequestedKinds);
-                requestedKinds.UnionWith(missing);
-                loadingGeneration = generation;
-                var root = installationRoot;
-                loading = System.Threading.Tasks.Task.Run(() =>
+                goneTiles.Clear();
+                foreach (var pair in tilePlacements)
+                    if (pair.Value.Pass != placementPass)
+                        goneTiles.Add(pair.Key);
+                foreach (var tile in goneTiles)
                 {
-                    var data = new LoadData();
-                    ReadKinds(missing, root, data);
-                    return data;
-                });
-                placementsDirty = true;
+                    var placements = tilePlacements[tile];
+                    foreach (var item in placements.Placed)
+                        instanceOf.Remove(item);
+                    ClearPreviewSegments(placements);
+                    tilePlacements.Remove(tile);
+                }
+
+                foreach (var placements in rebuild)
+                {
+                    List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>> firsts = null;
+                    rowFirsts?.TryGetValue(placements.Tile, out firsts);
+                    BuildTile(placements, firsts);
+                    placements.Records.Begin(true);
+                    DescribeTile(placements.Records, placements.Tile, firsts);
+                    placements.Records.End();
+                }
+                if (rebuild.Count > 0 || goneTiles.Count > 0)
+                    RestorePlacementPreviews();
+                var rowsBuilt = rowsLaid || addedKinds.Count > 0;
+                if (rowsBuilt)
+                    BuildRows();
+                if (rebuild.Count > 0 || goneTiles.Count > 0 || rowsBuilt)
+                    Assemble();
+                addedKinds.Clear();
+                changedGround.Clear();
+
+                if (unrequestedKinds.Count > 0 && loading == null)
+                {
+                    var missing = new List<string>(unrequestedKinds);
+                    requestedKinds.UnionWith(missing);
+                    loadingGeneration = generation;
+                    var root = installationRoot;
+                    loading = System.Threading.Tasks.Task.Run(() =>
+                    {
+                        var data = new LoadData();
+                        ReadKinds(missing, root, data);
+                        return data;
+                    });
+                    placementsDirty = true;
+                }
             }
         }
 
@@ -628,33 +632,36 @@ namespace OmsiMapEditor.World
         /// <summary>Marks the kinds of tiles that became visible or hidden for this frame's camera and tile window.</summary>
         private void UpdateVisibility()
         {
-            GeometryUtility.CalculateFrustumPlanes(targetCamera, frustum);
-            foreach (var placements in tilePlacements.Values)
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsVisibility))
             {
-                var visible = visibilityWindow.ContainsTile(placements.Tile.X, placements.Tile.Y) &&
-                              ((placements.HasObjectBounds && GeometryUtility.TestPlanesAABB(frustum, placements.ObjectBounds)) ||
-                               (placements.HasRowBounds && GeometryUtility.TestPlanesAABB(frustum, placements.RowBounds)));
-                if (visible == placements.Visible)
-                    continue;
-                placements.Visible = visible;
-                foreach (var segment in placements.Objects)
-                    segment.Kind.Dirty = true;
-                foreach (var segment in placements.Rows)
-                    segment.Kind.Dirty = true;
-            }
-
-            // Hidden tiles can stay hidden while individual previews enter or leave the camera's view.
-            foreach (var segment in previewSegments)
-            {
-                if (segment.Owner.Visible)
-                    continue;
-                foreach (var preview in segment.Previews.Values)
+                GeometryUtility.CalculateFrustumPlanes(targetCamera, frustum);
+                foreach (var placements in tilePlacements.Values)
                 {
-                    var visible = GeometryUtility.TestPlanesAABB(frustum, preview.Bounds);
-                    if (visible == preview.Visible)
+                    var visible = visibilityWindow.ContainsTile(placements.Tile.X, placements.Tile.Y) &&
+                                  ((placements.HasObjectBounds && GeometryUtility.TestPlanesAABB(frustum, placements.ObjectBounds)) ||
+                                   (placements.HasRowBounds && GeometryUtility.TestPlanesAABB(frustum, placements.RowBounds)));
+                    if (visible == placements.Visible)
                         continue;
-                    preview.Visible = visible;
-                    segment.Kind.Dirty = true;
+                    placements.Visible = visible;
+                    foreach (var segment in placements.Objects)
+                        segment.Kind.Dirty = true;
+                    foreach (var segment in placements.Rows)
+                        segment.Kind.Dirty = true;
+                }
+
+                // Hidden tiles can stay hidden while individual previews enter or leave the camera's view.
+                foreach (var segment in previewSegments)
+                {
+                    if (segment.Owner.Visible)
+                        continue;
+                    foreach (var preview in segment.Previews.Values)
+                    {
+                        var visible = GeometryUtility.TestPlanesAABB(frustum, preview.Bounds);
+                        if (visible == preview.Visible)
+                            continue;
+                        preview.Visible = visible;
+                        segment.Kind.Dirty = true;
+                    }
                 }
             }
         }
@@ -662,37 +669,40 @@ namespace OmsiMapEditor.World
         /// <summary>Gathers visible tile instances and individual previews from hidden tiles, in placement order.</summary>
         private static void Gather(KindData kind)
         {
-            kind.Dirty = false;
-            var count = 0;
-            foreach (var segment in kind.Segments)
-                count += segment.Owner.Visible ? segment.Count : (segment.Previews?.Count ?? 0);
-            if (kind.Instances.Length < count)
-                kind.Instances = new Matrix4x4[count];
-            if (kind.CrossMaterial != null && kind.CrossInstances.Length < count)
-                kind.CrossInstances = new Matrix4x4[count];
-            var at = 0;
-            foreach (var segment in kind.Segments)
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsGather))
             {
-                if (!segment.Owner.Visible)
+                kind.Dirty = false;
+                var count = 0;
+                foreach (var segment in kind.Segments)
+                    count += segment.Owner.Visible ? segment.Count : (segment.Previews?.Count ?? 0);
+                if (kind.Instances.Length < count)
+                    kind.Instances = new Matrix4x4[count];
+                if (kind.CrossMaterial != null && kind.CrossInstances.Length < count)
+                    kind.CrossInstances = new Matrix4x4[count];
+                var at = 0;
+                foreach (var segment in kind.Segments)
                 {
-                    if (segment.Previews != null)
-                        foreach (var preview in segment.Previews)
-                        {
-                            if (!preview.Value.Visible)
-                                continue;
-                            kind.Instances[at] = segment.Instances[preview.Key];
-                            if (kind.CrossMaterial != null)
-                                kind.CrossInstances[at] = segment.CrossInstances[preview.Key];
-                            at++;
-                        }
-                    continue;
+                    if (!segment.Owner.Visible)
+                    {
+                        if (segment.Previews != null)
+                            foreach (var preview in segment.Previews)
+                            {
+                                if (!preview.Value.Visible)
+                                    continue;
+                                kind.Instances[at] = segment.Instances[preview.Key];
+                                if (kind.CrossMaterial != null)
+                                    kind.CrossInstances[at] = segment.CrossInstances[preview.Key];
+                                at++;
+                            }
+                        continue;
+                    }
+                    Array.Copy(segment.Instances, 0, kind.Instances, at, segment.Count);
+                    if (kind.CrossMaterial != null)
+                        Array.Copy(segment.CrossInstances, 0, kind.CrossInstances, at, segment.Count);
+                    at += segment.Count;
                 }
-                Array.Copy(segment.Instances, 0, kind.Instances, at, segment.Count);
-                if (kind.CrossMaterial != null)
-                    Array.Copy(segment.CrossInstances, 0, kind.CrossInstances, at, segment.Count);
-                at += segment.Count;
+                kind.InstanceCount = at;
             }
-            kind.InstanceCount = at;
         }
     }
 }

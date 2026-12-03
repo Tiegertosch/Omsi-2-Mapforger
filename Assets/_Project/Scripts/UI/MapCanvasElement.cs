@@ -1711,72 +1711,85 @@ namespace OmsiMapEditor.UI
         {
             if (summary == null || !hasView)
                 return;
-            CheckViewChanged();
-            if (ThreeDimensional)
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.CanvasRedraw))
             {
-                Draw3D(context.painter2D);
-                DrawSwitchTexts3D(context);
-                return;
-            }
+                CheckViewChanged();
+                if (ThreeDimensional)
+                {
+                    Draw3D(context.painter2D);
+                    DrawSwitchTexts3D(context);
+                    return;
+                }
 
-            var watch = System.Diagnostics.Stopwatch.StartNew();
-            var window = CurrentVisibilityWindow();
-            var viewport = VisibleMapRect(16f);
-            var hasVisibleArea = TryClipRectToVisibility(viewport, window, out var visible);
-            var painter = context.painter2D;
-            if (hasVisibleArea)
-                DrawTiles(painter, visible, window);
-            DrawSelectedTile(painter);
-            var tilesDone = watch.Elapsed.TotalMilliseconds;
-            if (hasVisibleArea)
-                DrawOutlines(painter, visible, window);
-            var outlinesDone = watch.Elapsed.TotalMilliseconds;
-            if (hasVisibleArea)
-                DrawSplines(painter, visible, window);
-            var splinesDone = watch.Elapsed.TotalMilliseconds;
-            if (hasVisibleArea)
-            {
-                DrawObjects(context, painter, visible, window);
-                DrawPaths(painter, visible);
-            }
-            DrawHighlightedPaths(painter);
-            DrawSignalMovements(painter);
-            DrawTrafficHighlight(painter);
-            DrawPriorityHandles(painter);
-            DrawLaneEnds(painter);
-            if (hasVisibleArea)
-                DrawRoutes(context, painter, visible);
-            DrawSelectedSpline(painter);
-            DrawRoad(painter, hasVisibleArea ? visible : (Rect?)null, window);
-            // The signs of the road pieces lie over the selection and the road cursor, which would cross them.
-            if (hasVisibleArea)
-                DrawTrafficLabels(painter, visible, window);
-            DrawPlacementPoints(painter);
-            DrawJunctionMarkers(painter, viewport, window);
-            DrawArmHandles(painter);
-            DrawTileAdders(painter);
-            var objectsDone = watch.Elapsed.TotalMilliseconds;
-            DrawSelection(painter);
-            // Over the selection, so the signal of a route stays in view when it is the object selected.
-            DrawSignalRoutes(painter, viewport);
-            DrawSwitchBranches(painter);
-            DrawRouteSwitchMarks(painter);
-            DrawSwitchTexts(context);
-            DrawArrows(painter);
-            DrawPlacement(painter);
-            DrawBox(painter);
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                var window = CurrentVisibilityWindow();
+                var viewport = VisibleMapRect(16f);
+                var hasVisibleArea = TryClipRectToVisibility(viewport, window, out var visible);
+                var painter = context.painter2D;
+                if (hasVisibleArea)
+                {
+                    using (PerformanceProfiler.Active.Scope(ProfilerScopeId.CanvasTiles2D))
+                        DrawTiles(painter, visible, window);
+                }
+                DrawSelectedTile(painter);
+                var tilesDone = watch.Elapsed.TotalMilliseconds;
+                if (hasVisibleArea)
+                    DrawOutlines(painter, visible, window);
+                var outlinesDone = watch.Elapsed.TotalMilliseconds;
+                if (hasVisibleArea)
+                {
+                    using (PerformanceProfiler.Active.Scope(ProfilerScopeId.CanvasSplines2D))
+                        DrawSplines(painter, visible, window);
+                }
+                var splinesDone = watch.Elapsed.TotalMilliseconds;
+                if (hasVisibleArea)
+                {
+                    DrawObjects(context, painter, visible, window);
+                    using (PerformanceProfiler.Active.Scope(ProfilerScopeId.CanvasPaths2D))
+                        DrawPaths(painter, visible);
+                }
+                DrawHighlightedPaths(painter);
+                DrawSignalMovements(painter);
+                DrawTrafficHighlight(painter);
+                DrawPriorityHandles(painter);
+                DrawLaneEnds(painter);
+                if (hasVisibleArea)
+                {
+                    using (PerformanceProfiler.Active.Scope(ProfilerScopeId.CanvasRoutes2D))
+                        DrawRoutes(context, painter, visible);
+                }
+                DrawSelectedSpline(painter);
+                DrawRoad(painter, hasVisibleArea ? visible : (Rect?)null, window);
+                // The signs of the road pieces lie over the selection and the road cursor, which would cross them.
+                if (hasVisibleArea)
+                    DrawTrafficLabels(painter, visible, window);
+                DrawPlacementPoints(painter);
+                DrawJunctionMarkers(painter, viewport, window);
+                DrawArmHandles(painter);
+                DrawTileAdders(painter);
+                var objectsDone = watch.Elapsed.TotalMilliseconds;
+                DrawSelection(painter);
+                // Over the selection, so the signal of a route stays in view when it is the object selected.
+                DrawSignalRoutes(painter, viewport);
+                DrawSwitchBranches(painter);
+                DrawRouteSwitchMarks(painter);
+                DrawSwitchTexts(context);
+                DrawArrows(painter);
+                DrawPlacement(painter);
+                DrawBox(painter);
 
-            // Report slow redraws once per new maximum, so large maps can be diagnosed from the player log.
-            var milliseconds = (float)watch.Elapsed.TotalMilliseconds;
-            LastDrawMilliseconds = milliseconds;
-            DrawCount++;
-            if (milliseconds > 50f && milliseconds > slowestDrawMilliseconds * 1.5f)
-            {
-                slowestDrawMilliseconds = milliseconds;
-                Debug.LogWarning("Map view redraw took " + milliseconds.ToString("0") + " ms at " + metersPerPixel.ToString("0.###") + " m/px: tiles " +
-                                 tilesDone.ToString("0") + ", outlines " + (outlinesDone - tilesDone).ToString("0") + ", splines " +
-                                 (splinesDone - outlinesDone).ToString("0") + ", objects " + (objectsDone - splinesDone).ToString("0") + ", rest " +
-                                 (milliseconds - objectsDone).ToString("0") + " ms.");
+                // Report slow redraws once per new maximum, so large maps can be diagnosed from the player log.
+                var milliseconds = (float)watch.Elapsed.TotalMilliseconds;
+                LastDrawMilliseconds = milliseconds;
+                DrawCount++;
+                if (milliseconds > 50f && milliseconds > slowestDrawMilliseconds * 1.5f)
+                {
+                    slowestDrawMilliseconds = milliseconds;
+                    Debug.LogWarning("Map view redraw took " + milliseconds.ToString("0") + " ms at " + metersPerPixel.ToString("0.###") + " m/px: tiles " +
+                                     tilesDone.ToString("0") + ", outlines " + (outlinesDone - tilesDone).ToString("0") + ", splines " +
+                                     (splinesDone - outlinesDone).ToString("0") + ", objects " + (objectsDone - splinesDone).ToString("0") + ", rest " +
+                                     (milliseconds - objectsDone).ToString("0") + " ms.");
+                }
             }
         }
 
@@ -3255,6 +3268,7 @@ namespace OmsiMapEditor.UI
         private bool TryPick3D(MapOrbitCamera camera, Vector2 position, out OmsiTileSummary tile, out OmsiObjectRecord item,
             out Vector3 grabPoint)
         {
+            var started = PerformanceProfiler.Active.IsEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             tile = null;
             item = null;
             grabPoint = default;
@@ -3275,6 +3289,11 @@ namespace OmsiMapEditor.UI
                 item = marker.Record;
                 grabPoint = marker.World;
             }
+            if (started != 0)
+                PerformanceProfiler.Active.RecordEvent(
+                    "Pick3D",
+                    (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency,
+                    item != null ? "object" : "miss");
             return item != null;
         }
 
@@ -3972,11 +3991,13 @@ namespace OmsiMapEditor.UI
             var camera = OrbitCamera();
             DrawTileBorder3D(painter, camera);
             DrawTileAdders(painter);
-            DrawMarkers3D(painter, camera);
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.CanvasMarkers3D))
+                DrawMarkers3D(painter, camera);
             var markersDone = watch.Elapsed.TotalMilliseconds;
             pathShownCount = 0;
             pathProjectMilliseconds = 0.0;
-            DrawPaths3D(painter, camera);
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.CanvasPaths3D))
+                DrawPaths3D(painter, camera);
             var pathsDone = watch.Elapsed.TotalMilliseconds;
             Draw3DHandles(painter, camera);
 

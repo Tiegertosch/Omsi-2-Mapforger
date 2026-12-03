@@ -17,6 +17,7 @@ namespace OmsiMapEditor.UI
         public static string HeightMapFilter => Loc.T("filedialog.heightmaps") + "\0*.png;*.tif;*.tiff\0" + Loc.T("filedialog.all") + "\0*.*\0";
         public static string GroundTextureFilter => Loc.T("filedialog.groundtextures") + "\0*.bmp;*.tga;*.dds\0";
         public static string PictureFilter => Loc.T("filedialog.pictures") + "\0*.jpg;*.jpeg;*.png;*.bmp;*.tga\0" + Loc.T("filedialog.all") + "\0*.*\0";
+        public static string TextFilter => Loc.T("filedialog.text") + "\0*.txt\0" + Loc.T("filedialog.all") + "\0*.*\0";
 
 #if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
         private const int OverwritePrompt = 0x00000002;

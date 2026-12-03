@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using OmsiMapEditor.Core;
 using OmsiMapEditor.Core.Localization;
 using OmsiMapEditor.OMSI;
 using UnityEngine;
@@ -94,6 +95,7 @@ namespace OmsiMapEditor.UI
                 return;
             var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(summary.RootPath);
             var generation = ++pathsGeneration;
+            var started = PerformanceProfiler.Active.IsEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             var task = Task.Run(() => BuildPaths(summary, root));
             pathsTask = task;
             IVisualElementScheduledItem poll = null;
@@ -114,6 +116,11 @@ namespace OmsiMapEditor.UI
                     return;
                 }
                 mapPaths = task.Result;
+                if (started != 0)
+                    PerformanceProfiler.Active.RecordEvent(
+                        "PathsRebuild",
+                        (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency,
+                        (mapPaths?.Count ?? 0) + " paths");
                 openEndCursor = -1;
                 mapCanvas.SetPaths(mapPaths);
                 if (pathsShown)

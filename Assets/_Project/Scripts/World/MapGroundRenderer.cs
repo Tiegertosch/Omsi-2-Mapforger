@@ -851,31 +851,41 @@ namespace OmsiMapEditor.World
 
         private void Update()
         {
-            UpdateContours();
-            if (loading != null && loading.IsCompleted)
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.GroundUpdate))
             {
-                var task = loading;
-                loading = null;
-                if (loadingGeneration != generation)
-                    return;
-                if (task.IsFaulted)
+                using (PerformanceProfiler.Active.Scope(ProfilerScopeId.GroundContours))
+                    UpdateContours();
+                if (loading != null && loading.IsCompleted)
                 {
-                    var message = task.Exception?.GetBaseException().Message;
-                    Debug.LogException(task.Exception);
-                    Loaded?.Invoke(Loc.T("world.ground.failed", ("reason", message ?? string.Empty)));
-                    return;
+                    var task = loading;
+                    loading = null;
+                    if (loadingGeneration != generation)
+                        return;
+                    if (task.IsFaulted)
+                    {
+                        var message = task.Exception?.GetBaseException().Message;
+                        Debug.LogException(task.Exception);
+                        Loaded?.Invoke(Loc.T("world.ground.failed", ("reason", message ?? string.Empty)));
+                        return;
+                    }
+                    pending = task.Result;
+                    pendingTile = 0;
+                    holes = pending.Holes;
+                    SplineLineKinds = pending.LineKinds;
+                    BeginBuild(pending);
                 }
-                pending = task.Result;
-                pendingTile = 0;
-                holes = pending.Holes;
-                SplineLineKinds = pending.LineKinds;
-                BeginBuild(pending);
-            }
 
-            if (pending != null)
-                ContinueBuild();
-            else
-                UpdateMasks();
+                if (pending != null)
+                {
+                    using (PerformanceProfiler.Active.Scope(ProfilerScopeId.GroundMeshBuild))
+                        ContinueBuild();
+                }
+                else
+                {
+                    using (PerformanceProfiler.Active.Scope(ProfilerScopeId.GroundMaskUpload))
+                        UpdateMasks();
+                }
+            }
         }
 
         /// <summary>
