@@ -103,7 +103,7 @@ namespace OmsiMapEditor.OMSI
     }
 
     /// <summary>
-    /// Where a free point set on the carriageway goes (<see cref="OmsiJunctionMarkings.Snap"/>): its arm, along and across
+    /// Where a free point set on the carriageway goes (<see cref="OmsiJunctionMarkings.Snap(IOmsiMarkingFrame, OmsiMarkingSet, double, double, bool, double)"/>): its arm, along and across
     /// as a <see cref="OmsiMarkingPoint"/> keeps them, and its place (x, y, height) in the object frame.
     /// </summary>
     public sealed class OmsiMarkingSnap
@@ -132,6 +132,84 @@ namespace OmsiMapEditor.OMSI
 
         /// <summary>The key of the anchor or point it snapped onto (<see cref="OmsiMarkingAnchor.Key"/>); null otherwise.</summary>
         public string AnchorKey;
+    }
+
+    /// <summary>
+    /// What a free point may snap to in a frame with a set's markings (<see cref="OmsiJunctionMarkings.SnapTargets"/>), worked
+    /// out once, so dragging a point does not find the crossings of the lines and lay their paths at every movement. Its
+    /// anchors, crossings and the places of the points are worked out when it is made, and it keeps copies of the set's
+    /// lines from that moment, so the paths it lays on first use match its crossings even if a line is changed later. It
+    /// does not follow the set: after the set or its lines change, make new targets. The rows of each arm depend only on
+    /// the frame and also follow on first use. Not for use from several threads at once.
+    /// </summary>
+    public sealed class OmsiMarkingSnapTargets
+    {
+        private readonly List<OmsiMarkingLine> lines;
+        private readonly Dictionary<string, string> pointPlaces = new Dictionary<string, string>(StringComparer.Ordinal);
+        private readonly Dictionary<int, List<double>> rowAlongs = new Dictionary<int, List<double>>();
+        private List<List<double[]>> linePaths;
+
+        internal OmsiMarkingSnapTargets(IOmsiMarkingFrame frame, OmsiMarkingSet set, List<OmsiMarkingAnchor> anchors, List<OmsiMarkingAnchor> crossings)
+        {
+            Frame = frame;
+            Set = set;
+            AnchorList = anchors;
+            Anchors = anchors.AsReadOnly();
+            Crossings = crossings.AsReadOnly();
+            // Copies, so a line changed in place later cannot give paths that no longer match the crossings found now; a null
+            // line stays null and gets no path, as before.
+            lines = set == null ? new List<OmsiMarkingLine>() : set.Lines.ConvertAll(line => line?.Copy());
+            if (set == null)
+                return;
+            // The first point with the key, as the snapping before took it (set.Points.Find).
+            foreach (var point in set.Points)
+                if (point != null && point.Key != null && !pointPlaces.ContainsKey(point.Key))
+                    pointPlaces.Add(point.Key, point.SnapPlace);
+        }
+
+        public IOmsiMarkingFrame Frame { get; }
+
+        /// <summary>The markings a point may snap to; null for only the frame's arm anchors.</summary>
+        public OmsiMarkingSet Set { get; }
+
+        /// <summary>
+        /// The anchors a point snaps onto: of the arms, the set's free points and the crossings of its lines, as
+        /// <see cref="OmsiJunctionMarkings.AllAnchors(IOmsiMarkingFrame, OmsiMarkingSet)"/> gives them; only the arms' without a set.
+        /// </summary>
+        public IReadOnlyList<OmsiMarkingAnchor> Anchors { get; }
+
+        /// <summary>
+        /// The crossings of the set's lines, the end of <see cref="Anchors"/>; empty without a set. They do not depend on the
+        /// points, so <see cref="OmsiJunctionMarkings.AllAnchors(IOmsiMarkingFrame, OmsiMarkingSet, IReadOnlyList{OmsiMarkingAnchor})"/>
+        /// takes them for the set with a point moved.
+        /// </summary>
+        public IReadOnlyList<OmsiMarkingAnchor> Crossings { get; }
+
+        /// <summary>The same list as <see cref="Anchors"/>, for the markings to read without a wrapper.</summary>
+        internal List<OmsiMarkingAnchor> AnchorList { get; }
+
+        /// <summary>The place a free point keeps (<see cref="OmsiMarkingPoint.SnapPlace"/>), by its key; null for none.</summary>
+        internal string SnapPlaceOf(string key)
+        {
+            return key != null && pointPlaces.TryGetValue(key, out var place) ? place : null;
+        }
+
+        /// <summary>Where along an arm its rows of anchors lie, in the order of the rows.</summary>
+        internal List<double> RowAlongs(int arm)
+        {
+            if (!rowAlongs.TryGetValue(arm, out var alongs))
+            {
+                alongs = OmsiJunctionMarkings.RowAlongs(Frame, arm);
+                rowAlongs.Add(arm, alongs);
+            }
+            return alongs;
+        }
+
+        /// <summary>The path of each of the set's lines in their order, null for a line without one; empty without lines.</summary>
+        internal List<List<double[]>> LinePaths()
+        {
+            return linePaths ?? (linePaths = OmsiJunctionMarkings.LinePaths(Frame, AnchorList, lines));
+        }
     }
 
     /// <summary>

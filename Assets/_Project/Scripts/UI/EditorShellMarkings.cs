@@ -226,6 +226,7 @@ namespace OmsiMapEditor.UI
             markingLayout = null;
             markingFrame = null;
             markingSet = null;
+            ReleaseMarkingSnapTargets();
             markingPointKey = null;
             markingDragKey = null;
             markingDragMoved = false;
@@ -280,6 +281,7 @@ namespace OmsiMapEditor.UI
             markingLayout = layout;
             markingFrame = new OmsiJunctionMarkingFrame(layout);
             markingSet = made.MarkingSet();
+            ReleaseMarkingSnapTargets();
             markingPiece = -1;
             LoadMarkingAnchors(markingSet);
             markingPointKey = null;

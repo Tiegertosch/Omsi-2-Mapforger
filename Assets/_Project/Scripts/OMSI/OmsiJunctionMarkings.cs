@@ -579,8 +579,8 @@ namespace OmsiMapEditor.OMSI
         public const double AlongStep = 0.1;
 
         /// <summary>
-        /// The snapping reach for <see cref="Snap"/> at a zoom: <see cref="SnapPixels"/> on screen in metres, at least
-        /// <see cref="SmallestSnapMeters"/> and at most <see cref="LargestSnapMeters"/>; the least where the zoom is unknown.
+        /// The snapping reach for <see cref="Snap(IOmsiMarkingFrame, OmsiMarkingSet, double, double, bool, double)"/> at a zoom:
+        /// <see cref="SnapPixels"/> on screen in metres, at least <see cref="SmallestSnapMeters"/> and at most <see cref="LargestSnapMeters"/>; the least where the zoom is unknown.
         /// </summary>
         /// <param name="metersPerPixel">How many metres of the map one pixel of the view shows.</param>
         public static double SnapTolerance(double metersPerPixel)
@@ -604,23 +604,82 @@ namespace OmsiMapEditor.OMSI
         {
             if (frame == null)
                 throw new ArgumentNullException(nameof(frame));
+            return SnapWith(frame, set, null, x, y, free, toleranceMeters);
+        }
+
+        /// <summary>
+        /// As <see cref="Snap(IOmsiMarkingFrame, OmsiMarkingSet, double, double, bool, double)"/> with the frame and set of
+        /// <paramref name="targets"/>, giving the same result, without working out the anchors and lines afresh: for each
+        /// movement of a point being dragged.
+        /// </summary>
+        /// <param name="targets">What <see cref="SnapTargets"/> made of the frame and the set, which have not changed since.</param>
+        public static OmsiMarkingSnap Snap(OmsiMarkingSnapTargets targets, double x, double y, bool free, double toleranceMeters)
+        {
+            if (targets == null)
+                throw new ArgumentNullException(nameof(targets));
+            return SnapWith(targets.Frame, targets.Set, targets, x, y, free, toleranceMeters);
+        }
+
+        /// <summary>
+        /// What a free point may snap to in a frame with a set's markings, worked out once for <see cref="Snap(OmsiMarkingSnapTargets, double, double, bool, double)"/>:
+        /// the anchors <see cref="AllAnchors(IOmsiMarkingFrame, OmsiMarkingSet)"/> gives, or only the frame's arm anchors
+        /// without a set, and the crossings among them for <see cref="AllAnchors(IOmsiMarkingFrame, OmsiMarkingSet, IReadOnlyList{OmsiMarkingAnchor})"/>.
+        /// The targets keep the set's lines and points as they are now; after the set or its lines change, make new ones.
+        /// </summary>
+        /// <param name="set">The markings whose points, crossings and lines a point may snap to; null for none.</param>
+        public static OmsiMarkingSnapTargets SnapTargets(IOmsiMarkingFrame frame, OmsiMarkingSet set)
+        {
+            if (frame == null)
+                throw new ArgumentNullException(nameof(frame));
+            if (set == null)
+                return new OmsiMarkingSnapTargets(frame, null, new List<OmsiMarkingAnchor>(frame.ArmAnchors), new List<OmsiMarkingAnchor>());
+            // Crossings come only from lines between arm anchors (MakesNoCrossings), so the arm anchors alone find them.
+            var crossings = CrossingAnchorsIn(frame, frame.ArmAnchors, set.Lines);
+            var anchors = ArmAndPointAnchors(frame, set);
+            anchors.AddRange(crossings);
+            return new OmsiMarkingSnapTargets(frame, set, anchors, crossings);
+        }
+
+        /// <summary>
+        /// As <see cref="AllAnchors(IOmsiMarkingFrame, OmsiMarkingSet)"/>, with the crossings of the set's lines already worked
+        /// out, such as <see cref="OmsiMarkingSnapTargets.Crossings"/>: the same list, as long as the crossings were worked out
+        /// with this frame and these lines. The set's points may have moved, been added or removed since; its lines must not
+        /// have changed, as crossings do not depend on points. For the preview of a point being dragged.
+        /// </summary>
+        public static List<OmsiMarkingAnchor> AllAnchors(IOmsiMarkingFrame frame, OmsiMarkingSet set, IReadOnlyList<OmsiMarkingAnchor> crossings)
+        {
+            if (frame == null)
+                throw new ArgumentNullException(nameof(frame));
+            if (set == null)
+                throw new ArgumentNullException(nameof(set));
+            if (crossings == null)
+                throw new ArgumentNullException(nameof(crossings));
+            var anchors = ArmAndPointAnchors(frame, set);
+            anchors.AddRange(crossings);
+            return anchors;
+        }
+
+        /// <param name="targets">Worked out for this frame and set, or null to work them out where needed.</param>
+        private static OmsiMarkingSnap SnapWith(IOmsiMarkingFrame frame, OmsiMarkingSet set, OmsiMarkingSnapTargets targets, double x, double y, bool free,
+            double toleranceMeters)
+        {
             var snap = new OmsiMarkingSnap();
             if (!frame.Locate(x, y, out var arm, out var along, out var across))
                 return snap;
             if (!free)
             {
                 var reach = double.IsNaN(toleranceMeters) || toleranceMeters < 0.0 ? 0.0 : toleranceMeters;
-                var anchors = set == null ? new List<OmsiMarkingAnchor>(frame.ArmAnchors) : AllAnchors(frame, set);
-                var anchor = NearestAnchor(anchors, x, y, reach);
+                targets = targets ?? SnapTargets(frame, set);
+                var anchor = NearestAnchor(targets.AnchorList, x, y, reach);
                 if (anchor != null)
-                    return OnAnchor(frame, set, anchor);
+                    return OnAnchor(frame, targets, anchor);
                 var places = frame.Places(arm);
                 var nearestPlace = -1;
                 for (var index = 0; index < places.Count; index++)
                     if (Math.Abs(places[index].Lateral - across) <= reach &&
                         (nearestPlace < 0 || Math.Abs(places[index].Lateral - across) < Math.Abs(places[nearestPlace].Lateral - across)))
                         nearestPlace = index;
-                var row = NearestRow(frame, arm, along, reach);
+                var row = NearestRow(targets.RowAlongs(arm), along, reach);
                 if (nearestPlace >= 0)
                 {
                     across = places[nearestPlace].Lateral;
@@ -633,7 +692,7 @@ namespace OmsiMapEditor.OMSI
                     if (nearestPlace < 0)
                         snap.SnappedTo = "row";
                 }
-                else if (nearestPlace >= 0 || !OnMarking(frame, set, anchors, x, y, reach, ref arm, ref along, ref across))
+                else if (nearestPlace >= 0 || !OnMarking(targets, x, y, reach, ref arm, ref along, ref across))
                     along = Math.Round(along / AlongStep, MidpointRounding.AwayFromZero) * AlongStep;
                 else
                     snap.SnappedTo = "marking";
@@ -674,7 +733,7 @@ namespace OmsiMapEditor.OMSI
         /// A point snapped onto an anchor: where the anchor lies, on its arm or, for a crossing, on the arm the frame locates
         /// it on; with the place of an arm anchor or the place a point keeps. Not valid where the frame cannot locate it.
         /// </summary>
-        private static OmsiMarkingSnap OnAnchor(IOmsiMarkingFrame frame, OmsiMarkingSet set, OmsiMarkingAnchor anchor)
+        private static OmsiMarkingSnap OnAnchor(IOmsiMarkingFrame frame, OmsiMarkingSnapTargets targets, OmsiMarkingAnchor anchor)
         {
             var snap = new OmsiMarkingSnap();
             int arm;
@@ -689,7 +748,7 @@ namespace OmsiMapEditor.OMSI
             else if (!frame.Locate(anchor.X, anchor.Y, out arm, out along, out across))
                 return snap;
             if (anchor.IsFree)
-                snap.SnapPlace = set?.Points.Find(point => point != null && string.Equals(point.Key, anchor.Key, StringComparison.Ordinal))?.SnapPlace;
+                snap.SnapPlace = targets.SnapPlaceOf(anchor.Key);
             else if (anchor.Row >= 0)
             {
                 // Only an anchor on one of the places across the arm keeps it; a road piece's row 2 (the corners of a cycle
@@ -721,8 +780,8 @@ namespace OmsiMapEditor.OMSI
             return snap;
         }
 
-        /// <summary>Where along an arm its row of anchors nearest a distance lies, if within reach.</summary>
-        private static double? NearestRow(IOmsiMarkingFrame frame, int arm, double along, double reach)
+        /// <summary>Where along an arm its rows of anchors lie, each the mean of its anchors, in the order of the rows.</summary>
+        internal static List<double> RowAlongs(IOmsiMarkingFrame frame, int arm)
         {
             var sums = new Dictionary<int, double>();
             var counts = new Dictionary<int, int>();
@@ -735,32 +794,45 @@ namespace OmsiMapEditor.OMSI
                 sums[anchor.Row] = sum + anchorAlong;
                 counts[anchor.Row] = count + 1;
             }
-            double? nearest = null;
+            var alongs = new List<double>(sums.Count);
             foreach (var row in sums.Keys.OrderBy(key => key))
-            {
-                var rowAlong = sums[row] / counts[row];
+                alongs.Add(sums[row] / counts[row]);
+            return alongs;
+        }
+
+        /// <summary>The row of anchors nearest a distance along their arm, if within reach; the first of equally near ones.</summary>
+        private static double? NearestRow(IReadOnlyList<double> rowAlongs, double along, double reach)
+        {
+            double? nearest = null;
+            foreach (var rowAlong in rowAlongs)
                 if (Math.Abs(rowAlong - along) <= reach && (!nearest.HasValue || Math.Abs(rowAlong - along) < Math.Abs(nearest.Value - along)))
                     nearest = rowAlong;
-            }
             return nearest;
         }
 
-        /// <summary>
-        /// Moves a point onto the nearest line of a set within reach, at the foot of the perpendicular, located afresh on
-        /// the frame's arms; false and unchanged where no line is that near.
-        /// </summary>
-        private static bool OnMarking(IOmsiMarkingFrame frame, OmsiMarkingSet set, IReadOnlyList<OmsiMarkingAnchor> anchors, double x, double y,
-            double reach, ref int arm, ref double along, ref double across)
+        /// <summary>The path of each line in the order of the lines, null for a null line or one whose anchors are missing.</summary>
+        internal static List<List<double[]>> LinePaths(IOmsiMarkingFrame frame, IReadOnlyList<OmsiMarkingAnchor> anchors, IReadOnlyList<OmsiMarkingLine> lines)
         {
-            if (set == null || set.Lines.Count == 0)
+            var paths = new List<List<double[]>>(lines.Count);
+            foreach (var line in lines)
+                paths.Add(line == null ? null : PathIn(frame, anchors, line));
+            return paths;
+        }
+
+        /// <summary>
+        /// Moves a point onto the nearest line of the targets' set within reach, at the foot of the perpendicular, located
+        /// afresh on the frame's arms; false and unchanged where no line is that near.
+        /// </summary>
+        private static bool OnMarking(OmsiMarkingSnapTargets targets, double x, double y, double reach, ref int arm, ref double along, ref double across)
+        {
+            var frame = targets.Frame;
+            var paths = targets.LinePaths();
+            if (paths.Count == 0)
                 return false;
             double[] foot = null;
             var best = reach * reach;
-            foreach (var line in set.Lines)
+            foreach (var path in paths)
             {
-                if (line == null)
-                    continue;
-                var path = PathIn(frame, anchors, line);
                 if (path == null)
                     continue;
                 for (var index = 1; index < path.Count; index++)

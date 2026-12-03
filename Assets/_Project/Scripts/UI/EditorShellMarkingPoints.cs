@@ -48,7 +48,41 @@ namespace OmsiMapEditor.UI
         private double markingPreviewTotalMilliseconds;
         private double markingPreviewMaxMilliseconds;
 
+        // What a point may snap to, worked out once and held: for the markings as they are (hover and click), keyed by the frame and set
+        // they were made for, and for a drag, from the set without the dragged point, until it is dropped or cancelled. The set is never
+        // changed in place (every edit works on a copy and replaces it), so another frame or set instance is what invalidates the cache.
+        private OmsiMarkingSnapTargets markingSnapTargets;
+        private OmsiMarkingSnapTargets markingDragTargets;
+
         private bool MarkingDragging => markingDragKey != null && markingDragMoved;
+
+        /// <summary>The snap targets of the markings as they are, made again only when the frame or the set is another one.</summary>
+        private OmsiMarkingSnapTargets CurrentMarkingSnapTargets()
+        {
+            if (markingFrame == null || markingSet == null)
+                return null;
+            if (markingSnapTargets == null || !ReferenceEquals(markingSnapTargets.Frame, markingFrame) || !ReferenceEquals(markingSnapTargets.Set, markingSet))
+                markingSnapTargets = OmsiJunctionMarkings.SnapTargets(markingFrame, markingSet);
+            return markingSnapTargets;
+        }
+
+        /// <summary>The snap targets for dragging the point with this key: the markings without it, so it does not snap onto itself or its lines.</summary>
+        private OmsiMarkingSnapTargets DragSnapTargets(string key)
+        {
+            if (markingDragTargets == null)
+            {
+                var without = markingSet.Copy();
+                without.RemovePoint(key);
+                markingDragTargets = OmsiJunctionMarkings.SnapTargets(markingFrame, without);
+            }
+            return markingDragTargets;
+        }
+
+        private void ReleaseMarkingSnapTargets()
+        {
+            markingSnapTargets = null;
+            markingDragTargets = null;
+        }
 
         private bool MarkingShiftHeld => markingForcedShift ?? (mapCanvas != null && mapCanvas.PointerShift);
 
@@ -79,9 +113,9 @@ namespace OmsiMapEditor.UI
         }
 
         /// <summary>Reads the anchors, their world places, heights and colours and the pieces of the lines from a set of markings.</summary>
-        private void LoadMarkingAnchors(OmsiMarkingSet set, bool withPieces = true)
+        private void LoadMarkingAnchors(OmsiMarkingSet set, bool withPieces = true, IReadOnlyList<OmsiMarkingAnchor> crossings = null)
         {
-            markingAnchors = OmsiJunctionMarkings.AllAnchors(markingFrame, set);
+            markingAnchors = crossings != null ? OmsiJunctionMarkings.AllAnchors(markingFrame, set, crossings) : OmsiJunctionMarkings.AllAnchors(markingFrame, set);
             // The pieces are what clicks pick; a dragged point's preview needs none and they cost the most to cut.
             markingPieces = withPieces ? OmsiJunctionMarkings.Pieces(markingFrame, markingAnchors, set.Lines) : new List<OmsiMarkingPiece>();
             markingAnchorPoints.Clear();
@@ -137,13 +171,21 @@ namespace OmsiMapEditor.UI
         /// <summary>Where a free point set at a world point goes, or null where that is off the carriageway of the junction.</summary>
         private OmsiMarkingSnap SnapMarking(OmsiMapPoint world, bool free, OmsiMarkingSet set)
         {
+            return SnapMarking(world, free, set, ReferenceEquals(set, markingSet) ? CurrentMarkingSnapTargets() : null);
+        }
+
+        /// <summary>As above, with the targets already worked out for the set (null works them out with the set where needed).</summary>
+        private OmsiMarkingSnap SnapMarking(OmsiMapPoint world, bool free, OmsiMarkingSet set, OmsiMarkingSnapTargets targets)
+        {
             if (markingFrame == null)
                 return null;
             var local = WorldToObject(world);
             var metersPerPixel = mapCanvas != null && !mapCanvas.ThreeDimensional ? mapCanvas.MetersPerPixel : MarkingPickReach() / MarkingPickPixels;
             var tolerance = OmsiJunctionMarkings.SnapTolerance(metersPerPixel);
             var watch = Stopwatch.StartNew();
-            var snap = OmsiJunctionMarkings.Snap(markingFrame, set, local[0], local[1], free, tolerance);
+            var snap = targets != null
+                ? OmsiJunctionMarkings.Snap(targets, local[0], local[1], free, tolerance)
+                : OmsiJunctionMarkings.Snap(markingFrame, set, local[0], local[1], free, tolerance);
             watch.Stop();
             var milliseconds = watch.Elapsed.TotalMilliseconds;
             markingSnapCount++;
@@ -258,6 +300,7 @@ namespace OmsiMapEditor.UI
             markingDragKey = null;
             markingDragMoved = false;
             markingDragSnap = null;
+            markingDragTargets = null;
             if (!CanEdit || markingMade == null || anchor < 0 || anchor >= markingAnchors.Count || !markingAnchors[anchor].IsFree)
                 return;
             markingDragKey = markingAnchors[anchor].Key;
@@ -289,9 +332,9 @@ namespace OmsiMapEditor.UI
             if (!markingDragMoved)
                 BeginMarkingPointMove();
             markingDragMoved = true;
-            var without = markingSet.Copy();
-            without.RemovePoint(markingDragKey);
-            markingDragSnap = SnapMarking(roadPointer.Value, free, without);
+            // Crossings come from lines between arm anchors only, so they are those of the set as it is, whichever point moves.
+            var crossings = CurrentMarkingSnapTargets().Crossings;
+            markingDragSnap = SnapMarking(roadPointer.Value, free, null, DragSnapTargets(markingDragKey));
             // A point is not dropped onto an anchor or another point: it stays where it was while the pointer is there.
             var onAnchor = markingDragSnap != null && markingDragSnap.AnchorKey != null;
             var preview = markingSet.Copy();
@@ -303,7 +346,7 @@ namespace OmsiMapEditor.UI
                 point.Across = markingDragSnap.Across;
                 point.SnapPlace = markingDragSnap.SnapPlace;
             }
-            LoadMarkingAnchors(preview, false);
+            LoadMarkingAnchors(preview, false, crossings);
             markingDragProblem = markingDragSnap == null || onAnchor;
             markingDragPlan = markingDragSnap == null
                 ? Loc.T("markings.status.point_not_there")
@@ -363,12 +406,12 @@ namespace OmsiMapEditor.UI
             markingDragSnap = null;
             if (key == null || !moved || markingSet == null)
             {
+                markingDragTargets = null;
                 RestoreMarkingAnchors();
                 return;
             }
-            var without = markingSet.Copy();
-            without.RemovePoint(key);
-            var snap = SnapMarking(new OmsiMapPoint(x, y), free, without);
+            var snap = SnapMarking(new OmsiMapPoint(x, y), free, null, DragSnapTargets(key));
+            markingDragTargets = null;
             var set = markingSet.Copy();
             var point = set.Points.Find(candidate => candidate.Key == key);
             if (snap == null || point == null)
@@ -407,6 +450,7 @@ namespace OmsiMapEditor.UI
             markingDragKey = null;
             markingDragMoved = false;
             markingDragSnap = null;
+            markingDragTargets = null;
             if (!moved)
                 return;
             RestoreMarkingAnchors();
@@ -555,9 +599,15 @@ namespace OmsiMapEditor.UI
             var pieces = Mean(() => OmsiJunctionMarkings.Pieces(markingFrame, markingAnchors, markingSet.Lines));
             var snap = Mean(() => OmsiJunctionMarkings.Snap(markingFrame, markingSet, local[0], local[1], free, tolerance));
             var copy = Mean(() => markingSet.Copy());
+            var targets = OmsiJunctionMarkings.SnapTargets(markingFrame, markingSet);
+            var targetsCost = Mean(() => OmsiJunctionMarkings.SnapTargets(markingFrame, markingSet));
+            var snapTargets = Mean(() => OmsiJunctionMarkings.Snap(targets, local[0], local[1], free, tolerance));
+            var anchorsCached = Mean(() => OmsiJunctionMarkings.AllAnchors(markingFrame, markingSet, targets.Crossings));
             Debug.Log("Marking cost breakdown (" + markingSet.Lines.Count + " lines, " + markingAnchors.Count + " anchors, " + markingPieces.Count + " pieces): AllAnchors " +
                       anchors.ToString("0.00", CultureInfo.InvariantCulture) + " ms, Pieces " + pieces.ToString("0.00", CultureInfo.InvariantCulture) + " ms, Snap " +
-                      snap.ToString("0.00", CultureInfo.InvariantCulture) + " ms, Copy " + copy.ToString("0.00", CultureInfo.InvariantCulture) + " ms");
+                      snap.ToString("0.00", CultureInfo.InvariantCulture) + " ms, Copy " + copy.ToString("0.00", CultureInfo.InvariantCulture) + " ms, SnapTargets (once) " +
+                      targetsCost.ToString("0.00", CultureInfo.InvariantCulture) + " ms, Snap (targets) " + snapTargets.ToString("0.000", CultureInfo.InvariantCulture) +
+                      " ms, AllAnchors (cached crossings) " + anchorsCached.ToString("0.00", CultureInfo.InvariantCulture) + " ms");
         }
 
         private void RunMarkingDrag(List<string> words)
