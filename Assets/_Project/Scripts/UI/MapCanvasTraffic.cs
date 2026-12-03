@@ -224,11 +224,14 @@ namespace OmsiMapEditor.UI
         /// <summary>In the 3D view the signs of the pieces around the camera's centre show as from above at the same height.</summary>
         private void DrawTrafficLabels3D(Painter2D painter, MapOrbitCamera camera)
         {
-            var reach = OrbitDistance * 2f;
-            var area = new Rect(OrbitTarget.x - reach, OrbitTarget.y - reach, reach * 2f, reach * 2f);
-            var window = CurrentVisibilityWindow();
-            if (TryClipRectToVisibility(area, window, out var visible))
-                DrawTrafficLabels(painter, visible, window, camera);
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.CanvasTraffic3D))
+            {
+                var reach = OrbitDistance * 2f;
+                var area = new Rect(OrbitTarget.x - reach, OrbitTarget.y - reach, reach * 2f, reach * 2f);
+                var window = CurrentVisibilityWindow();
+                if (TryClipRectToVisibility(area, window, out var visible))
+                    DrawTrafficLabels(painter, visible, window, camera);
+            }
         }
     }
 }

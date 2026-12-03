@@ -3,6 +3,7 @@
   "filedialog.config": "Konfigurace mapy OMSI (global.cfg)",
   "filedialog.project": "Projekt MapWorks (*.omproj)",
   "filedialog.png": "Obrázek PNG (*.png)",
+  "filedialog.text": "Textové soubory (*.txt)",
   "filedialog.heightmaps": "Výškové mapy (*.png, *.tif, *.tiff)",
   "filedialog.pictures": "Obrázky (*.jpg, *.jpeg, *.png, *.bmp, *.tga)",
   "filedialog.groundtextures": "Textury podkladu (*.bmp, *.tga, *.dds)",

@@ -342,82 +342,88 @@ namespace OmsiMapEditor.World
 
         private void Update()
         {
-            if (loading != null && loading.IsCompleted)
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsUpdate))
             {
-                var task = loading;
-                loading = null;
-                if (loadingGeneration != generation)
-                    return;
-                if (task.IsFaulted)
+                if (loading != null && loading.IsCompleted)
                 {
-                    Debug.LogException(task.Exception);
-                    Loaded?.Invoke(Loc.T("world.objects.failed", ("reason", task.Exception?.GetBaseException().Message ?? string.Empty)));
-                    return;
+                    var task = loading;
+                    loading = null;
+                    if (loadingGeneration != generation)
+                        return;
+                    if (task.IsFaulted)
+                    {
+                        Debug.LogException(task.Exception);
+                        Loaded?.Invoke(Loc.T("world.objects.failed", ("reason", task.Exception?.GetBaseException().Message ?? string.Empty)));
+                        return;
+                    }
+                    pending = task.Result;
+                    pendingKind = 0;
                 }
-                pending = task.Result;
-                pendingKind = 0;
-            }
 
-            if (pending != null)
-                ContinueUpload();
-            if (stream != null)
-                ContinueStream();
+                if (pending != null)
+                    ContinueUpload();
+                if (stream != null)
+                    ContinueStream();
 
-            // A placement or row preview of a kind the map does not use yet; read like a newly placed kind.
-            var previewed = previewAsset != null && !requestedKinds.Contains(previewAsset) ? previewAsset : rowPreviewAsset;
-            if (previewed != null && loading == null && pending == null && summary != null && requestedKinds.Add(previewed))
-            {
-                var missing = new List<string> { previewed };
-                var root = installationRoot;
-                loadingGeneration = generation;
-                loading = Task.Run(() =>
+                // A placement or row preview of a kind the map does not use yet; read like a newly placed kind.
+                var previewed = previewAsset != null && !requestedKinds.Contains(previewAsset) ? previewAsset : rowPreviewAsset;
+                if (previewed != null && loading == null && pending == null && summary != null && requestedKinds.Add(previewed))
                 {
-                    var data = new LoadData();
-                    ReadKinds(missing, root, data);
-                    return data;
-                });
-            }
+                    var missing = new List<string> { previewed };
+                    var root = installationRoot;
+                    loadingGeneration = generation;
+                    loading = Task.Run(() =>
+                    {
+                        var data = new LoadData();
+                        ReadKinds(missing, root, data);
+                        return data;
+                    });
+                }
 
-            if (placementsDirty && pending == null && loading == null && summary != null && (stream == null || stream.TerrainsTaken))
-            {
-                placementsDirty = false;
-                var started = Time.realtimeSinceStartup;
-                UpdatePlacements();
-                lastPlacementSeconds = Time.realtimeSinceStartup - started;
+                if (placementsDirty && pending == null && loading == null && summary != null && (stream == null || stream.TerrainsTaken))
+                {
+                    placementsDirty = false;
+                    var started = Time.realtimeSinceStartup;
+                    UpdatePlacements();
+                    lastPlacementSeconds = Time.realtimeSinceStartup - started;
+                }
+                UpdatePreviews();
             }
-            UpdatePreviews();
         }
 
         private void LateUpdate()
         {
             if (!objectsVisible || targetCamera == null || !targetCamera.enabled)
                 return;
-            UpdateVisibility();
-            foreach (var kind in drawOrder)
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsLateUpdate))
             {
-                if (kind.Mesh == null)
-                    continue;
-                if (kind.Dirty)
-                    Gather(kind);
-                if (kind.InstanceCount > 0)
-                    DrawKind(kind, kind.Instances, kind.CrossInstances, kind.InstanceCount);
-            }
+                UpdateVisibility();
+                foreach (var kind in drawOrder)
+                {
+                    if (kind.Mesh == null)
+                        continue;
+                    if (kind.Dirty)
+                        Gather(kind);
+                    if (kind.InstanceCount > 0)
+                        DrawKind(kind, kind.Instances, kind.CrossInstances, kind.InstanceCount);
+                }
 
-            if (previewAsset != null && previewPosition.HasValue && kinds.TryGetValue(previewAsset, out var preview) && preview.Mesh != null)
-            {
-                // Stands where placing puts it: on the terrain, upright; an absolute height is set to the terrain there.
-                var position = previewPosition.Value;
-                var ground = previewHeight ?? GroundAt(position.x + originX, position.y + originY);
-                var frame = Matrix4x4.TRS(new Vector3(position.x, (float)ground, position.y),
-                    Orientation(previewHeading, 0.0, 0.0), Vector3.one);
-                if (previewFrame.HasValue && Math.Abs(position.x + originX - previewFrameX) < 0.01 && Math.Abs(position.y + originY - previewFrameY) < 0.01)
-                    frame = previewFrame.Value;
-                var crossed = ThreeDimensional && preview.CrossMaterial != null;
-                previewInstance[0] = crossed ? CrossMatrix(preview.Model, frame) : InstanceMatrix(preview.Model, frame);
-                DrawKind(preview, previewInstance, previewInstance, 1);
+                if (previewAsset != null && previewPosition.HasValue && kinds.TryGetValue(previewAsset, out var preview) && preview.Mesh != null)
+                {
+                    // Stands where placing puts it: on the terrain, upright; an absolute height is set to the terrain there.
+                    var position = previewPosition.Value;
+                    var ground = previewHeight ?? GroundAt(position.x + originX, position.y + originY);
+                    var frame = Matrix4x4.TRS(new Vector3(position.x, (float)ground, position.y),
+                        Orientation(previewHeading, 0.0, 0.0), Vector3.one);
+                    if (previewFrame.HasValue && Math.Abs(position.x + originX - previewFrameX) < 0.01 && Math.Abs(position.y + originY - previewFrameY) < 0.01)
+                        frame = previewFrame.Value;
+                    var crossed = ThreeDimensional && preview.CrossMaterial != null;
+                    previewInstance[0] = crossed ? CrossMatrix(preview.Model, frame) : InstanceMatrix(preview.Model, frame);
+                    DrawKind(preview, previewInstance, previewInstance, 1);
+                }
+                DrawRowPreview();
+                DrawGroupPreview();
             }
-            DrawRowPreview();
-            DrawGroupPreview();
         }
 
         /// <summary>
@@ -469,12 +475,15 @@ namespace OmsiMapEditor.World
         /// <summary>Draws instances of a kind: its model, or in 3D a tree's crossed planes, then blended materials.</summary>
         private void DrawKind(KindData kind, Matrix4x4[] instances, Matrix4x4[] crossInstances, int count)
         {
-            var crossed = ThreeDimensional && kind.CrossMaterial != null;
-            var mesh = crossed ? treeCross : kind.Mesh;
-            var drawn = crossed ? crossInstances : instances;
-            Draw(mesh, crossed ? kind.CrossMaterials : kind.Materials, drawn, count);
-            if (!crossed && kind.BlendedMaterials != null)
-                Draw(mesh, kind.BlendedMaterials, drawn, count);
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsDrawInstanced))
+            {
+                var crossed = ThreeDimensional && kind.CrossMaterial != null;
+                var mesh = crossed ? treeCross : kind.Mesh;
+                var drawn = crossed ? crossInstances : instances;
+                Draw(mesh, crossed ? kind.CrossMaterials : kind.Materials, drawn, count);
+                if (!crossed && kind.BlendedMaterials != null)
+                    Draw(mesh, kind.BlendedMaterials, drawn, count);
+            }
         }
 
         /// <summary>Draws the first instances with one material per submesh; null materials are left out.</summary>

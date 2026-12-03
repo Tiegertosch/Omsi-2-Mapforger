@@ -92,6 +92,7 @@
             <ui:Button name="road-builder-menu-item" text="Road builder..." class="menu-popup-item" />
             <ui:Label class="menu-divider" />
             <ui:Button name="check-map-menu-item" text="Check map..." class="menu-popup-item" />
+            <ui:Button name="profiler-menu-item" text="Performance profiler..." class="menu-popup-item" />
         </ui:VisualElement>
         <ui:VisualElement name="help-menu" class="menu-popup help-menu">
             <ui:Button name="check-updates-menu-item" text="Check for updates..." class="menu-popup-item" tooltip="Look on GitHub for a newer release of MapWorks and install it" />
