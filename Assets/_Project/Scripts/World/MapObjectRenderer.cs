@@ -307,6 +307,24 @@ namespace OmsiMapEditor.World
             placementsDirty = true;
         }
 
+        /// <summary>
+        /// Refreshes spline-attached object rows only when at least one changed spline tile (or an adjacent tile) has
+        /// spline attachments or laid rows; returns immediately otherwise without triggering a full-map row relayout.
+        /// </summary>
+        public void RefreshPlacementsForSplineTiles(IReadOnlyList<OmsiTileSummary> changedTiles)
+        {
+            if (changedTiles == null || rowsByTile == null || summary == null)
+            {
+                RefreshPlacements();
+                return;
+            }
+            if (changedTiles.Count == 0)
+                return;
+            if (!HasAffectedSplineRows(changedTiles))
+                return;
+            RefreshPlacements();
+        }
+
         /// <summary>Reads the terrain of some tiles again after roads fitted it; objects on it stand on the new ground.</summary>
         public void RefreshTerrain(IEnumerable<OmsiTileSummary> tiles, IOmsiFileSource source)
         {

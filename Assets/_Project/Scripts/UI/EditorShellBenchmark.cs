@@ -82,6 +82,7 @@ namespace OmsiMapEditor.UI
                      benchmarkFrames.FindAll(frame => frame > 100.0).Count + " over 100 ms, " + benchmarkFrames.FindAll(frame => frame > 1000.0).Count + " over 1 s");
                 benchmarkFrames = null;
             }
+            groundRenderer?.FlushPendingUpdates();
             for (var frame = 0; frame < 10; frame++)
                 yield return null;
             Line(BenchmarkMemory());
@@ -160,6 +161,7 @@ namespace OmsiMapEditor.UI
                     yield return null;
                     yield return null;
                     after.Frames.Add(Time.unscaledDeltaTime * 1000.0);
+                    groundRenderer?.FlushPendingUpdates();
                     for (var frame = 0; frame < 5; frame++)
                         yield return null;
                 }

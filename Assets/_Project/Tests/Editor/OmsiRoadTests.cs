@@ -4318,25 +4318,41 @@ namespace OmsiMapEditor.Tests
                 "[splinehelper]\r\nSplines\\road.sli\r\n-7\r\n0\r\n0\r\n-90\r\n");
             var session = OpenProject();
             var summary = session.Read();
-            // A road without terrain alignment far from tile 1, 0: cutting it fits no terrain, while building a piece, or taking a step
-            // back, fits the terrain of both tiles again.
+            // A road near the border of tile 1, 0 with only the first cut piece aligned to terrain: the cut on the unaligned
+            // piece succeeds first, then cutting the aligned piece fails to fit tile 1, 0's terrain and fails to roll back.
             var road = session.CreateRoad(summary, OmsiRoadPlanner.Plan(new OmsiRoadRequest
             {
-                StartX = 100, StartY = 180, StartHeight = 2, EndX = 100, EndY = 280, EndHeight = 2, HeightMode = OmsiRoadHeightMode.Manual
-            }, null), @"Splines\road.sli", null, null);
+                StartX = 290, StartY = 180, StartHeight = 2, EndX = 290, EndY = 280, EndHeight = 2, HeightMode = OmsiRoadHeightMode.Manual
+            }, null), @"Splines\road.sli", null, null, alignTerrain: false);
+            var alignedPiece = summary.Tiles[0].Splines.Single(candidate => candidate.Id == road.SplineIds[1]);
+            session.SetTerrainAlignment(summary, new[] { new KeyValuePair<OmsiTileSummary, OmsiSplineRecord>(summary.Tiles[0], alignedPiece) }, true);
             var spline = summary.Tiles[0].Splines.Single(candidate => candidate.Id == road.SplineIds[1]);
-            var plan = OmsiJunctionInsertion.Plan(summary, new OmsiJunctionCatalog(installation), @"Sceneryobjects\Test\tee.sco", summary.Tiles[0], spline, 25.0, 110, 230);
+            var plan = OmsiJunctionInsertion.Plan(summary, new OmsiJunctionCatalog(installation), @"Sceneryobjects\Test\tee.sco", summary.Tiles[0], spline, 25.0, 295, 230);
             Assert.IsNull(plan.Problem);
-            // As above: a copy of the terrain beside that fitting gives back the original of, held open so it cannot go.
+            // Alter the saved shaped terrain copy so refitting must write it again, and block that write; once the inner
+            // roll-back fails, also block tile_0_0.map so the insertion's own roll-back of the earlier cut fails too.
             session.Workspace.Save("tile_1_0.map.terrain", ChangedLastByte(session.Workspace.ReadAllBytes("tile_1_0.map.terrain")));
             var raised = OmsiMapWorkspaceTests.WatchRollBackFailures(session);
+            IDisposable blockTile = null;
+            session.RollBackFailed += _ =>
+            {
+                if (blockTile == null)
+                    blockTile = OmsiMapWorkspaceTests.BlockWrites(session.Workspace, "tile_0_0.map", false);
+            };
 
             OmsiRollBackFailedException failed;
-            using (OmsiMapWorkspaceTests.BlockWrites(session.Workspace, "tile_1_0.map.terrain", true))
-                failed = Assert.Throws<OmsiRollBackFailedException>(() => session.InsertJunction(summary, plan));
+            try
+            {
+                using (OmsiMapWorkspaceTests.BlockWrites(session.Workspace, "tile_1_0.map.terrain", false))
+                    failed = Assert.Throws<OmsiRollBackFailedException>(() => session.InsertJunction(summary, plan));
+            }
+            finally
+            {
+                blockTile?.Dispose();
+            }
 
-            // The first piece to a connection point fails to fit the terrain and to be taken back, which it reports; taking back the cuts
-            // and the object before it fails too, and the insertion that holds both does not report it again.
+            // Cutting the aligned piece fails to fit the terrain and to be taken back, which it reports; taking back the earlier
+            // cut fails too, and the insertion that holds both does not report it again.
             Assert.AreEqual(1, raised.Count, "The failed roll-back is reported once.");
             Assert.AreNotSame(failed, raised[0], "The insertion's own roll-back failed as well.");
             Assert.IsTrue(HoldsException(failed, raised[0]), "The failure thrown holds the one reported.");
@@ -4487,6 +4503,340 @@ namespace OmsiMapEditor.Tests
             Assert.Throws<OmsiStepRefusedException>(() => session.Undo(summary, road));
             Assert.Throws<OmsiStepRefusedException>(() => session.Undo(summary, placed));
             OmsiMapWorkspaceTests.AssertSameFiles(files, OmsiMapWorkspaceTests.WorkspaceFiles(session.Workspace));
+        }
+
+        private sealed class CountingSource : IOmsiFileSource
+        {
+            private readonly IOmsiFileSource inner;
+            public readonly List<string> ReadPaths = new List<string>();
+
+            public CountingSource(IOmsiFileSource inner)
+            {
+                this.inner = inner;
+            }
+
+            public string RootPath => inner.RootPath;
+            public bool FileExists(string relativePath) => inner.FileExists(relativePath);
+            public IReadOnlyList<string> EnumerateFiles(string relativeFolder, string searchPattern, bool recursive) =>
+                inner.EnumerateFiles(relativeFolder, searchPattern, recursive);
+
+            public byte[] ReadAllBytes(string relativePath)
+            {
+                ReadPaths.Add(relativePath);
+                return inner.ReadAllBytes(relativePath);
+            }
+        }
+
+        [Test]
+        public void IdAllocatorFromSummaryMatchesForMapWithoutRereadingBaseTiles()
+        {
+            var chronoFolder = Path.Combine(mapFolder, "Chrono", "V1");
+            Directory.CreateDirectory(chronoFolder);
+            WriteUtf16(Path.Combine("Chrono", "V1", "tile_0_0.map"), "[version]", "14", "",
+                "[object]", "0", @"Sceneryobjects\stop.sco", "150", "10", "10", "0", "0", "0", "0", "0", "");
+
+            var source = new OmsiFolderSource(mapFolder);
+            var summary = OmsiMapReader.Read(source, "global.cfg");
+            var fromMap = OmsiIdAllocator.ForMap(source, "global.cfg");
+            var counting = new CountingSource(source);
+            var fromSummary = OmsiIdAllocator.FromSummary(summary, counting, "global.cfg");
+
+            Assert.AreEqual(fromMap.NextIdCode, fromSummary.NextIdCode);
+            Assert.AreEqual(fromMap.HighestUsedId, fromSummary.HighestUsedId);
+            Assert.AreEqual(fromMap.NextFreeId, fromSummary.NextFreeId);
+            Assert.AreEqual(fromMap.UsedIdCount, fromSummary.UsedIdCount);
+            Assert.AreEqual(151, fromSummary.NextFreeId);
+            CollectionAssert.AreEqual(new[] { Path.Combine("Chrono", "V1", "tile_0_0.map") }, counting.ReadPaths);
+        }
+
+        [Test]
+        public void IdAllocatorFromSummaryRespectsHighestBaseTileIdWhenChronoDeletesHighestBaseElement()
+        {
+            // Stale NextIDCode (10) below base spline 200; Chrono variant deletes spline 200 from the overlaid tiles.
+            WriteUtf16("global.cfg", "[NextIDCode]", "10", "", "[map]", "0", "0", "tile_0_0.map", "", "[map]", "1", "0", "tile_1_0.map", "");
+            WriteUtf16("tile_0_0.map", "[version]", "14", "",
+                "[spline]", "0", @"Splines\road.sli", "200", "0", "0", "100", "2", "100", "0", "50", "0", "0", "0", "0", "0", "0", "0", "0", "");
+            var chronoFolder = Path.Combine(mapFolder, "Chrono", "V1");
+            Directory.CreateDirectory(chronoFolder);
+            WriteUtf16(Path.Combine("Chrono", "V1", "Chrono.cfg"), "[startdate]", "19920401", "", "[enddate]", "19920414", "");
+            WriteUtf16(Path.Combine("Chrono", "V1", "tile_0_0.map"), "[version]", "14", "",
+                "[selspline]", "200", "", "[delete]", "");
+
+            var source = new OmsiFolderSource(mapFolder);
+            var baseSummary = OmsiMapReader.Read(source, "global.cfg");
+            var overlay = OmsiChrono.Overlay(baseSummary, source, OmsiChrono.ReadVariants(source), out _);
+            CollectionAssert.IsEmpty(overlay.Tiles[0].Splines);
+            Assert.AreEqual(200, overlay.HighestBaseTileId);
+
+            var fromSummary = OmsiIdAllocator.FromSummary(overlay, source, "global.cfg");
+            Assert.AreEqual(200, fromSummary.HighestUsedId);
+            Assert.AreEqual(201, fromSummary.NextFreeId);
+        }
+
+        [Test]
+        public void WarmUpIdBoundaryWithSummarySnapshotsBeforeMainThreadMutations()
+        {
+            var session = OpenProject();
+            var summary = session.Read();
+            var originalSpline = summary.Tiles[0].Splines.Single(spline => spline.Id == 10);
+
+            session.WarmUpIdBoundary(summary);
+            // Immediately mutate summary on the main thread (NextIdCode, HighestBaseTileId, tile.Objects, tile.Splines)
+            // before querying FirstNewId via IsBuiltHere / ShapesTerrain.
+            var placed = session.PlaceObject(summary, summary.Tiles[0], @"Sceneryobjects\stop.sco", 15, 15, 0, 0);
+            var plan = OmsiRoadPlanner.Plan(new OmsiRoadRequest
+            {
+                StartX = 200, StartY = 100, StartHeight = 2, EndX = 280, EndY = 100, EndHeight = 2, HeightMode = OmsiRoadHeightMode.Manual
+            }, null);
+            var created = session.CreateRoad(summary, plan, @"Splines\road.sli", null, null, true);
+            var firstBuiltSpline = summary.Tiles[0].Splines.Single(spline => spline.Id == created.SplineIds[0]);
+
+            Assert.AreEqual(100, placed.Record.Id);
+            Assert.AreEqual(101, created.SplineIds[0]);
+            Assert.IsFalse(session.IsBuiltHere(originalSpline), "original spline should remain below FirstNewId");
+            Assert.IsTrue(session.ShapesTerrain(firstBuiltSpline), "first spline built after WarmUpIdBoundary should shape terrain");
+        }
+
+        [Test]
+        public void WarmUpIdBoundaryWithSummaryIncludesChronoAndModifiedBaseTilesOnReopen()
+        {
+            var chronoFolder = Path.Combine(mapFolder, "Chrono", "V1");
+            Directory.CreateDirectory(chronoFolder);
+            WriteUtf16(Path.Combine("Chrono", "V1", "tile_0_0.map"), "[version]", "14", "",
+                "[object]", "0", @"Sceneryobjects\stop.sco", "150", "10", "10", "0", "0", "0", "0", "0", "");
+
+            var session = OpenProject();
+            var summary = session.Read();
+            session.WarmUpIdBoundary(summary);
+
+            var originalSpline = summary.Tiles[0].Splines.Single(spline => spline.Id == 10);
+            Assert.IsFalse(session.IsBuiltHere(originalSpline));
+
+            var readsBefore = session.Workspace.ReadCount;
+            var placed = session.PlaceObject(summary, summary.Tiles[0], @"Sceneryobjects\stop.sco", 15, 15, 0, 0);
+            var placeReads = session.Workspace.ReadCount - readsBefore;
+            Assert.AreEqual(5, placeReads,
+                "PlaceObject should read only the target tile, global.cfg and the Chrono tile without re-reading unmodified base tiles (got " + placeReads + ").");
+            Assert.AreEqual(151, placed.Record.Id);
+
+            var plan = OmsiRoadPlanner.Plan(new OmsiRoadRequest
+            {
+                StartX = 200, StartY = 100, StartHeight = 2, EndX = 280, EndY = 100, EndHeight = 2, HeightMode = OmsiRoadHeightMode.Manual
+            }, null);
+            var created = session.CreateRoad(summary, plan, @"Splines\road.sli", null, null, true);
+            var builtId = created.SplineIds[0];
+            var builtSpline = summary.Tiles[0].Splines.Single(spline => spline.Id == builtId);
+            Assert.AreEqual(152, builtId);
+            Assert.IsTrue(session.ShapesTerrain(builtSpline), "built spline should shape terrain");
+
+            // Reopening the project after global.cfg and tile_0_0.map were modified in the workspace keeps the original ID boundary.
+            var reopened = OpenProject();
+            var reopenedSummary = reopened.Read();
+            reopened.WarmUpIdBoundary(reopenedSummary);
+            var reopenedOriginal = reopenedSummary.Tiles[0].Splines.Single(spline => spline.Id == 10);
+            var reopenedBuilt = reopenedSummary.Tiles[0].Splines.Single(spline => spline.Id == builtId);
+            Assert.IsFalse(reopened.IsBuiltHere(reopenedOriginal), "original spline should not be built here");
+            Assert.IsTrue(reopened.ShapesTerrain(reopenedBuilt), "reopened built spline should shape terrain");
+        }
+
+        [Test]
+        public void WarmUpReferenceIndexCachesIndexUntilWorkspaceWritesAdvance()
+        {
+            // Read-only sessions have no workspace; WarmUpReferenceIndex is a safe no-op.
+            var readOnlySession = OmsiMapSession.OpenReadOnly(Path.Combine(mapFolder, "global.cfg"));
+            readOnlySession.WarmUpReferenceIndex();
+
+            var session = OpenProject();
+            var summary = session.Read();
+            session.WarmUpReferenceIndex();
+            var first = session.GetReferenceIndex();
+            var second = session.GetReferenceIndex();
+            Assert.AreSame(first, second);
+            Assert.AreSame(first, session.BuildReferenceIndex());
+
+            var spline10 = summary.Tiles[0].Splines.Single(spline => spline.Id == 10);
+            var deleted = session.DeleteSpline(summary, summary.Tiles[0], spline10, first);
+            Assert.IsTrue(deleted.Succeeded);
+
+            var afterWrite = session.GetReferenceIndex();
+            Assert.AreNotSame(first, afterWrite);
+            Assert.AreSame(afterWrite, session.GetReferenceIndex());
+        }
+
+        [Test]
+        public void BatchDeleteSplinesWithSharedReferenceIndexOpensNeighboursAndAvoidsReferenceRebuilds()
+        {
+            var session = OpenProject();
+            var summary = session.Read();
+            var end = OmsiSplineEnd.FindFree(summary, 100, 151, 2.0);
+            var start = end.Position(summary.TileSizeMeters);
+            var plan = OmsiRoadPlanner.Plan(new OmsiRoadRequest
+            {
+                StartX = start.X, StartY = start.Y, StartHeadingDegrees = end.OutwardHeadingDegrees, StartHeight = end.Height,
+                EndX = start.X, EndY = start.Y + 60, EndHeight = 2, HeightMode = OmsiRoadHeightMode.Manual, MaximumPieceLength = 25
+            }, null);
+            var road = session.CreateRoad(summary, plan, @"Splines\road.sli", end, null);
+            Assert.AreEqual(3, road.SplineIds.Count);
+
+            session.WarmUpReferenceIndex();
+            var references = session.GetReferenceIndex();
+
+            foreach (var id in new[] { road.SplineIds[0], road.SplineIds[1] })
+            {
+                var tile = summary.Tiles.Single(candidate => candidate.Splines.Exists(spline => spline.Id == id));
+                var record = tile.Splines.Single(spline => spline.Id == id);
+                var result = session.DeleteSpline(summary, tile, record, references);
+                Assert.IsTrue(result.Succeeded, "Expected spline " + id + " to delete cleanly.");
+            }
+
+            var spline10 = summary.Tiles[0].Splines.Single(spline => spline.Id == 10);
+            var remaining = summary.Tiles[0].Splines.Single(spline => spline.Id == road.SplineIds[2]);
+            Assert.AreEqual(0, spline10.NextId);
+            Assert.AreEqual(0, remaining.PreviousId);
+            Assert.IsFalse(summary.Tiles[0].Splines.Exists(spline => spline.Id == road.SplineIds[0] || spline.Id == road.SplineIds[1]));
+
+            var refreshed = session.GetReferenceIndex();
+            Assert.AreNotSame(references, refreshed);
+            CollectionAssert.IsEmpty(refreshed.To(road.SplineIds[0]));
+            CollectionAssert.IsEmpty(refreshed.To(road.SplineIds[1]));
+        }
+
+        [Test]
+        public void CreateRoadWithoutAlignTerrainSkipsTerrainReshapeOnCreateUndoRedo()
+        {
+            var session = OpenProject();
+            var summary = session.Read();
+            var plan = OmsiRoadPlanner.Plan(new OmsiRoadRequest
+            {
+                StartX = 20, StartY = 20, EndX = 80, EndY = 20,
+                StartHeight = 2, EndHeight = 2, HeightMode = OmsiRoadHeightMode.Manual, MaximumPieceLength = 25
+            }, null);
+            var change = session.CreateRoad(summary, plan, @"Splines\road.sli", null, null, alignTerrain: false);
+
+            Assert.IsFalse(change.AffectsTerrain);
+            CollectionAssert.IsEmpty(change.TerrainTiles);
+
+            session.Undo(summary, change);
+            CollectionAssert.IsEmpty(change.TerrainTiles);
+
+            session.Redo(summary, change);
+            CollectionAssert.IsEmpty(change.TerrainTiles);
+
+            var alignedPlan = OmsiRoadPlanner.Plan(new OmsiRoadRequest
+            {
+                StartX = 20, StartY = 50, EndX = 80, EndY = 50,
+                StartHeight = 5, EndHeight = 5, HeightMode = OmsiRoadHeightMode.Manual, MaximumPieceLength = 25
+            }, null);
+            var aligned = session.CreateRoad(summary, alignedPlan, @"Splines\road.sli", null, null, alignTerrain: true);
+            Assert.IsTrue(aligned.AffectsTerrain);
+            CollectionAssert.IsNotEmpty(aligned.TerrainTiles);
+
+            session.Undo(summary, aligned);
+            CollectionAssert.IsNotEmpty(aligned.TerrainTiles);
+
+            session.Redo(summary, aligned);
+            CollectionAssert.IsNotEmpty(aligned.TerrainTiles);
+        }
+
+        [Test]
+        public void IncrementalKeepChainsUpdatesChainOffsetsAndRowStartDistancesOnCreateSplitDelete()
+        {
+            var session = OpenProject();
+            var summary = session.Read();
+
+            // Build a 3-piece road continuing from spline 10 (length 50, north from 100,100 to 100,150).
+            var endOf10 = OmsiSplineEnd.FindFree(summary, 100, 150, 2.0);
+            var start = endOf10.Position(summary.TileSizeMeters);
+            var extendPlan = OmsiRoadPlanner.Plan(new OmsiRoadRequest
+            {
+                StartX = start.X, StartY = start.Y, StartHeadingDegrees = endOf10.OutwardHeadingDegrees, StartHeight = endOf10.Height,
+                EndX = start.X, EndY = start.Y + 60, EndHeight = 2, HeightMode = OmsiRoadHeightMode.Manual, MaximumPieceLength = 20
+            }, null);
+            var created = session.CreateRoad(summary, extendPlan, @"Splines\road.sli", endOf10, null, alignTerrain: false);
+            Assert.AreEqual(3, created.SplineIds.Count);
+            CollectionAssert.IsEmpty(OmsiMapSession.StaleChainOffsets(summary));
+
+            var tile = summary.Tiles[0];
+            var piece0 = tile.Splines.Single(s => s.Id == created.SplineIds[0]);
+            var piece1 = tile.Splines.Single(s => s.Id == created.SplineIds[1]);
+            var piece2 = tile.Splines.Single(s => s.Id == created.SplineIds[2]);
+            Assert.AreEqual(50.0, piece0.ChainOffset.Value, 1e-3);
+            Assert.AreEqual(70.0, piece1.ChainOffset.Value, 1e-3);
+            Assert.AreEqual(90.0, piece2.ChainOffset.Value, 1e-3);
+
+            // Attach a row on piece2 (at ChainOffset 90) so we can verify row start distances shift on middle-chain deletion.
+            var rowPlan = OmsiAttachmentRows.Plan(summary, new OmsiSplineAttachmentLayout(summary), tile, piece2,
+                new OmsiAttachmentRowRequest { AssetPath = "lamp.sco", Interval = 10.0 }, 95.0, 105.0);
+            Assert.IsNull(rowPlan.Problem);
+            var attached = session.AddAttachmentRow(summary, rowPlan);
+            Assert.AreEqual(1, attached.Added.Count);
+            var rowId = attached.Added[0].Value.Id;
+            var rowBefore = tile.SplineAttachments.Single(r => r.Id == rowId);
+            Assert.AreEqual(95.0, rowBefore.StartDistance, 1e-3);
+
+            // Split piece0 (length 20) at 8 m: total chain length before piece1 & piece2 stays 70 & 90, new piece starts at 58.
+            var split = session.SplitSpline(summary, tile, tile.Splines.Single(s => s.Id == created.SplineIds[0]), 8.0);
+            Assert.IsTrue(split.Succeeded);
+            Assert.IsFalse(split.Change.AffectsTerrain);
+            CollectionAssert.IsEmpty(OmsiMapSession.StaleChainOffsets(summary));
+            var splitNew = tile.Splines.Single(s => s.Id == split.Change.SplineIds[1]);
+            Assert.AreEqual(58.0, splitNew.ChainOffset.Value, 1e-3);
+            Assert.AreEqual(70.0, tile.Splines.Single(s => s.Id == created.SplineIds[1]).ChainOffset.Value, 1e-3);
+            Assert.AreEqual(90.0, tile.Splines.Single(s => s.Id == created.SplineIds[2]).ChainOffset.Value, 1e-3);
+
+            // Delete piece1 in the middle of the chain: piece2 now starts a new chain at 0, and its row shifts by -90 to 5.0!
+            var deleted = session.DeleteSpline(summary, tile, tile.Splines.Single(s => s.Id == created.SplineIds[1]));
+            Assert.IsTrue(deleted.Succeeded);
+            Assert.IsFalse(deleted.Change.AffectsTerrain);
+            CollectionAssert.IsEmpty(OmsiMapSession.StaleChainOffsets(summary));
+            var piece2After = tile.Splines.Single(s => s.Id == created.SplineIds[2]);
+            Assert.AreEqual(0.0, piece2After.ChainOffset.Value, 1e-3);
+            var rowAfter = tile.SplineAttachments.Single(r => r.Id == rowId);
+            Assert.AreEqual(5.0, rowAfter.StartDistance, 1e-3);
+        }
+
+        [Test]
+        public void UpdateSplinesAndSetTerrainAlignmentTrackAffectsTerrain()
+        {
+            var session = OpenProject();
+            var summary = session.Read();
+            var plan = OmsiRoadPlanner.Plan(new OmsiRoadRequest
+            {
+                StartX = 20, StartY = 20, EndX = 60, EndY = 20,
+                StartHeight = 2, EndHeight = 2, HeightMode = OmsiRoadHeightMode.Manual, MaximumPieceLength = 40
+            }, null);
+            var created = session.CreateRoad(summary, plan, @"Splines\road.sli", null, null, alignTerrain: false);
+            var tile = summary.Tiles[0];
+            var spline = tile.Splines.Single(s => s.Id == created.SplineIds[0]);
+
+            var movedNoAlign = session.UpdateSplines(summary, new[]
+            {
+                new OmsiSplineGeometry
+                {
+                    Tile = tile, Spline = spline, LocalX = spline.LocalX, LocalY = spline.LocalY,
+                    Height = 3.0, HeadingDegrees = spline.HeadingDegrees, LengthMeters = spline.LengthMeters,
+                    RadiusMeters = spline.RadiusMeters, GradientStartPercent = 0, GradientEndPercent = 0
+                }
+            });
+            Assert.IsFalse(movedNoAlign.AffectsTerrain);
+            CollectionAssert.IsEmpty(movedNoAlign.TerrainTiles);
+
+            var aligned = session.SetTerrainAlignment(summary, new[] { new KeyValuePair<OmsiTileSummary, OmsiSplineRecord>(tile, tile.Splines.Single(s => s.Id == created.SplineIds[0])) }, true);
+            Assert.IsTrue(aligned.AffectsTerrain);
+            CollectionAssert.IsNotEmpty(aligned.TerrainTiles);
+
+            var alignedSpline = tile.Splines.Single(s => s.Id == created.SplineIds[0]);
+            var movedAligned = session.UpdateSplines(summary, new[]
+            {
+                new OmsiSplineGeometry
+                {
+                    Tile = tile, Spline = alignedSpline, LocalX = alignedSpline.LocalX, LocalY = alignedSpline.LocalY,
+                    Height = 5.0, HeadingDegrees = alignedSpline.HeadingDegrees, LengthMeters = alignedSpline.LengthMeters,
+                    RadiusMeters = alignedSpline.RadiusMeters, GradientStartPercent = 0, GradientEndPercent = 0
+                }
+            });
+            Assert.IsTrue(movedAligned.AffectsTerrain);
+            CollectionAssert.IsNotEmpty(movedAligned.TerrainTiles);
         }
 
         /// <summary>True when <paramref name="inner"/> is the exception or among its inner exceptions, however deep.</summary>

@@ -236,6 +236,10 @@ namespace OmsiMapEditor.OMSI
 
         // What each file contributed to the last reference index; deletions and moves read only files changed since.
         private readonly OmsiReferenceCache referenceCache = new OmsiReferenceCache();
+        private readonly object referenceLock = new object();
+        private OmsiReferenceIndex cachedReferenceIndex;
+        private int cachedReferenceWriteCount = -1;
+        private System.Threading.Tasks.Task referenceWarmupTask;
 
         private OmsiMapSession(string globalConfigPath, IOmsiFileSource source, OmsiMapWorkspace workspace, string projectFilePath)
         {
@@ -532,7 +536,7 @@ namespace OmsiMapEditor.OMSI
             var tileFile = tileBefore != null ? OmsiRecordFile.Parse(tileBefore, OmsiTileRecordLayouts.Instance) : NewChronoTileFor(tile);
             var config = OmsiRecordFile.Parse(configBefore, OmsiGlobalConfigLayouts.Instance);
 
-            ids = ids ?? OmsiIdAllocator.ForMap(workspace, GlobalConfigFileName);
+            ids = ids ?? OmsiIdAllocator.FromSummary(summary, workspace, GlobalConfigFileName);
             var view = OmsiTileEditing.AppendObject(tileFile, ids, assetPath, x, y, z, headingDegrees, labels, pitchDegrees, bankDegrees);
             // The rules lie right after the object, before anything appended later (a sign hung on it, say).
             var written = new List<OmsiPathRule>();
@@ -813,10 +817,93 @@ namespace OmsiMapEditor.OMSI
             return change;
         }
 
+        /// <summary>
+        /// Pre-builds the reference index on a background thread so the first deletion or move does not stall reading
+        /// every tile. No-op when the map is read-only, already warm for the current workspace writes, or warming up.
+        /// </summary>
+        public void WarmUpReferenceIndex()
+        {
+            var workspace = Workspace;
+            if (workspace == null)
+                return;
+
+            var configName = GlobalConfigFileName;
+            lock (referenceLock)
+            {
+                if (referenceWarmupTask != null && !referenceWarmupTask.IsCompleted)
+                    return;
+                var startWrites = workspace.WriteCount;
+                if (cachedReferenceIndex != null && cachedReferenceWriteCount == startWrites)
+                    return;
+
+                referenceWarmupTask = System.Threading.Tasks.Task.Run(() =>
+                {
+                    try
+                    {
+                        lock (referenceLock)
+                        {
+                            var buildWrites = workspace.WriteCount;
+                            if (cachedReferenceIndex != null && cachedReferenceWriteCount == buildWrites)
+                                return;
+                            var built = OmsiReferenceIndex.Build(workspace, configName, referenceCache);
+                            if (workspace.WriteCount == buildWrites)
+                            {
+                                cachedReferenceIndex = built;
+                                cachedReferenceWriteCount = buildWrites;
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        // Background warmup is best-effort; foreground calls will build synchronously if needed.
+                    }
+                });
+            }
+        }
+
+        /// <summary>
+        /// Every reference to an ID in the current files, reused while no workspace writes have occurred since it was
+        /// built; otherwise updated incrementally using the file cache.
+        /// </summary>
+        public OmsiReferenceIndex GetReferenceIndex()
+        {
+            var workspace = RequireWorkspace();
+            System.Threading.Tasks.Task warmup;
+            lock (referenceLock)
+                warmup = referenceWarmupTask;
+
+            if (warmup != null && !warmup.IsCompleted)
+            {
+                try
+                {
+                    warmup.Wait();
+                }
+                catch
+                {
+                    // Background warmup is best-effort; fall through to synchronous build below.
+                }
+            }
+
+            lock (referenceLock)
+            {
+                var currentWrites = workspace.WriteCount;
+                if (cachedReferenceIndex != null && cachedReferenceWriteCount == currentWrites)
+                    return cachedReferenceIndex;
+
+                var built = OmsiReferenceIndex.Build(workspace, GlobalConfigFileName, referenceCache);
+                if (workspace.WriteCount == currentWrites)
+                {
+                    cachedReferenceIndex = built;
+                    cachedReferenceWriteCount = currentWrites;
+                }
+                return built;
+            }
+        }
+
         /// <summary>Every reference to an ID in the current files; build it once for a group of deletions or transfers.</summary>
         public OmsiReferenceIndex BuildReferenceIndex()
         {
-            return OmsiReferenceIndex.Build(RequireWorkspace(), GlobalConfigFileName, referenceCache);
+            return GetReferenceIndex();
         }
 
         /// <summary>

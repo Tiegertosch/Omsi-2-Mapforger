@@ -42,7 +42,7 @@ namespace OmsiMapEditor.UI
                 ? OmsiMapSession.OpenReadOnly(globalConfigPath)
                 : OmsiMapSession.OpenProject(globalConfigPath, projectFilePath);
             var summary = session.Read();
-            session.WarmUpIdBoundary();
+            session.WarmUpIdBoundary(summary);
             return new MapReading
             {
                 Session = session,

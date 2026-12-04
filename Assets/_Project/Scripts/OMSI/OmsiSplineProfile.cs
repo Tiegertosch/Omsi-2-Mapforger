@@ -647,18 +647,25 @@ namespace OmsiMapEditor.OMSI
             for (var step = 0; step <= steps; step++)
             {
                 var nominal = startTrim + (spline.LengthMeters - startTrim - endTrim) * step / steps;
-                foreach (var point in new[] { left, right })
-                {
-                    var across = point.X * mirror;
-                    var distance = Skewed(spline, nominal, across);
-                    AddVertex(mesh, spline, distance, across, point,
-                        scaleByLength ? (double)step / steps * point.VPerMeter * mirror : point.VPerMeter * (distance + offset) * mirror - whole);
-                }
+                var leftAcross = left.X * mirror;
+                var leftDistance = Skewed(spline, nominal, leftAcross);
+                AddVertex(mesh, spline, leftDistance, leftAcross, left,
+                    scaleByLength ? (double)step / steps * left.VPerMeter * mirror : left.VPerMeter * (leftDistance + offset) * mirror - whole);
+
+                var rightAcross = right.X * mirror;
+                var rightDistance = Skewed(spline, nominal, rightAcross);
+                AddVertex(mesh, spline, rightDistance, rightAcross, right,
+                    scaleByLength ? (double)step / steps * right.VPerMeter * mirror : right.VPerMeter * (rightDistance + offset) * mirror - whole);
             }
             for (var step = 0; step < steps; step++)
             {
                 var a = first + step * 2;
-                mesh.Triangles.AddRange(new[] { a, a + 2, a + 1, a + 1, a + 2, a + 3 });
+                mesh.Triangles.Add(a);
+                mesh.Triangles.Add(a + 2);
+                mesh.Triangles.Add(a + 1);
+                mesh.Triangles.Add(a + 1);
+                mesh.Triangles.Add(a + 2);
+                mesh.Triangles.Add(a + 3);
             }
         }
 
@@ -683,13 +690,17 @@ namespace OmsiMapEditor.OMSI
                     if (part < 0)
                         run = patchwork.PerStretch - run;
                     var v = run / (patchwork.PerStretch * patchwork.Parts) + partStart;
-                    foreach (var point in new[] { left, right })
-                    {
-                        var across = point.X * mirror;
-                        AddVertex(mesh, spline, Skewed(spline, nominal, across), across, point, v * mirror);
-                    }
+                    var leftAcross = left.X * mirror;
+                    AddVertex(mesh, spline, Skewed(spline, nominal, leftAcross), leftAcross, left, v * mirror);
+                    var rightAcross = right.X * mirror;
+                    AddVertex(mesh, spline, Skewed(spline, nominal, rightAcross), rightAcross, right, v * mirror);
                 }
-                mesh.Triangles.AddRange(new[] { first, first + 2, first + 1, first + 1, first + 2, first + 3 });
+                mesh.Triangles.Add(first);
+                mesh.Triangles.Add(first + 2);
+                mesh.Triangles.Add(first + 1);
+                mesh.Triangles.Add(first + 1);
+                mesh.Triangles.Add(first + 2);
+                mesh.Triangles.Add(first + 3);
             }
         }
 
@@ -728,6 +739,7 @@ namespace OmsiMapEditor.OMSI
     /// </summary>
     public sealed class OmsiSplineProfileCatalog
     {
+        private readonly object gate = new object();
         private readonly string installationRoot;
         private readonly Dictionary<string, OmsiSplineProfile> profiles = new Dictionary<string, OmsiSplineProfile>(StringComparer.OrdinalIgnoreCase);
 
@@ -736,32 +748,82 @@ namespace OmsiMapEditor.OMSI
             this.installationRoot = System.IO.Path.GetFullPath(installationRoot);
         }
 
+        /// <summary>The normalized installation root directory this catalog resolves asset paths against.</summary>
+        public string InstallationRoot => installationRoot;
+
         /// <summary>Problems met while reading, one per file.</summary>
         public List<string> Problems { get; } = new List<string>();
+
+        /// <summary>Returns a thread-safe snapshot of problems met while reading.</summary>
+        public IReadOnlyList<string> SnapshotProblems()
+        {
+            lock (gate)
+                return Problems.ToArray();
+        }
+
+        /// <summary>Returns true if a profile entry for <paramref name="assetPath"/> is already cached.</summary>
+        public bool TryGetCached(string assetPath, out OmsiSplineProfile profile)
+        {
+            if (string.IsNullOrWhiteSpace(assetPath))
+            {
+                profile = null;
+                return false;
+            }
+            lock (gate)
+                return profiles.TryGetValue(assetPath, out profile);
+        }
+
+        /// <summary>Removes <paramref name="assetPath"/> from the cache so the next <see cref="Get"/> reads it from disk.</summary>
+        public void Invalidate(string assetPath)
+        {
+            if (string.IsNullOrWhiteSpace(assetPath))
+                return;
+            lock (gate)
+                profiles.Remove(assetPath);
+        }
+
+        /// <summary>Clears all cached profiles and recorded problems.</summary>
+        public void Clear()
+        {
+            lock (gate)
+            {
+                profiles.Clear();
+                Problems.Clear();
+            }
+        }
 
         /// <summary>The profile, or null when the file is missing or unreadable; the reason goes to <see cref="Problems"/>.</summary>
         public OmsiSplineProfile Get(string assetPath)
         {
             if (string.IsNullOrWhiteSpace(assetPath))
                 return null;
-            if (profiles.TryGetValue(assetPath, out var cached))
-                return cached;
+            lock (gate)
+                if (profiles.TryGetValue(assetPath, out var cached))
+                    return cached;
 
             OmsiSplineProfile profile = null;
+            string problem = null;
             try
             {
                 var path = OmsiRelativePath.ResolveExistingFile(installationRoot, assetPath);
                 if (path != null)
                     profile = OmsiSplineProfile.Parse(File.ReadAllBytes(path), assetPath);
                 else
-                    Problems.Add(assetPath + " not found");
+                    problem = assetPath + " not found";
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException)
             {
-                Problems.Add(assetPath + ": " + exception.Message);
+                problem = assetPath + ": " + exception.Message;
             }
-            profiles.Add(assetPath, profile);
-            return profile;
+            lock (gate)
+            {
+                if (profiles.TryGetValue(assetPath, out var existing))
+                    return existing;
+                if (problem != null)
+                    Problems.Add(problem);
+                profiles.Add(assetPath, profile);
+                return profile;
+            }
         }
     }
 }

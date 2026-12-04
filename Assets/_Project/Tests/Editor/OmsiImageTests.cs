@@ -142,6 +142,33 @@ namespace OmsiMapEditor.Tests
         }
 
         [Test]
+        public void PngRgba32RoundTripsExactPixels()
+        {
+            var pixels = new byte[4 * 3 * 4];
+            for (var i = 0; i < pixels.Length; i++)
+                pixels[i] = (byte)((i * 37 + 13) & 255);
+
+            var png = OmsiPng.EncodeRgba32(4, 3, pixels);
+            Assert.IsTrue(OmsiPng.TryDecodeRgba32(png, out var width, out var height, out var decoded));
+            Assert.AreEqual(4, width);
+            Assert.AreEqual(3, height);
+            CollectionAssert.AreEqual(pixels, decoded);
+        }
+
+        [Test]
+        public void PngTryDecodeRgba32RejectsCorruptAndNonRgbaFiles()
+        {
+            var grey16 = OmsiPng.EncodeGrey16(2, 2, new ushort[] { 0, 100, 200, 65535 });
+            var valid = OmsiPng.EncodeRgba32(2, 2, new byte[16]);
+            var truncated = valid.Take(valid.Length - 10).ToArray();
+
+            Assert.IsFalse(OmsiPng.TryDecodeRgba32(null, out _, out _, out _));
+            Assert.IsFalse(OmsiPng.TryDecodeRgba32(new byte[] { 1, 2, 3, 4 }, out _, out _, out _));
+            Assert.IsFalse(OmsiPng.TryDecodeRgba32(grey16, out _, out _, out _));
+            Assert.IsFalse(OmsiPng.TryDecodeRgba32(truncated, out _, out _, out _));
+        }
+
+        [Test]
         public void ReadsGroundTexturesAndTheirMaskPaths()
         {
             var folder = Path.Combine(Path.GetTempPath(), "mapforge-ground-" + Guid.NewGuid().ToString("N"));

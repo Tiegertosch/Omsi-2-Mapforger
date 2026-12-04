@@ -88,6 +88,74 @@ namespace OmsiMapEditor.Tests
             CollectionAssert.AreEqual(originalBytes, workspace.ReadAllBytes("tile_0_0.map"));
         }
 
+        [Test]
+        public void EditedFileCacheTracksSaveRevertDeleteAndUneditedLookups()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "mapforge-ws-cache-" + Guid.NewGuid().ToString("N"));
+            var original = Path.Combine(root, "orig");
+            var workspaceDir = Path.Combine(root, "work");
+            Directory.CreateDirectory(original);
+            File.WriteAllText(Path.Combine(original, "tile_0_0.map"), "orig-0");
+            File.WriteAllText(Path.Combine(original, "tile_1_0.map"), "orig-1");
+            try
+            {
+                var workspace = new OmsiMapWorkspace(original, workspaceDir);
+                Assert.IsTrue(workspace.FileExists("tile_0_0.map"));
+                Assert.IsFalse(workspace.IsModified("tile_0_0.map"));
+                Assert.IsNotNull(workspace.Stamp("tile_0_0.map"));
+
+                workspace.Save("tile_0_0.map", System.Text.Encoding.UTF8.GetBytes("edited-0"));
+                Assert.IsTrue(workspace.IsModified("tile_0_0.map"));
+                Assert.AreEqual("edited-0", System.Text.Encoding.UTF8.GetString(workspace.ReadAllBytes("tile_0_0.map")));
+
+                // Saving identical bytes to original removes the workspace copy and clears modified state.
+                workspace.Save("tile_0_0.map", System.Text.Encoding.UTF8.GetBytes("orig-0"));
+                Assert.IsFalse(workspace.IsModified("tile_0_0.map"));
+
+                // Re-save then Delete removes workspace copy and hides original.
+                workspace.Save("tile_1_0.map", System.Text.Encoding.UTF8.GetBytes("edited-1"));
+                Assert.IsTrue(workspace.IsModified("tile_1_0.map"));
+                workspace.Delete("tile_1_0.map");
+                Assert.IsFalse(workspace.FileExists("tile_1_0.map"));
+                Assert.IsNull(workspace.Stamp("tile_1_0.map"));
+
+                // Save restores deleted file and registers in cache.
+                workspace.Save("tile_1_0.map", System.Text.Encoding.UTF8.GetBytes("restored-1"));
+                Assert.IsTrue(workspace.FileExists("tile_1_0.map"));
+                Assert.IsTrue(workspace.IsModified("tile_1_0.map"));
+
+                // A fresh workspace instance discovers pre-existing files in workspaceDir.
+                var reopened = new OmsiMapWorkspace(original, workspaceDir);
+                Assert.IsTrue(reopened.IsModified("tile_1_0.map"));
+                Assert.IsFalse(reopened.IsModified("tile_0_0.map"));
+            }
+            finally
+            {
+                if (Directory.Exists(root))
+                    Directory.Delete(root, true);
+            }
+        }
+
+        [Test]
+        public void EditedFileCacheHandlesSubdirectoriesMixedSeparatorsCasingAndRevert()
+        {
+            var workspace = new OmsiMapWorkspace(original, workspaceFolder);
+            // Warm cache while workspace folder does not yet exist.
+            Assert.IsFalse(workspace.IsModified(@"texture\gras.bmp"));
+
+            workspace.Save(@"texture\gras.bmp", new byte[] { 9, 8 });
+            Assert.IsTrue(workspace.IsModified("texture/gras.bmp"));
+            Assert.IsTrue(workspace.IsModified("TEXTURE/GRAS.BMP"));
+            CollectionAssert.AreEqual(new byte[] { 9, 8 }, workspace.ReadAllBytes("texture/gras.bmp"));
+
+            // Reopen and verify subdirectory discovery + Revert clears cache entry.
+            var reopened = new OmsiMapWorkspace(original, workspaceFolder);
+            Assert.IsTrue(reopened.IsModified("texture/gras.bmp"));
+            reopened.Revert(@"texture\gras.bmp");
+            Assert.IsFalse(reopened.IsModified("texture/gras.bmp"));
+            CollectionAssert.AreEqual(new byte[] { 1, 2, 3 }, reopened.ReadAllBytes("texture/gras.bmp"));
+        }
+
         /// <summary>The version counted in a stamp of <see cref="OmsiMapWorkspace.Stamp"/>: the number after its first letter.</summary>
         private static long StampVersion(string stamp)
         {

@@ -285,7 +285,10 @@ namespace OmsiMapEditor.UI
             if (groundRenderer == null || mapCanvas == null || currentSummary == null)
                 return;
             var installationRoot = OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath);
-            groundRenderer.Load(currentSummary, session.Source, Path.GetFileName(session.GlobalConfigPath), installationRoot, mapCanvas.OriginX, mapCanvas.OriginY);
+            var sharedProfiles = RoadProfiles();
+            session?.SetSharedSplineProfiles(sharedProfiles);
+            groundRenderer.Load(currentSummary, session.Source, Path.GetFileName(session.GlobalConfigPath), installationRoot,
+                mapCanvas.OriginX, mapCanvas.OriginY, sharedProfiles);
             groundRenderer.RefreshWater(currentSummary);
         }
 

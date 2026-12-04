@@ -450,6 +450,35 @@ namespace OmsiMapEditor.World
             }
         }
 
+        /// <summary>True when any tile in <paramref name="changedTiles"/> or an adjacent tile has spline attachments or laid rows.</summary>
+        private bool HasAffectedSplineRows(IReadOnlyList<OmsiTileSummary> changedTiles)
+        {
+            for (var index = 0; index < changedTiles.Count; index++)
+            {
+                var tile = changedTiles[index];
+                if (tile == null)
+                    continue;
+                if (tile.SplineAttachments.Count > 0)
+                    return true;
+                if (rowsByTile.TryGetValue(tile, out var rows) && rows.Count > 0)
+                    return true;
+            }
+
+            foreach (var tile in summary.Tiles)
+            {
+                var hasRows = tile.SplineAttachments.Count > 0 || (rowsByTile.TryGetValue(tile, out var rows) && rows.Count > 0);
+                if (!hasRows)
+                    continue;
+                for (var index = 0; index < changedTiles.Count; index++)
+                {
+                    var changed = changedTiles[index];
+                    if (changed != null && Math.Abs(tile.X - changed.X) <= 1 && Math.Abs(tile.Y - changed.Y) <= 1)
+                        return true;
+                }
+            }
+            return false;
+        }
+
         /// <summary>Lays out the rows along splines when splines or rows changed; true when it did.</summary>
         private bool LayRows()
         {

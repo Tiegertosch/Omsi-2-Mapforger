@@ -46,6 +46,11 @@ namespace OmsiMapEditor.Core
         SplineDelete,
         SplineDeleteEdit,
         SplineDeleteRefresh,
+        SplinePlace,
+        SplineRefreshCanvas,
+        SplineRefreshMeshes,
+        SplineRefreshHoles,
+        SplineRefreshPorts,
         ObjectsTexturePrepared,
         Count
     }
@@ -114,6 +119,11 @@ namespace OmsiMapEditor.Core
             Set(infos, ProfilerScopeId.SplineDelete, "Spline Delete", null);
             Set(infos, ProfilerScopeId.SplineDeleteEdit, "Spline Delete Edits", ProfilerScopeId.SplineDelete);
             Set(infos, ProfilerScopeId.SplineDeleteRefresh, "Spline Delete View Refresh", ProfilerScopeId.SplineDelete);
+            Set(infos, ProfilerScopeId.SplinePlace, "Spline Place", null);
+            Set(infos, ProfilerScopeId.SplineRefreshCanvas, "Spline Refresh Canvas", null);
+            Set(infos, ProfilerScopeId.SplineRefreshMeshes, "Spline Refresh Meshes", null);
+            Set(infos, ProfilerScopeId.SplineRefreshHoles, "Spline Refresh Holes", null);
+            Set(infos, ProfilerScopeId.SplineRefreshPorts, "Spline Refresh Ports", null);
 
             Set(infos, ProfilerScopeId.CanvasRedraw, "Canvas Redraw", null);
             Set(infos, ProfilerScopeId.CanvasTiles2D, "Canvas Tiles 2D", ProfilerScopeId.CanvasRedraw);

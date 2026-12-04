@@ -1275,6 +1275,42 @@ namespace OmsiMapEditor.UI
             MarkDirtyRepaint();
         }
 
+        /// <summary>Updates the 2D polylines and cached 3D ribbons for only the changed tiles.</summary>
+        public void RefreshSplines(IReadOnlyList<OmsiTileSummary> changedTiles)
+        {
+            if (changedTiles == null || summary == null)
+            {
+                RefreshSplines();
+                return;
+            }
+            var changedSet = new HashSet<OmsiTileSummary>(changedTiles);
+            if (changedSet.Count == 0)
+                return;
+
+            for (var index = splines.Count - 1; index >= 0; index--)
+            {
+                if (!changedSet.Contains(splines[index].Tile))
+                    continue;
+                splineByRecord.Remove(splines[index].Record);
+                splines.RemoveAt(index);
+            }
+            foreach (var tile in changedSet)
+                foreach (var spline in tile.Splines)
+                    AddSplinePath(tile, spline);
+
+            if (splineRibbons != null)
+            {
+                splineRibbons.RemoveAll(entry => entry.Owner is SplinePath owner && changedSet.Contains(owner.Tile));
+                foreach (var tile in changedSet)
+                    foreach (var spline in tile.Splines)
+                        if (splineByRecord.TryGetValue(spline, out var path))
+                            AddSplineRibbon(path, splineRibbons);
+                visibleSplineRibbons.Clear();
+                splineRibbonWindow = TileVisibilityWindow.Unlimited;
+            }
+            MarkDirtyRepaint();
+        }
+
         private Vector2 WorldToMap(OmsiMapPoint point)
         {
             return new Vector2((float)(point.X - originX), (float)(point.Y - originY));
@@ -3368,35 +3404,38 @@ namespace OmsiMapEditor.UI
             var buildWatch = System.Diagnostics.Stopwatch.StartNew();
             var ribbons = new List<OmsiSplineRibbon>(splines.Count);
             foreach (var path in splines)
-            {
-                if (!path.RibbonBuilt)
-                {
-                    path.RibbonBuilt = true;
-                    path.Ribbon = null;
-                    var extent = splineExtent(path.AssetPath ?? string.Empty);
-                    if (extent.HasValue)
-                    {
-                        var x = new double[path.Points.Length];
-                        var y = new double[path.Points.Length];
-                        for (var index = 0; index < x.Length; index++)
-                        {
-                            x[index] = path.Points[index].x;
-                            y[index] = path.Points[index].y;
-                        }
-                        // A mirrored spline shows its cross-section turned over.
-                        var mirrored = path.Record.IsMirrored;
-                        path.Ribbon = new OmsiSplineRibbon(path, x, y, path.StartHeight, path.EndHeight, mirrored ? -extent.Value.y : extent.Value.x,
-                            mirrored ? -extent.Value.x : extent.Value.y, extent.Value.z);
-                    }
-                }
-                if (path.Ribbon != null)
-                    ribbons.Add(path.Ribbon);
-            }
+                AddSplineRibbon(path, ribbons);
             splineRibbons = ribbons;
             visibleSplineRibbons.Clear();
             splineRibbonWindow = TileVisibilityWindow.Unlimited;
             LastRibbonBuildMilliseconds = buildWatch.Elapsed.TotalMilliseconds;
             return ribbons;
+        }
+
+        private void AddSplineRibbon(SplinePath path, List<OmsiSplineRibbon> target)
+        {
+            if (!path.RibbonBuilt)
+            {
+                path.RibbonBuilt = true;
+                path.Ribbon = null;
+                var extent = splineExtent(path.AssetPath ?? string.Empty);
+                if (extent.HasValue)
+                {
+                    var x = new double[path.Points.Length];
+                    var y = new double[path.Points.Length];
+                    for (var index = 0; index < x.Length; index++)
+                    {
+                        x[index] = path.Points[index].x;
+                        y[index] = path.Points[index].y;
+                    }
+                    // A mirrored spline shows its cross-section turned over.
+                    var mirrored = path.Record.IsMirrored;
+                    path.Ribbon = new OmsiSplineRibbon(path, x, y, path.StartHeight, path.EndHeight, mirrored ? -extent.Value.y : extent.Value.x,
+                        mirrored ? -extent.Value.x : extent.Value.y, extent.Value.z);
+                }
+            }
+            if (path.Ribbon != null)
+                target.Add(path.Ribbon);
         }
 
         /// <summary>The ground height under a world position of the map (0 without a ground).</summary>

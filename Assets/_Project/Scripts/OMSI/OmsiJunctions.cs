@@ -88,6 +88,7 @@ namespace OmsiMapEditor.OMSI
     public sealed class OmsiJunctionCatalog
     {
         private readonly string installationRoot;
+        private readonly object cacheLock = new object();
         private readonly Dictionary<string, List<OmsiSplineHelper>> helpers = new Dictionary<string, List<OmsiSplineHelper>>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, string> problems = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
@@ -103,31 +104,43 @@ namespace OmsiMapEditor.OMSI
         {
             if (string.IsNullOrWhiteSpace(assetPath))
                 return Array.Empty<OmsiSplineHelper>();
-            if (helpers.TryGetValue(assetPath, out var cached))
-                return cached;
+            lock (cacheLock)
+            {
+                if (helpers.TryGetValue(assetPath, out var cached))
+                    return cached;
+            }
             var result = new List<OmsiSplineHelper>();
+            string problem = null;
             try
             {
                 var scoPath = OmsiRelativePath.Resolve(installationRoot, assetPath);
                 if (File.Exists(scoPath))
                     result.AddRange(OmsiSceneryObject.Parse(File.ReadAllBytes(scoPath)).SplineHelpers);
                 else
-                    problems[assetPath] = "Object file not found: " + assetPath;
+                    problem = "Object file not found: " + assetPath;
             }
             catch (Exception exception) when (exception is IOException || exception is InvalidDataException ||
                                               exception is UnauthorizedAccessException || exception is ArgumentException)
             {
-                problems[assetPath] = assetPath + ": " + exception.Message;
+                problem = assetPath + ": " + exception.Message;
             }
-            helpers[assetPath] = result;
-            return result;
+            lock (cacheLock)
+            {
+                if (helpers.TryGetValue(assetPath, out var existing))
+                    return existing;
+                if (problem != null)
+                    problems[assetPath] = problem;
+                helpers[assetPath] = result;
+                return result;
+            }
         }
 
         /// <summary>Why the object file could not be read, or null when it was read.</summary>
         public string Problem(string assetPath)
         {
             Helpers(assetPath);
-            return problems.TryGetValue(assetPath ?? string.Empty, out var problem) ? problem : null;
+            lock (cacheLock)
+                return problems.TryGetValue(assetPath ?? string.Empty, out var problem) ? problem : null;
         }
 
         /// <summary>The connection points of one placed object, turned with its heading, pitch and bank.</summary>
@@ -219,41 +232,86 @@ namespace OmsiMapEditor.OMSI
                 throw new ArgumentNullException(nameof(ports));
             tolerances = tolerances ?? new OmsiJunctionTolerances();
             var size = summary.TileSizeMeters;
-            var ends = new List<KeyValuePair<OmsiSplineEnd, OmsiMapPoint>>();
+            var bucketSize = size > 0.0 ? size : 300.0;
+            var portList = ports as IList<OmsiJunctionPort> ?? new List<OmsiJunctionPort>(ports);
+
+            var endBuckets = new Dictionary<long, List<KeyValuePair<OmsiSplineEnd, OmsiMapPoint>>>();
             foreach (var tile in summary.Tiles)
                 foreach (var spline in tile.Splines)
-                    foreach (var atEnd in new[] { false, true })
+                    for (var endIndex = 0; endIndex < 2; endIndex++)
                     {
-                        var end = new OmsiSplineEnd(tile, spline, atEnd);
-                        ends.Add(new KeyValuePair<OmsiSplineEnd, OmsiMapPoint>(end, end.Position(size)));
+                        var end = new OmsiSplineEnd(tile, spline, endIndex == 1);
+                        var pos = end.Position(size);
+                        var key = TileKey(BucketCoord(pos.X, bucketSize), BucketCoord(pos.Y, bucketSize));
+                        if (!endBuckets.TryGetValue(key, out var list))
+                        {
+                            list = new List<KeyValuePair<OmsiSplineEnd, OmsiMapPoint>>();
+                            endBuckets[key] = list;
+                        }
+                        list.Add(new KeyValuePair<OmsiSplineEnd, OmsiMapPoint>(end, pos));
                     }
 
-            var result = new List<OmsiJunctionPortCheck>();
-            foreach (var port in ports)
+            var partnerSource = others ?? portList;
+            var partnerBuckets = new Dictionary<long, List<OmsiJunctionPort>>();
+            foreach (var other in partnerSource)
             {
-                OmsiSplineEnd nearest = null, along = null;
-                double nearestDistance = double.MaxValue, alongOffset = double.MaxValue, alongDistance = 0.0;
-                foreach (var pair in ends)
+                var key = TileKey(BucketCoord(other.Position.X, bucketSize), BucketCoord(other.Position.Y, bucketSize));
+                if (!partnerBuckets.TryGetValue(key, out var list))
                 {
-                    var distance = Distance(pair.Value, port.Position);
-                    if (distance > tolerances.ReviewDistanceMeters)
-                        continue;
-                    if (distance < nearestDistance)
+                    list = new List<OmsiJunctionPort>();
+                    partnerBuckets[key] = list;
+                }
+                list.Add(other);
+            }
+
+            var reviewDistance = tolerances.ReviewDistanceMeters;
+            var reviewDistanceSq = reviewDistance * reviewDistance;
+            var positionDistance = tolerances.PositionMeters;
+            var positionDistanceSq = positionDistance * positionDistance;
+            var endRadius = Math.Max(1, (int)Math.Ceiling(reviewDistance / bucketSize));
+            var partnerRadius = Math.Max(1, (int)Math.Ceiling(positionDistance / bucketSize));
+
+            var result = new List<OmsiJunctionPortCheck>(portList.Count);
+            for (var p = 0; p < portList.Count; p++)
+            {
+                var port = portList[p];
+                var portTileX = BucketCoord(port.Position.X, bucketSize);
+                var portTileY = BucketCoord(port.Position.Y, bucketSize);
+                OmsiSplineEnd nearest = null, along = null;
+                double nearestDistanceSq = double.MaxValue, alongOffset = double.MaxValue, alongDistance = 0.0;
+                for (var dx = -endRadius; dx <= endRadius; dx++)
+                {
+                    for (var dy = -endRadius; dy <= endRadius; dy++)
                     {
-                        nearestDistance = distance;
-                        nearest = pair.Key;
-                    }
-                    var offset = HeadingOffset(port, pair.Key);
-                    if (distance <= tolerances.PositionMeters && offset < alongOffset)
-                    {
-                        alongOffset = offset;
-                        along = pair.Key;
-                        alongDistance = distance;
+                        if (!endBuckets.TryGetValue(TileKey(portTileX + dx, portTileY + dy), out var bucket))
+                            continue;
+                        for (var i = 0; i < bucket.Count; i++)
+                        {
+                            var pair = bucket[i];
+                            var distSq = DistanceSquared(pair.Value, port.Position);
+                            if (distSq > reviewDistanceSq)
+                                continue;
+                            if (distSq < nearestDistanceSq)
+                            {
+                                nearestDistanceSq = distSq;
+                                nearest = pair.Key;
+                            }
+                            if (distSq <= positionDistanceSq)
+                            {
+                                var offset = HeadingOffset(port, pair.Key);
+                                if (offset < alongOffset)
+                                {
+                                    alongOffset = offset;
+                                    along = pair.Key;
+                                    alongDistance = Math.Sqrt(distSq);
+                                }
+                            }
+                        }
                     }
                 }
                 var chosen = along ?? nearest;
                 var check = new OmsiJunctionPortCheck { Port = port, End = chosen };
-                var partner = along == null ? Partner(port, others ?? ports, tolerances) : null;
+                var partner = along == null ? Partner(port, partnerBuckets, portTileX, portTileY, partnerRadius, positionDistanceSq, tolerances) : null;
                 if (partner != null)
                 {
                     check.End = null;
@@ -270,7 +328,7 @@ namespace OmsiMapEditor.OMSI
                     result.Add(check);
                     continue;
                 }
-                check.DistanceMeters = along != null ? alongDistance : nearestDistance;
+                check.DistanceMeters = along != null ? alongDistance : Math.Sqrt(nearestDistanceSq);
                 check.HeadingOffsetDegrees = HeadingOffset(port, chosen);
                 check.HeightOffsetMeters = chosen.Height - port.Height;
                 var name = "Spline #" + chosen.Spline.Id + " (" + (chosen.AtEnd ? "end" : "start") + ")";
@@ -308,17 +366,79 @@ namespace OmsiMapEditor.OMSI
             return result;
         }
 
-        /// <summary>A point of another object on this one, facing it, at its height, within the tolerances; or null.</summary>
-        private static OmsiJunctionPort Partner(OmsiJunctionPort port, IEnumerable<OmsiJunctionPort> others, OmsiJunctionTolerances tolerances)
+        /// <summary>
+        /// Incrementally updates <paramref name="existingChecks"/> for all ports within one tile of any tile in
+        /// <paramref name="changedTiles"/>, reusing unchanged check results elsewhere.
+        /// </summary>
+        public static List<OmsiJunctionPortCheck> UpdateChecksForTiles(OmsiMapSummary summary, IReadOnlyList<OmsiJunctionPort> allPorts,
+            IReadOnlyList<OmsiJunctionPortCheck> existingChecks, IEnumerable<OmsiTileSummary> changedTiles, OmsiJunctionTolerances tolerances = null)
         {
-            foreach (var other in others)
+            if (summary == null)
+                throw new ArgumentNullException(nameof(summary));
+            if (allPorts == null)
+                throw new ArgumentNullException(nameof(allPorts));
+            if (existingChecks == null || existingChecks.Count != allPorts.Count)
+                return Check(summary, allPorts, tolerances);
+            if (changedTiles == null)
+                return new List<OmsiJunctionPortCheck>(existingChecks);
+
+            var size = summary.TileSizeMeters;
+            var bucketSize = size > 0.0 ? size : 300.0;
+            var dirtyTiles = new HashSet<long>();
+            foreach (var tile in changedTiles)
             {
-                if (ReferenceEquals(other.Object, port.Object))
+                if (tile == null)
                     continue;
-                if (Distance(other.Position, port.Position) <= tolerances.PositionMeters &&
-                    Math.Abs(other.Height - port.Height) <= tolerances.HeightMeters &&
-                    Math.Abs(OmsiRoadPlanner.Normalize(other.OutwardHeadingDegrees + 180.0 - port.OutwardHeadingDegrees)) <= tolerances.HeadingDegrees)
-                    return other;
+                for (var dx = -1; dx <= 1; dx++)
+                    for (var dy = -1; dy <= 1; dy++)
+                        dirtyTiles.Add(TileKey(tile.X + dx, tile.Y + dy));
+            }
+            var updated = new List<OmsiJunctionPortCheck>(existingChecks);
+            if (dirtyTiles.Count == 0)
+                return updated;
+
+            var dirtyIndices = new List<int>();
+            var dirtyPorts = new List<OmsiJunctionPort>();
+            for (var i = 0; i < allPorts.Count; i++)
+            {
+                var port = allPorts[i];
+                var key = TileKey(BucketCoord(port.Position.X, bucketSize), BucketCoord(port.Position.Y, bucketSize));
+                if (dirtyTiles.Contains(key))
+                {
+                    dirtyIndices.Add(i);
+                    dirtyPorts.Add(port);
+                }
+            }
+            if (dirtyPorts.Count == 0)
+                return updated;
+
+            var refreshed = Check(summary, dirtyPorts, tolerances, allPorts);
+            for (var i = 0; i < dirtyIndices.Count; i++)
+                updated[dirtyIndices[i]] = refreshed[i];
+            return updated;
+        }
+
+        /// <summary>A point of another object on this one, facing it, at its height, within the tolerances; or null.</summary>
+        private static OmsiJunctionPort Partner(OmsiJunctionPort port, Dictionary<long, List<OmsiJunctionPort>> partnerBuckets,
+            int portTileX, int portTileY, int partnerRadius, double positionDistanceSq, OmsiJunctionTolerances tolerances)
+        {
+            for (var dx = -partnerRadius; dx <= partnerRadius; dx++)
+            {
+                for (var dy = -partnerRadius; dy <= partnerRadius; dy++)
+                {
+                    if (!partnerBuckets.TryGetValue(TileKey(portTileX + dx, portTileY + dy), out var bucket))
+                        continue;
+                    for (var i = 0; i < bucket.Count; i++)
+                    {
+                        var other = bucket[i];
+                        if (ReferenceEquals(other.Object, port.Object))
+                            continue;
+                        if (DistanceSquared(other.Position, port.Position) <= positionDistanceSq &&
+                            Math.Abs(other.Height - port.Height) <= tolerances.HeightMeters &&
+                            Math.Abs(OmsiRoadPlanner.Normalize(other.OutwardHeadingDegrees + 180.0 - port.OutwardHeadingDegrees)) <= tolerances.HeadingDegrees)
+                            return other;
+                    }
+                }
             }
             return null;
         }
@@ -370,7 +490,24 @@ namespace OmsiMapEditor.OMSI
 
         private static double Distance(OmsiMapPoint a, OmsiMapPoint b)
         {
-            return Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
+            return Math.Sqrt(DistanceSquared(a, b));
+        }
+
+        private static double DistanceSquared(OmsiMapPoint a, OmsiMapPoint b)
+        {
+            var dx = a.X - b.X;
+            var dy = a.Y - b.Y;
+            return dx * dx + dy * dy;
+        }
+
+        private static int BucketCoord(double coordinate, double bucketSize)
+        {
+            return (int)Math.Floor(coordinate / bucketSize);
+        }
+
+        private static long TileKey(int tileX, int tileY)
+        {
+            return ((long)tileX << 32) | (uint)tileY;
         }
     }
 }
