@@ -719,11 +719,17 @@ namespace OmsiMapEditor.OMSI
             return double.IsNaN(skew) || double.IsInfinity(skew) ? distance : distance + across * Math.Max(-32.0, Math.Min(32.0, skew));
         }
 
+        /// <summary>The spline's rendered base height at a distance along it, interpolated linearly between its ends.</summary>
+        public static double BaseHeightAt(OmsiSplineRecord spline, double distance)
+        {
+            var share = spline.LengthMeters > 0.0 ? distance / spline.LengthMeters : 0.0;
+            return spline.Height + (spline.EndHeight - spline.Height) * share;
+        }
+
         /// <summary>A vertex of a ribbon at a distance along the spline and across it; the height follows the spline's ends linearly.</summary>
         private static void AddVertex(OmsiSurfaceMesh mesh, OmsiSplineRecord spline, double distance, double across, OmsiProfilePoint point, double v)
         {
-            var share = spline.LengthMeters > 0.0 ? distance / spline.LengthMeters : 0.0;
-            var height = spline.Height + (spline.EndHeight - spline.Height) * share;
+            var height = BaseHeightAt(spline, distance);
             OmsiMapGeometry.GetLocalFrameAt(spline, distance, out var position, out var heading);
             // The right-hand side of the travel direction: heading 0 runs north, so right is east.
             mesh.Positions.Add(position.X + Math.Cos(heading) * across);

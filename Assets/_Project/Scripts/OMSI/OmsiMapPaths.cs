@@ -43,6 +43,9 @@ namespace OmsiMapEditor.OMSI
         /// <summary>The path in world metres.</summary>
         public OmsiMapPoint[] Points { get; internal set; }
 
+        /// <summary>Optional elevation in world metres for each point in <see cref="Points"/>, or null to sample terrain.</summary>
+        public double[] SampleHeights { get; internal set; }
+
         /// <summary>The rules of its element for this path, in the order of the tile.</summary>
         public List<OmsiPathRule> Rules { get; } = new List<OmsiPathRule>();
 
@@ -99,7 +102,9 @@ namespace OmsiMapEditor.OMSI
                     var path = new OmsiMapPath
                     {
                         TileX = tile.X, TileY = tile.Y, ElementId = spline.Id, OnSpline = true, PathIndex = index, Kind = lane.Kind, Direction = direction,
-                        Width = lane.Width, LengthMeters = spline.LengthMeters, Points = SplineLane(tile, spline, lane.X * (spline.IsMirrored ? -1.0 : 1.0), summary.TileSizeMeters)
+                        Width = lane.Width, LengthMeters = spline.LengthMeters,
+                        Points = SplineLane(tile, spline, lane.X * (spline.IsMirrored ? -1.0 : 1.0), summary.TileSizeMeters),
+                        SampleHeights = SplineLaneHeights(spline, lane.Height)
                     };
                     path.Rules.AddRange(spline.Rules.FindAll(rule => rule.PathIndex == index));
                     paths.Add(path);
@@ -190,6 +195,16 @@ namespace OmsiMapEditor.OMSI
                     tileSize);
             }
             return points;
+        }
+
+        /// <summary>The rendered elevation in world metres at each sample station of <see cref="SplineLane"/>.</summary>
+        public static double[] SplineLaneHeights(OmsiSplineRecord spline, double laneHeight)
+        {
+            var count = SegmentCount(spline.LengthMeters);
+            var heights = new double[count + 1];
+            for (var index = 0; index <= count; index++)
+                heights[index] = OmsiSplineSurface.BaseHeightAt(spline, spline.LengthMeters * index / count) + laneHeight;
+            return heights;
         }
 
         /// <summary>A [path] of an object in world metres: in the object frame (x right, y forward) like a spline from its start, then turned with the object.</summary>
