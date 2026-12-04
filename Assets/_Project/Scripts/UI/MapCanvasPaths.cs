@@ -19,6 +19,9 @@ namespace OmsiMapEditor.UI
         /// <summary>Arrows along the paths show closer in than this.</summary>
         private const float PathArrowMetersPerPixel = 0.35f;
 
+        /// <summary>Vertical offset in metres above the lane or ground so 3D overlays stay clear of the surface.</summary>
+        internal const float PathDisplayLift = 0.3f;
+
         private sealed class PathLine
         {
             public Vector2[] Points;
@@ -29,8 +32,9 @@ namespace OmsiMapEditor.UI
             public bool OpenEnd;
             public double Priority;
 
-            // Ground heights under the points for the 3D view, with the terrain version they were read at.
+            // Heights along the points for the 3D view; fixed heights come from the spline, others track terrain version.
             public float[] Heights;
+            public bool HasFixedHeights;
             public int HeightsVersion;
             public float LowestHeight;
             public float HighestHeight;
@@ -125,10 +129,28 @@ namespace OmsiMapEditor.UI
                     var points = new Vector2[path.Points.Length];
                     for (var index = 0; index < points.Length; index++)
                         points[index] = WorldToMap(path.Points[index]);
+                    float[] fixedHeights = null;
+                    var lowest = float.MaxValue;
+                    var highest = float.MinValue;
+                    if (path.SampleHeights != null && path.SampleHeights.Length == points.Length)
+                    {
+                        fixedHeights = new float[points.Length];
+                        for (var index = 0; index < points.Length; index++)
+                        {
+                            var height = (float)path.SampleHeights[index];
+                            fixedHeights[index] = height;
+                            lowest = Mathf.Min(lowest, height);
+                            highest = Mathf.Max(highest, height);
+                        }
+                    }
                     pathLines.Add(new PathLine
                     {
                         Points = points, Bounds = Bounds(points), Kind = path.Kind, Direction = path.Direction, OpenStart = path.OpenStart, OpenEnd = path.OpenEnd,
-                        Priority = path.Rule("priority") ?? 128.0
+                        Priority = path.Rule("priority") ?? 128.0,
+                        Heights = fixedHeights,
+                        HasFixedHeights = fixedHeights != null,
+                        LowestHeight = fixedHeights != null ? lowest : 0f,
+                        HighestHeight = fixedHeights != null ? highest : 0f
                     });
                 }
             MarkDirtyRepaint();
@@ -164,7 +186,7 @@ namespace OmsiMapEditor.UI
                 screen = MapToScreen(map);
                 return true;
             }
-            return camera.Value.TryProject(new Vector3(map.x, (float.IsNaN(height) ? GroundAt(map) : height) + 0.3f, map.y), out screen);
+            return camera.Value.TryProject(new Vector3(map.x, (float.IsNaN(height) ? GroundAt(map) : height) + PathDisplayLift, map.y), out screen);
         }
 
         /// <summary>The sign of each arm as the traffic rules tool draws it, one picture with the tiles and the sign dragged to the map; larger under the pointer.</summary>
@@ -465,15 +487,28 @@ namespace OmsiMapEditor.UI
             foreach (var pair in shown)
             {
                 var line = pair.Key;
-                foreach (var open in new[] { line.OpenStart ? line.Points[0] : (Vector2?)null, line.OpenEnd ? line.Points[line.Points.Length - 1] : (Vector2?)null })
+                if (!line.OpenStart && !line.OpenEnd)
+                    continue;
+                var heights = camera.HasValue ? PathHeights(line, groundVersion) : null;
+                if (line.OpenStart && TryProjectOpenEnd(line, false, heights, camera, out var startAt) && screen.Contains(startAt))
                 {
-                    if (!open.HasValue || !HandleScreen(open.Value, float.NaN, camera, out var at) || !screen.Contains(at))
-                        continue;
                     painter.BeginPath();
-                    painter.Arc(at, 5f, Angle.Degrees(0f), Angle.Degrees(360f), ArcDirection.Clockwise);
+                    painter.Arc(startAt, 5f, Angle.Degrees(0f), Angle.Degrees(360f), ArcDirection.Clockwise);
+                    painter.Stroke();
+                }
+                if (line.OpenEnd && TryProjectOpenEnd(line, true, heights, camera, out var endAt) && screen.Contains(endAt))
+                {
+                    painter.BeginPath();
+                    painter.Arc(endAt, 5f, Angle.Degrees(0f), Angle.Degrees(360f), ArcDirection.Clockwise);
                     painter.Stroke();
                 }
             }
+        }
+
+        private bool TryProjectOpenEnd(PathLine line, bool atEnd, float[] heights, MapOrbitCamera? camera, out Vector2 screen)
+        {
+            var pointIndex = atEnd ? line.Points.Length - 1 : 0;
+            return HandleScreen(line.Points[pointIndex], heights != null ? heights[pointIndex] : float.NaN, camera, out screen);
         }
 
         /// <summary>
@@ -508,7 +543,7 @@ namespace OmsiMapEditor.UI
                     at = MapToScreen(points[index]);
                     return true;
                 }
-                return view.TryProject(new Vector3(points[index].x, heights[index] + 0.3f, points[index].y), out at);
+                return view.TryProject(new Vector3(points[index].x, heights[index] + PathDisplayLift, points[index].y), out at);
             }
 
             List<Vector2> run = null;
@@ -549,11 +584,13 @@ namespace OmsiMapEditor.UI
         }
 
         /// <summary>
-        /// The ground heights under a path's points, kept until the terrain changes, since reading them anew for every
-        /// redraw took most of the time of drawing the paths in the 3D view.
+        /// The heights along a path's points for the 3D view: fixed spline elevations when present, otherwise ground heights
+        /// kept until the terrain changes, since reading them anew for every redraw took most of the time of drawing paths in 3D.
         /// </summary>
         private float[] PathHeights(PathLine line, int groundVersion)
         {
+            if (line.HasFixedHeights)
+                return line.Heights;
             if (line.Heights != null && line.HeightsVersion == groundVersion)
                 return line.Heights;
             var heights = new float[line.Points.Length];
@@ -655,7 +692,7 @@ namespace OmsiMapEditor.UI
             for (var corner = 0; corner < 8; corner++)
             {
                 var world = new Vector3((corner & 1) == 0 ? line.Bounds.xMin : line.Bounds.xMax,
-                    ((corner & 4) == 0 ? line.LowestHeight : line.HighestHeight) + 0.3f, (corner & 2) == 0 ? line.Bounds.yMin : line.Bounds.yMax);
+                    ((corner & 4) == 0 ? line.LowestHeight : line.HighestHeight) + PathDisplayLift, (corner & 2) == 0 ? line.Bounds.yMin : line.Bounds.yMax);
                 if (!camera.TryProject(world, out var at))
                     return false;
                 left &= at.x < screen.xMin;
@@ -664,6 +701,29 @@ namespace OmsiMapEditor.UI
                 below &= at.y > screen.yMax;
             }
             return left || right || above || below;
+        }
+
+        internal float[] ResolvedPathHeights(int pathIndex, int groundVersion, out float lowest, out float highest)
+        {
+            var line = pathLines[pathIndex];
+            var heights = PathHeights(line, groundVersion);
+            lowest = line.LowestHeight;
+            highest = line.HighestHeight;
+            return heights;
+        }
+
+        internal bool TryProjectPathOpenEnd(int pathIndex, bool atEnd, MapOrbitCamera camera, int groundVersion, out Vector2 screen)
+        {
+            var line = pathLines[pathIndex];
+            var heights = PathHeights(line, groundVersion);
+            return TryProjectOpenEnd(line, atEnd, heights, camera, out screen);
+        }
+
+        internal bool IsPathBesideView(int pathIndex, MapOrbitCamera camera, Rect screen, int groundVersion)
+        {
+            var line = pathLines[pathIndex];
+            PathHeights(line, groundVersion);
+            return BesideView(line, camera, screen);
         }
 
         /// <summary>Segments in one stroke at most: a stroke is one mesh, which holds no more than 65,535 vertices, and round joins take many.</summary>
