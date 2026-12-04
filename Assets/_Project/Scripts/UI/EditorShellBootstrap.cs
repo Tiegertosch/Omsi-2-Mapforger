@@ -152,9 +152,14 @@ namespace OmsiMapEditor.UI
         // The connection point of a junction object the road starts from, or null.
         private OmsiJunctionPort roadStartPort;
 
-        // While the road tool is on: every connection point of the map and what it is joined to; null rebuilds them.
+        // Every connection point of the map and what it is joined to; retained across road-tool sessions
+        // and warmed up on a background thread so entering the Road tool does not stall the main thread.
         private List<OmsiJunctionPort> roadPorts;
         private List<OmsiJunctionPortCheck> roadPortChecks;
+        private Task<List<OmsiJunctionPort>> roadPortsTask;
+        private int roadPortsGeneration;
+        private int roadPortsTaskGeneration;
+        private bool roadPortsStale;
 
         // The connection points of the scenery objects of the open map's installation.
         private OmsiJunctionCatalog junctionCatalog;
@@ -792,6 +797,8 @@ namespace OmsiMapEditor.UI
             {
                 ReportLoaded(report);
                 mapCanvas?.SetSplineLineKinds(groundRenderer.SplineLineKinds);
+                session?.WarmUpReferenceIndex();
+                StartRoadPortsWarmup();
             };
             objectRenderer = groundRenderer.gameObject.AddComponent<MapObjectRenderer>();
             objectRenderer.SetCamera(groundRenderer.ViewCamera);
@@ -878,6 +885,7 @@ namespace OmsiMapEditor.UI
                     KeepInterfaceScaleForWindow();
                     RefreshToolHint();
                     ReloadAfterPendingRollBack();
+                    PollRoadPortsWarmup();
                 }
                 using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ShellInspectorFollow))
                     FollowInspectorWithCamera();
@@ -2288,6 +2296,7 @@ namespace OmsiMapEditor.UI
                 // -inspectorWait <seconds> lets the window's placement run for a while first (its timing is logged as "Inspector placement:").
                 if (Argument("-inspectorWait", 1) is string waitText && float.TryParse(waitText, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var waitSeconds))
                     yield return new WaitForSecondsRealtime(waitSeconds);
+                groundRenderer?.FlushPendingUpdates();
                 // At the end of the frame the screen holds the cameras and the UI on top.
                 yield return new WaitForEndOfFrame();
                 SaveScreenshot(screenshot);
@@ -2490,6 +2499,7 @@ namespace OmsiMapEditor.UI
             var previousTile = selectedTile;
             var previousObjectId = selectedObject?.Id;
             currentSummary = summary;
+            ClearRoadPorts();
             // The base map and each chrono view have roads and junctions of their own: the terrain was fitted to the junctions of the
             // summary shown before, so the next fit after a junction changed fits the whole map (RefitTerrainAtJunctions).
             junctionTerrainPlaces = null;
@@ -2520,8 +2530,10 @@ namespace OmsiMapEditor.UI
                 mapCanvas.SetSelection(selectedTile, selection);
                 mapCanvas.TexturedView = groundRenderer != null && groundRenderer.GroundVisible;
                 var installationRoot = OmsiObjectOutlineCatalog.InstallationRootOfMap(summary.RootPath);
+                var sharedProfiles = RoadProfiles();
+                session?.SetSharedSplineProfiles(sharedProfiles);
                 groundRenderer?.Load(summary, session.Source, Path.GetFileName(session.GlobalConfigPath), installationRoot,
-                    mapCanvas.OriginX, mapCanvas.OriginY);
+                    mapCanvas.OriginX, mapCanvas.OriginY, sharedProfiles);
                 groundRenderer?.RefreshWater(summary);
                 objectRenderer?.Load(summary, session.Source, installationRoot, mapCanvas.OriginX, mapCanvas.OriginY);
             }
@@ -3028,6 +3040,7 @@ namespace OmsiMapEditor.UI
                 if (!ids.Contains(pair.Value.Id))
                     ids.Add(pair.Value.Id);
             using var deleteScope = PerformanceProfiler.Active.Scope(ProfilerScopeId.SplineDelete);
+            var references = session.GetReferenceIndex();
             var steps = new List<ObjectEditStep>();
             var changedTiles = new List<OmsiTileSummary>();
             var changedTerrainTiles = new List<OmsiTileSummary>();
@@ -3055,7 +3068,7 @@ namespace OmsiMapEditor.UI
                 try
                 {
                     using (PerformanceProfiler.Active.Scope(ProfilerScopeId.SplineDeleteEdit))
-                        result = session.DeleteSpline(currentSummary, tile, record);
+                        result = session.DeleteSpline(currentSummary, tile, record, references);
                 }
                 catch (Exception exception)
                 {
@@ -3359,7 +3372,7 @@ namespace OmsiMapEditor.UI
             foreach (var step in steps)
                 if (step is OmsiSplineChange change)
                     RefreshSplineViews(change);
-            roadPorts = null;
+            InvalidateRoadPorts(rebuildAsync: activeTool == EditorTool.Road);
             PushSteps(steps, Loc.T("junction.step.turn", ("n", draggedArm + 1), ("id", junction.Id)));
             var warnings = issues.FindAll(issue => issue.Severity == OmsiRoadIssueSeverity.Warning);
             SetStatusT("junction.status.turned", ("n", draggedArm + 1), ("id", junction.Id), ("degrees", degrees), ("name", Path.GetFileNameWithoutExtension(assetPath)),
@@ -3564,6 +3577,43 @@ namespace OmsiMapEditor.UI
             SetStatusT("terrain.all.fitted", ("count", tiles.Count));
         }
 
+        private sealed class SplineBatchRefresh
+        {
+            public readonly List<OmsiTileSummary> Tiles = new List<OmsiTileSummary>();
+            public readonly List<OmsiTileSummary> TerrainTiles = new List<OmsiTileSummary>();
+            private readonly HashSet<OmsiTileSummary> seenTiles = new HashSet<OmsiTileSummary>();
+            private readonly HashSet<OmsiTileSummary> seenTerrainTiles = new HashSet<OmsiTileSummary>();
+
+            public bool HasChanges { get; private set; }
+
+            public void Add(OmsiSplineChange change)
+            {
+                if (change == null)
+                    return;
+                HasChanges = true;
+                if (change.Tiles != null)
+                    foreach (var tile in change.Tiles)
+                        if (seenTiles.Add(tile))
+                            Tiles.Add(tile);
+                if (change.TerrainTiles != null)
+                    foreach (var tile in change.TerrainTiles)
+                        if (seenTerrainTiles.Add(tile))
+                            TerrainTiles.Add(tile);
+            }
+        }
+
+        private void RefreshSplineSteps(IReadOnlyList<object> steps)
+        {
+            if (steps == null || steps.Count == 0)
+                return;
+            var batch = new SplineBatchRefresh();
+            for (var index = 0; index < steps.Count; index++)
+                if (steps[index] is OmsiSplineChange change)
+                    batch.Add(change);
+            if (batch.HasChanges)
+                RefreshSplineViews(batch.Tiles, batch.TerrainTiles);
+        }
+
         /// <summary>Draws the changed splines again from above and in 3D and updates the counts.</summary>
         private void RefreshSplineViews(OmsiSplineChange change)
         {
@@ -3574,11 +3624,15 @@ namespace OmsiMapEditor.UI
         {
             // Free ends moved, so the guide lines are read again.
             roadGuideLines = null;
-            mapCanvas?.RefreshSplines();
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.SplineRefreshCanvas))
+                mapCanvas?.RefreshSplines(tiles);
             // Rows along the changed splines follow them.
-            objectRenderer?.RefreshPlacements();
-            if (groundRenderer != null && !groundRenderer.RefreshSplines(tiles))
-                Debug.Log("Spline surfaces of the changed tiles are built once the ground has finished loading.");
+            objectRenderer?.RefreshPlacementsForSplineTiles(tiles);
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.SplineRefreshMeshes))
+            {
+                if (groundRenderer != null && !groundRenderer.RefreshSplines(tiles))
+                    Debug.Log("Spline surfaces of the changed tiles are built once the ground has finished loading.");
+            }
             if (terrainTiles.Count > 0)
             {
                 groundRenderer?.RefreshTerrain(terrainTiles);
@@ -3587,9 +3641,16 @@ namespace OmsiMapEditor.UI
                 if (roadTerrain != null)
                     roadTerrain = new OmsiTerrainSampler(currentSummary, session.Source);
             }
-            groundRenderer?.RefreshTerrainHoles(currentSummary);
-            if (roadPorts != null)
-                UpdateRoadPorts();
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.SplineRefreshHoles))
+                groundRenderer?.RefreshTerrainHoles(currentSummary, tiles);
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.SplineRefreshPorts))
+            {
+                if (roadPorts != null && !roadPortsStale)
+                {
+                    roadPortChecks = OmsiJunctionCatalog.UpdateChecksForTiles(currentSummary, roadPorts, roadPortChecks, tiles);
+                    RefreshJunctionMarkers();
+                }
+            }
             if (selectedSpline != null)
             {
                 // Undo and redo read the tiles again; the selected record is found again by its ID, or the selection ends.
@@ -3634,7 +3695,6 @@ namespace OmsiMapEditor.UI
             objectsPanelHost.style.display = DisplayStyle.Flex;
             EndRoad();
             mapCanvas.BeginRoad();
-            roadPorts = null;
             UpdateRoadPorts();
             SetStatus(EditingVariant ? Loc.T("roadbuild.status.start_variant", ("title", editedVariant.Title)) : Loc.T("roadbuild.status.start"));
         }
@@ -3664,8 +3724,6 @@ namespace OmsiMapEditor.UI
             if (objectsPanelHost != null && !objectsPanelOpen)
                 objectsPanelHost.style.display = DisplayStyle.None;
             roadTerrain = null;
-            roadPorts = null;
-            roadPortChecks = null;
             pathModeProfile = null;
             RefreshJunctionMarkers();
         }
@@ -3684,14 +3742,89 @@ namespace OmsiMapEditor.UI
             return junctionCatalog;
         }
 
-        /// <summary>Reads every connection point of the map, if needed, and checks what each is joined to now.</summary>
-        private void UpdateRoadPorts()
+        /// <summary>Discards cached junction ports and any in-flight warmup when switching or closing maps.</summary>
+        private void ClearRoadPorts()
+        {
+            roadPortsGeneration++;
+            roadPortsTask = null;
+            roadPorts = null;
+            roadPortChecks = null;
+            roadPortsStale = false;
+        }
+
+        /// <summary>Marks cached junction ports stale after object edits, optionally starting an async rebuild.</summary>
+        private void InvalidateRoadPorts(bool rebuildAsync = false)
+        {
+            roadPortsGeneration++;
+            roadPortsTask = null;
+            roadPorts = null;
+            roadPortChecks = null;
+            roadPortsStale = true;
+            if (rebuildAsync && currentSummary != null)
+                StartRoadPortsWarmup();
+        }
+
+        /// <summary>Starts reading all junction ports of the open map on a background thread.</summary>
+        private void StartRoadPortsWarmup()
         {
             var catalog = Junctions();
-            if (catalog == null)
+            if (catalog == null || currentSummary == null)
                 return;
-            roadPorts = roadPorts ?? catalog.AllPorts(currentSummary);
+            if (roadPorts != null && !roadPortsStale)
+                return;
+            if (roadPortsTask != null)
+                return;
+            var generation = ++roadPortsGeneration;
+            roadPortsTaskGeneration = generation;
+            var tileSize = currentSummary.TileSizeMeters;
+            // Snapshot tile object arrays on the main thread so the worker never iterates mutable lists.
+            var snapshot = new List<KeyValuePair<OmsiTileSummary, OmsiObjectRecord[]>>(currentSummary.Tiles.Count);
+            foreach (var tile in currentSummary.Tiles)
+                snapshot.Add(new KeyValuePair<OmsiTileSummary, OmsiObjectRecord[]>(tile, tile.Objects.ToArray()));
+            roadPortsTask = Task.Run(() =>
+            {
+                var result = new List<OmsiJunctionPort>();
+                foreach (var pair in snapshot)
+                    foreach (var item in pair.Value)
+                        result.AddRange(catalog.Ports(pair.Key, item, tileSize));
+                return result;
+            });
+        }
+
+        /// <summary>Applies background junction port warmup results once ready on the main thread.</summary>
+        private void PollRoadPortsWarmup()
+        {
+            var task = roadPortsTask;
+            if (task == null || !task.IsCompleted)
+                return;
+            roadPortsTask = null;
+            if (roadPortsTaskGeneration != roadPortsGeneration || currentSummary == null)
+                return;
+            if (task.IsFaulted)
+            {
+                Debug.LogException(task.Exception);
+                return;
+            }
+            roadPorts = task.Result;
+            roadPortsStale = false;
             roadPortChecks = OmsiJunctionCatalog.Check(currentSummary, roadPorts);
+            if (activeTool == EditorTool.Road)
+                RefreshJunctionMarkers();
+        }
+
+        /// <summary>Checks cached connection points, or starts background warmup if they are not ready yet.</summary>
+        private void UpdateRoadPorts()
+        {
+            if (currentSummary == null)
+                return;
+            if (roadPorts == null || roadPortsStale)
+            {
+                StartRoadPortsWarmup();
+                RefreshJunctionMarkers();
+                return;
+            }
+            if (roadPortChecks == null || roadPortChecks.Count != roadPorts.Count)
+                roadPortChecks = OmsiJunctionCatalog.Check(currentSummary, roadPorts);
             RefreshJunctionMarkers();
         }
 
@@ -3768,6 +3901,7 @@ namespace OmsiMapEditor.UI
                     counts[spline.AssetPath] = count + 1;
                 }
             roadPanel.SetInstallation(OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath));
+            roadPanel.SetSharedProfiles(RoadProfiles());
             roadPanel.SetProfiles(RoadProfilePaths(), counts);
             roadPanel.SetOrigins(contentOrigins, HideDlcContent);
         }
@@ -3788,9 +3922,12 @@ namespace OmsiMapEditor.UI
         /// <summary>The free connection point of a junction object a road would snap to at a point, or null.</summary>
         private OmsiJunctionPort SnapPort(OmsiMapPoint point)
         {
-            if (roadPorts == null)
-                UpdateRoadPorts();
-            if (roadPorts == null || roadPorts.Count == 0)
+            if (roadPorts == null || roadPortsStale)
+            {
+                StartRoadPortsWarmup();
+                return null;
+            }
+            if (roadPorts.Count == 0)
                 return null;
             var reach = mapCanvas != null && mapCanvas.ThreeDimensional
                 ? Math.Max(1.0, mapCanvas.OrbitDistance * 0.02)
@@ -4016,12 +4153,13 @@ namespace OmsiMapEditor.UI
         /// <summary>The guide lines of the map's free spline ends and connection points, read again after roads changed.</summary>
         private List<OmsiGuideLine> RoadGuideLines()
         {
-            if (roadPorts == null)
-                UpdateRoadPorts();
-            if (roadGuideLines == null || !ReferenceEquals(roadGuidePorts, roadPorts))
+            if (roadPorts == null || roadPortsStale)
+                StartRoadPortsWarmup();
+            var ports = roadPortsStale ? null : roadPorts;
+            if (roadGuideLines == null || !ReferenceEquals(roadGuidePorts, ports))
             {
-                roadGuideLines = OmsiRoadGuides.Of(currentSummary, roadPorts);
-                roadGuidePorts = roadPorts;
+                roadGuideLines = OmsiRoadGuides.Of(currentSummary, ports);
+                roadGuidePorts = ports;
             }
             return roadGuideLines;
         }
@@ -4195,14 +4333,12 @@ namespace OmsiMapEditor.UI
                 SetStatus(Loc.T("roadbuild.status.cut_blocked", ("references", DescribeReferences(result.Blockers))));
                 return null;
             }
-            foreach (var step in result.Steps)
-                if (step is OmsiSplineChange change)
-                    RefreshSplineViews(change);
+            RefreshSplineSteps(result.Steps);
             steps.AddRange(result.Steps);
             // The main road's arms get the right of way, the others give way (ADR 047).
             ApplyMadePriorities(result.Junction, arms, steps);
             // The road tool snaps to the new junction's points from now on.
-            roadPorts = null;
+            InvalidateRoadPorts(rebuildAsync: activeTool == EditorTool.Road);
             return result.Junction;
         }
 
@@ -4269,6 +4405,7 @@ namespace OmsiMapEditor.UI
             try
             {
                 var change = session.CreateRoad(currentSummary, plan, roadPanel.Profile, startJoin, endJoin, FitTerrainForRoad());
+                roadPanel?.RecordRecent(roadPanel.Profile);
                 steps.Add(change);
                 RefreshSplineViews(change);
                 if (roadTerrain != null)
@@ -4286,6 +4423,7 @@ namespace OmsiMapEditor.UI
         /// <summary>Takes back steps done so far, the last first, after a later one failed.</summary>
         private void RevertSteps(List<object> steps)
         {
+            var splineBatch = new SplineBatchRefresh();
             for (var index = steps.Count - 1; index >= 0; index--)
             {
                 try
@@ -4293,7 +4431,7 @@ namespace OmsiMapEditor.UI
                     if (steps[index] is OmsiSplineChange change)
                     {
                         session.Undo(currentSummary, change);
-                        RefreshSplineViews(change);
+                        splineBatch.Add(change);
                     }
                     else if (steps[index] is OmsiObjectChange item)
                         session.Undo(currentSummary, item);
@@ -4304,7 +4442,9 @@ namespace OmsiMapEditor.UI
                 }
             }
             steps.Clear();
-            roadPorts = null;
+            if (splineBatch.HasChanges)
+                RefreshSplineViews(splineBatch.Tiles, splineBatch.TerrainTiles);
+            InvalidateRoadPorts();
             RefreshAfterChange(null);
         }
 
@@ -4392,7 +4532,7 @@ namespace OmsiMapEditor.UI
             {
                 var change = session.PlaceObject(currentSummary, tile, assetPath, x - tile.X * size, y - tile.Y * size, join.Height, heading);
                 steps.Add(change);
-                roadPorts = null;
+                InvalidateRoadPorts(rebuildAsync: activeTool == EditorTool.Road);
                 return PortFacing(change.Record, heading);
             }
             catch (Exception exception) when (exception is InvalidOperationException || exception is IOException || exception is ArgumentException)
@@ -5008,108 +5148,111 @@ namespace OmsiMapEditor.UI
                 SetStatusT("roadbuild.cannot", ("reason", plan.Issues.Find(issue => issue.Severity == OmsiRoadIssueSeverity.Error).Message));
                 return;
             }
-            // In a variant the road stands alone: no junction objects, corners, parallel roads or terrain fitting (ADR 066).
-            if (EditingVariant)
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.SplinePlace))
             {
-                BuildRoadInVariant(plan, endJoin, endPort);
-                return;
-            }
-            FindJunction(plan, end, endJoin, endPort, out var tee, out var crossings);
-            var transitionAtStart = NeedsTransition(roadStartJoin, false);
-            var transitionAtEnd = NeedsTransition(endJoin, true);
-            if (tee != null || crossings.Count > 0 || transitionAtStart || transitionAtEnd)
-            {
-                // A corner is rounded first; the parts are then planned again from the end of its arc, in line with the road.
-                List<object> corner = null;
-                var before = SaveRoadStart();
-                if (plan.StartTrimMeters > 0.0 && !transitionAtStart)
+                // In a variant the road stands alone: no junction objects, corners, parallel roads or terrain fitting (ADR 066).
+                if (EditingVariant)
                 {
-                    corner = BuildCorner(plan);
-                    if (corner == null)
-                        return;
+                    BuildRoadInVariant(plan, endJoin, endPort);
+                    return;
                 }
-                // Parallel roads go across the roads crossed with crossroads of their own (ADR 051); not yet round a corner or
-                // to a road end, junction or connection point the road ends on.
-                var parallelsAcross = crossings.Count > 0 && corner == null && tee == null && endJoin == null && endPort == null && !transitionAtStart
-                    ? ParallelPlans(plan)
-                    : null;
-                roundCorners = false;
+                FindJunction(plan, end, endJoin, endPort, out var tee, out var crossings);
+                var transitionAtStart = NeedsTransition(roadStartJoin, false);
+                var transitionAtEnd = NeedsTransition(endJoin, true);
+                if (tee != null || crossings.Count > 0 || transitionAtStart || transitionAtEnd)
+                {
+                    // A corner is rounded first; the parts are then planned again from the end of its arc, in line with the road.
+                    List<object> corner = null;
+                    var before = SaveRoadStart();
+                    if (plan.StartTrimMeters > 0.0 && !transitionAtStart)
+                    {
+                        corner = BuildCorner(plan);
+                        if (corner == null)
+                            return;
+                    }
+                    // Parallel roads go across the roads crossed with crossroads of their own (ADR 051); not yet round a corner or
+                    // to a road end, junction or connection point the road ends on.
+                    var parallelsAcross = crossings.Count > 0 && corner == null && tee == null && endJoin == null && endPort == null && !transitionAtStart
+                        ? ParallelPlans(plan)
+                        : null;
+                    roundCorners = false;
+                    try
+                    {
+                        if (tee != null || crossings.Count > 0)
+                            BuildJunctions(end, tee != null, corner, parallelsAcross);
+                        else
+                            BuildWithTransitions(end, endJoin, endPort, transitionAtStart, transitionAtEnd, corner);
+                    }
+                    finally
+                    {
+                        roundCorners = true;
+                    }
+                    // When a part failed, the corner was taken back with it; the road goes on from where it was.
+                    if (corner != null && corner.Count > 0 && !SplineExists(((OmsiSplineChange)corner[corner.Count - 1]).SplineIds[0]))
+                        RestoreRoadStart(before);
+                    if (parallelsAcross == null || parallelsAcross.Count == 0)
+                    {
+                        // The next part starts its parallel roads anew.
+                        parallelEnds.Clear();
+                        parallelSplineIds.Clear();
+                        if (roadPanel.ParallelLeft || roadPanel.ParallelRight)
+                            SetStatus((statusLabel?.text ?? string.Empty) + " " + Loc.T("roadbuild.no_parallel", ("reason", crossings.Count > 0 ? "corner" : "other")));
+                    }
+                    return;
+                }
+                // Planned on the terrain as it is, before the road fits the terrain to itself.
+                var parallels = ParallelPlans(plan);
+                var parallelNote = string.Empty;
+                var steps = new List<object>();
+                OmsiSplineChange change;
                 try
                 {
-                    if (tee != null || crossings.Count > 0)
-                        BuildJunctions(end, tee != null, corner, parallelsAcross);
-                    else
-                        BuildWithTransitions(end, endJoin, endPort, transitionAtStart, transitionAtEnd, corner);
+                    var startJoin = roadStartJoin;
+                    if (plan.StartTrimMeters > 0.0)
+                    {
+                        // The road before is cut back to where the rounded corner begins.
+                        var startJoinId = roadStartJoin.Spline.Id;
+                        var cut = session.UpdateSplines(currentSummary, new[] { OmsiSplineEditing.CutBack(roadStartJoin, plan.StartTrimMeters, plan.Pieces[0].StartHeight) });
+                        steps.Add(cut);
+                        startJoin = RefindStartJoin(startJoinId);
+                        if (startJoin == null)
+                            throw new InvalidOperationException("the road before could not be found again after cutting it back.");
+                    }
+                    change = session.CreateRoad(currentSummary, plan, roadPanel.Profile, startJoin, endJoin, FitTerrainForRoad());
+                    steps.Add(change);
+                    parallelNote = BuildParallels(plan, parallels, steps);
                 }
-                finally
+                catch (Exception exception) when (exception is InvalidOperationException || exception is IOException || exception is ArgumentException)
                 {
-                    roundCorners = true;
+                    Debug.LogException(exception);
+                    RevertSteps(steps);
+                    SetStatusT("roadbuild.status.build_failed", ("reason", exception.Message));
+                    return;
                 }
-                // When a part failed, the corner was taken back with it; the road goes on from where it was.
-                if (corner != null && corner.Count > 0 && !SplineExists(((OmsiSplineChange)corner[corner.Count - 1]).SplineIds[0]))
-                    RestoreRoadStart(before);
-                if (parallelsAcross == null || parallelsAcross.Count == 0)
-                {
-                    // The next part starts its parallel roads anew.
-                    parallelEnds.Clear();
-                    parallelSplineIds.Clear();
-                    if (roadPanel.ParallelLeft || roadPanel.ParallelRight)
-                        SetStatus((statusLabel?.text ?? string.Empty) + " " + Loc.T("roadbuild.no_parallel", ("reason", crossings.Count > 0 ? "corner" : "other")));
-                }
-                return;
-            }
-            // Planned on the terrain as it is, before the road fits the terrain to itself.
-            var parallels = ParallelPlans(plan);
-            var parallelNote = string.Empty;
-            var steps = new List<object>();
-            OmsiSplineChange change;
-            try
-            {
-                var startJoin = roadStartJoin;
-                if (plan.StartTrimMeters > 0.0)
-                {
-                    // The road before is cut back to where the rounded corner begins.
-                    var startJoinId = roadStartJoin.Spline.Id;
-                    var cut = session.UpdateSplines(currentSummary, new[] { OmsiSplineEditing.CutBack(roadStartJoin, plan.StartTrimMeters, plan.Pieces[0].StartHeight) });
-                    steps.Add(cut);
-                    RefreshSplineViews(cut);
-                    startJoin = RefindStartJoin(startJoinId);
-                    if (startJoin == null)
-                        throw new InvalidOperationException("the road before could not be found again after cutting it back.");
-                }
-                change = session.CreateRoad(currentSummary, plan, roadPanel.Profile, startJoin, endJoin, FitTerrainForRoad());
-                steps.Add(change);
-                parallelNote = BuildParallels(plan, parallels, steps);
-            }
-            catch (Exception exception) when (exception is InvalidOperationException || exception is IOException || exception is ArgumentException)
-            {
-                Debug.LogException(exception);
-                RevertSteps(steps);
-                SetStatusT("roadbuild.status.build_failed", ("reason", exception.Message));
-                return;
-            }
-            if (steps.Count > 1)
-                PushHistory(new ObjectEditStep
-                {
-                    Group = steps.ConvertAll(step => new ObjectEditStep { SplineChange = (OmsiSplineChange)step }),
-                    Description = Loc.T(parallels.Count > 0 ? "roadbuild.step.parallel" : "roadbuild.step.corner") // i18n:keys
-                });
-            else
-                PushHistory(new ObjectEditStep { SplineChange = change });
-            RefreshSplineViews(change);
+                if (steps.Count > 1)
+                    PushHistory(new ObjectEditStep
+                    {
+                        Group = steps.ConvertAll(step => new ObjectEditStep { SplineChange = (OmsiSplineChange)step }),
+                        Description = Loc.T(parallels.Count > 0 ? "roadbuild.step.parallel" : "roadbuild.step.corner") // i18n:keys
+                    });
+                else
+                    PushHistory(new ObjectEditStep { SplineChange = change });
+                RefreshSplineSteps(steps);
+                roadPanel?.RecordRecent(roadPanel.Profile);
 
-            var warnings = plan.Issues.FindAll(issue => issue.Severity != OmsiRoadIssueSeverity.Note).Count;
-            var built = Loc.T("roadbuild.built", ("meters", plan.LengthMeters), ("count", change.SplineIds.Count), ("rounding", plan.StartTrimMeters > 0.0 ? "yes" : "no"),
-                ("radius", plan.CornerRadiusMeters), ("warnings", warnings), ("note", parallelNote));
-            if (endJoin != null || endPort != null)
-            {
-                EndRoad();
-                SetStatus(Loc.T("roadbuild.status.joined", ("built", built), ("target", endJoin != null ? Loc.T("splinevar.spline", ("id", endJoin.Spline.Id)) : DescribePort(endPort))));
-                return;
+                var warnings = plan.Issues.FindAll(issue => issue.Severity != OmsiRoadIssueSeverity.Note).Count;
+                var built = Loc.T("roadbuild.built", ("meters", plan.LengthMeters), ("count", change.SplineIds.Count), ("rounding", plan.StartTrimMeters > 0.0 ? "yes" : "no"),
+                    ("radius", plan.CornerRadiusMeters), ("warnings", warnings), ("note", parallelNote));
+                if (endJoin != null || endPort != null)
+                {
+                    EndRoad();
+                    SetStatus(Loc.T("roadbuild.status.joined", ("built", built), ("target", endJoin != null ? Loc.T("splinevar.spline", ("id", endJoin.Spline.Id)) : DescribePort(endPort))));
+                    return;
+                }
+                // The road continues from the end of its last spline.
+                ContinueRoadFrom(change);
+                SetStatus(Loc.T(roadStarted ? "splinevar.built.going" : "splinevar.built.done", ("built", built))) /* i18n:keys */;
             }
-            // The road continues from the end of its last spline.
-            ContinueRoadFrom(change);
-            SetStatus(Loc.T(roadStarted ? "splinevar.built.going" : "splinevar.built.done", ("built", built))) /* i18n:keys */;
         }
 
         /// <summary>
@@ -5133,14 +5276,14 @@ namespace OmsiMapEditor.UI
                 var joinId = roadStartJoin.Spline.Id;
                 var cut = session.UpdateSplines(currentSummary, new[] { OmsiSplineEditing.CutBack(roadStartJoin, plan.StartTrimMeters, plan.Pieces[0].StartHeight) });
                 steps.Add(cut);
-                RefreshSplineViews(cut);
                 var startJoin = RefindStartJoin(joinId);
                 if (startJoin == null)
                     throw new InvalidOperationException("the road before could not be found again after cutting it back.");
                 var change = session.CreateRoad(currentSummary, arc, roadPanel.Profile, startJoin, null, FitTerrainForRoad());
                 steps.Add(change);
-                RefreshSplineViews(change);
+                RefreshSplineSteps(steps);
                 ContinueRoadFrom(change);
+                roadPanel?.RecordRecent(roadPanel.Profile);
                 return steps;
             }
             catch (Exception exception) when (exception is InvalidOperationException || exception is IOException || exception is ArgumentException)
@@ -5200,14 +5343,12 @@ namespace OmsiMapEditor.UI
                     var cut = session.UpdateSplines(currentSummary,
                         new[] { OmsiSplineEditing.CutBack(join, plan.StartTrimMeters, opposite ? parallel.EndHeight : first.StartHeight) });
                     steps.Add(cut);
-                    RefreshSplineViews(cut);
                     join = FindSplineEnd(before.Key, before.Value);
                 }
                 if (join != null && (!join.IsFree || Distance(join.Position(currentSummary.TileSizeMeters), joint) > 0.5))
                     join = null;
                 var change = session.CreateRoad(currentSummary, parallel, roadPanel.Profile, opposite ? null : join, opposite ? join : null, FitTerrainForRoad());
                 steps.Add(change);
-                RefreshSplineViews(change);
                 parallelSplineIds.UnionWith(change.SplineIds);
                 ends[pair.Key] = opposite
                     ? new KeyValuePair<int, bool>(change.SplineIds[0], false)
@@ -5722,13 +5863,16 @@ namespace OmsiMapEditor.UI
             }
             if (outcome != null)
             {
+                var splineBatch = new SplineBatchRefresh();
                 foreach (var change in outcome.RoadChanges)
                 {
                     parts.Add(new ObjectEditStep { SplineChange = change });
-                    RefreshSplineViews(change);
+                    splineBatch.Add(change);
                 }
+                if (splineBatch.HasChanges)
+                    RefreshSplineViews(splineBatch.Tiles, splineBatch.TerrainTiles);
                 if (outcome.RoadChanges.Count > 0)
-                    roadPorts = null;
+                    InvalidateRoadPorts(rebuildAsync: activeTool == EditorTool.Road);
                 foreach (var id in outcome.FollowedSplineIds)
                     if (!pending.FollowedRoads.Contains("#" + id))
                         pending.FollowedRoads.Add("#" + id);
@@ -5786,7 +5930,8 @@ namespace OmsiMapEditor.UI
         /// disappeared. Objects that no longer exist leave the selection.
         /// </summary>
         /// <param name="select">The new selection, or null to keep the current one.</param>
-        private void RefreshAfterChange(IEnumerable<MapSelectionItem> select)
+        /// <param name="splinesAlreadyRefreshed">True when a pure-spline edit already refreshed views via <see cref="RefreshSplineViews(IReadOnlyList{OmsiTileSummary}, IReadOnlyList{OmsiTileSummary})"/>.</param>
+        private void RefreshAfterChange(IEnumerable<MapSelectionItem> select, bool splinesAlreadyRefreshed = false)
         {
             var started = PerformanceProfiler.Active.IsEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             try
@@ -5817,19 +5962,23 @@ namespace OmsiMapEditor.UI
                         selection[index].Tile = tile;
                 }
                 ApplySelection(selection.Count > 0 ? selection[selection.Count - 1].Tile : selectedTile);
-                RefitTerrainAtJunctions();
-                mapCanvas?.Refresh();
-                objectRenderer?.RefreshPlacements();
-                groundRenderer?.RefreshTerrainHoles(currentSummary);
-                // Moved stops and crossings move their routes.
-                ScheduleRoutesRebuild();
-                foreach (var tile in browserEntries.Keys)
-                    UpdateBrowserEntry(tile);
-                UpdateCounts();
-                UpdateObjectBadge();
-                ScheduleObjectListRebuild();
-                InvalidateSignalRoutes();
-                UpdateMapStateLabel();
+                if (!splinesAlreadyRefreshed)
+                {
+                    InvalidateRoadPorts(rebuildAsync: roadPorts != null || roadPortsTask != null || activeTool == EditorTool.Road);
+                    RefitTerrainAtJunctions();
+                    mapCanvas?.Refresh();
+                    objectRenderer?.RefreshPlacements();
+                    groundRenderer?.RefreshTerrainHoles(currentSummary);
+                    // Moved stops and crossings move their routes.
+                    ScheduleRoutesRebuild();
+                    foreach (var tile in browserEntries.Keys)
+                        UpdateBrowserEntry(tile);
+                    UpdateCounts();
+                    UpdateObjectBadge();
+                    ScheduleObjectListRebuild();
+                    InvalidateSignalRoutes();
+                    UpdateMapStateLabel();
+                }
                 // Undo may have put another file of the junction back; the markings tool reads it anew.
                 if (activeTool == EditorTool.Markings)
                     UpdateMarkingPreview();
@@ -6611,6 +6760,7 @@ namespace OmsiMapEditor.UI
             rowLayout = null;
             rowObjects = null;
             rowLaidAt = pointer;
+            objectsPanel?.RecordRecent(rowAsset);
             var parts = new List<ObjectEditStep>();
             var objects = 0;
             foreach (var change in changes)
@@ -7196,11 +7346,12 @@ namespace OmsiMapEditor.UI
                 return;
             }
             var touched = new List<MapSelectionItem>();
+            var splineBatch = new SplineBatchRefresh();
             var applied = AppliedStates(step);
             timetableStepPending = false;
             try
             {
-                ApplyStep(step, undo, touched);
+                ApplyStep(step, undo, touched, splineBatch);
                 RefreshRoutesAfterTimetableStep();
             }
             catch (Exception exception)
@@ -7231,13 +7382,18 @@ namespace OmsiMapEditor.UI
                     junctionTerrainState = null;
                     junctionTerrainPlaces = null;
                 }
-                RefreshAfterChange(null);
+                if (splineBatch.HasChanges)
+                    RefreshSplineViews(splineBatch.Tiles, splineBatch.TerrainTiles);
+                RefreshAfterChange(null, splineBatch.HasChanges && IsPureSplineStep(step));
                 SetStatus(message);
                 return;
             }
 
             to.Add(step);
-            RefreshAfterChange(touched);
+            var pureSpline = splineBatch.HasChanges && IsPureSplineStep(step);
+            if (splineBatch.HasChanges)
+                RefreshSplineViews(splineBatch.Tiles, splineBatch.TerrainTiles);
+            RefreshAfterChange(touched, pureSpline);
             SetStatus(Loc.T(undo ? "history.undid" : "history.redid", ("step", DescribeStep(step)))) /* i18n:keys */;
         }
 
@@ -7246,6 +7402,14 @@ namespace OmsiMapEditor.UI
         {
             if (step.Group != null)
                 return step.Group.Exists(HasSplineChange);
+            return step.SplineChange != null;
+        }
+
+        /// <summary>True when a step and every part of its group only change splines.</summary>
+        private static bool IsPureSplineStep(ObjectEditStep step)
+        {
+            if (step.Group != null)
+                return step.Group.Count > 0 && step.Group.TrueForAll(IsPureSplineStep);
             return step.SplineChange != null;
         }
 
@@ -7303,7 +7467,7 @@ namespace OmsiMapEditor.UI
         /// then the parts done before it, the last first, and the failure is thrown as it was (<see cref="StepGroup.Apply{T}"/>); when
         /// taking them back fails too, <see cref="OmsiRollBackFailedException"/> reports both.
         /// </summary>
-        private void ApplyStep(ObjectEditStep step, bool undo, List<MapSelectionItem> touched)
+        private void ApplyStep(ObjectEditStep step, bool undo, List<MapSelectionItem> touched, SplineBatchRefresh splineBatch = null)
         {
             if (step.Group != null)
             {
@@ -7314,7 +7478,7 @@ namespace OmsiMapEditor.UI
                 var takenBack = new List<MapSelectionItem>();
                 // A failed roll-back is noted like one the session reports; the undo or redo reads the map at once, which clears the note.
                 // A run of value parts is taken back last part first, as single parts were, so an object moved twice ends where it was.
-                StepGroup.Apply(units, unit => ApplyUnit(unit, undo, touched), unit => ApplyUnit(Reversed(unit), !undo, takenBack), UnitStates, NoteRollBackFailure);
+                StepGroup.Apply(units, unit => ApplyUnit(unit, undo, touched, splineBatch), unit => ApplyUnit(Reversed(unit), !undo, takenBack, splineBatch), UnitStates, NoteRollBackFailure);
                 return;
             }
 
@@ -7327,7 +7491,10 @@ namespace OmsiMapEditor.UI
                     session.Undo(currentSummary, step.SplineChange);
                 else
                     session.Redo(currentSummary, step.SplineChange);
-                RefreshSplineViews(step.SplineChange);
+                if (splineBatch != null)
+                    splineBatch.Add(step.SplineChange);
+                else
+                    RefreshSplineViews(step.SplineChange);
                 return;
             }
 
@@ -7412,10 +7579,10 @@ namespace OmsiMapEditor.UI
         }
 
         /// <summary>Applies one part of a group, or a run of value parts together.</summary>
-        private void ApplyUnit(List<ObjectEditStep> unit, bool undo, List<MapSelectionItem> touched)
+        private void ApplyUnit(List<ObjectEditStep> unit, bool undo, List<MapSelectionItem> touched, SplineBatchRefresh splineBatch)
         {
             if (unit.Count == 1 && !IsValuePart(unit[0]))
-                ApplyStep(unit[0], undo, touched);
+                ApplyStep(unit[0], undo, touched, splineBatch);
             else
                 ApplyValueParts(unit, undo, touched);
         }
@@ -7639,8 +7806,6 @@ namespace OmsiMapEditor.UI
             if (change.Tile != null && !groundTiles.Contains(change.Tile))
                 groundTiles.Add(change.Tile);
             RefreshGround(groundTiles);
-            if (roadPorts != null)
-                UpdateRoadPorts();
             StartOutlineBuild(currentSummary);
             ResetPaths(currentSummary);
             RefreshAfterChange(null);
@@ -8130,6 +8295,7 @@ namespace OmsiMapEditor.UI
             }
 
             var assetPath = placementAsset;
+            objectsPanel?.RecordRecent(assetPath);
             if (!placement.KeepPlacing)
                 StopPlacement();
             else if (RandomHeadingOn)
@@ -8205,6 +8371,7 @@ namespace OmsiMapEditor.UI
                 return;
             }
             var assetPath = placementAsset;
+            objectsPanel?.RecordRecent(assetPath);
             placementAttach = null;
             if (!keepPlacing)
                 StopPlacement();
@@ -8291,6 +8458,7 @@ namespace OmsiMapEditor.UI
             PushHistory(new ObjectEditStep { Group = parts, Description = Loc.T("place.step.junction", ("id", result.Junction.Id)) });
 
             var assetPath = placementAsset;
+            objectsPanel?.RecordRecent(assetPath);
             if (!placement.KeepPlacing)
                 StopPlacement();
             var tile = currentSummary.Tiles.Find(candidate => candidate.Objects.Contains(result.Junction));

@@ -5,6 +5,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
+using OmsiMapEditor.Core;
 using OmsiMapEditor.Core.Localization;
 using OmsiMapEditor.OMSI;
 using UnityEngine;
@@ -20,15 +21,17 @@ namespace OmsiMapEditor.UI
     /// </summary>
     internal sealed class RoadToolPanel : VisualElement
     {
-        private enum Tab { InMap, Favorites, MyRoads, Category }
+        private enum Tab { InMap, Recent, Favorites, MyRoads, Library, Category }
 
+        private const string RecentKey = "Mapforge.RecentSplines";
         private const string FavoritesKey = "Mapforge.RoadFavorites";
+        private const string RootFolder = "Splines";
         private const int PreviewWidth = 96;
         private const int PreviewHeight = 64;
-        private const int PageSize = 120;
         private const int SearchDelayMilliseconds = 150;
         private const int PreviewImagesKept = 300;
         private const int WorkerTextureCacheLimit = 32;
+        private const int MaxPreviewUploadsPerTick = 6;
 
         private readonly TextField search;
         private readonly ToolCatalog catalog;
@@ -68,7 +71,9 @@ namespace OmsiMapEditor.UI
         private string planText;
         private readonly List<string> profiles = new List<string>();
         private readonly List<string> shownProfiles = new List<string>();
+        private readonly RecentAssetStore recent = new RecentAssetStore();
         private readonly HashSet<string> favorites = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> expandedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, VisualElement> tileByPath = new Dictionary<string, VisualElement>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Texture2D> previews = new Dictionary<string, Texture2D>(StringComparer.OrdinalIgnoreCase);
         private readonly Queue<string> previewAge = new Queue<string>();
@@ -78,24 +83,29 @@ namespace OmsiMapEditor.UI
         private string installationRoot;
         private Tab tab = Tab.InMap;
         private OmsiSplineCategory category = OmsiSplineCategory.TwoLanes;
+        private string folder = RootFolder;
         private bool tabChosen;
-        private int shownPages = 1;
+        private int currentPage = 1;
         private IVisualElementScheduledItem searchRefresh;
 
         // Previews are drawn one after another on a worker thread; finished pixels wait here for the main thread.
+        private readonly string previewCacheFolder;
         private readonly object previewLock = new object();
         private readonly Queue<string> previewQueue = new Queue<string>();
         private readonly HashSet<string> previewRequested = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        private readonly List<KeyValuePair<string, byte[]>> previewsDone = new List<KeyValuePair<string, byte[]>>();
+        private readonly Queue<KeyValuePair<string, byte[]>> previewsDone = new Queue<KeyValuePair<string, byte[]>>();
+        private OmsiSplineProfileCatalog sharedProfiles;
         private Task previewWorker;
         private Task<Dictionary<string, OmsiSplineCategory>> sorting;
 
         public RoadToolPanel()
         {
+            previewCacheFolder = Path.Combine(Application.persistentDataPath, "SplinePreviews");
             AddToClassList("picker-tool");
             // The row is as tall as its tallest panel and the shorter ones stand at its bottom: the empty part above them must not catch clicks meant for the map.
             pickingMode = PickingMode.Ignore;
             LoadFavorites();
+            recent.Load(PlayerPrefs.GetString(RecentKey, string.Empty));
 
             // The options on the left, in rows of icons that all fit at once (ADR 098, stage 2): mode, snapping, height, parallel roads,
             // what a click builds, and the pieces. Name and explanation of each control stand in its tooltip.
@@ -197,16 +207,18 @@ namespace OmsiMapEditor.UI
             Add(options);
 
             // The catalog beside them.
-            catalog = new ToolCatalog("roadtool.close.tooltip", () => CloseRequested?.Invoke(), "roadtool.search");
+            catalog = new ToolCatalog("roadtool.close.tooltip", () => CloseRequested?.Invoke(), "roadtool.search", scrollingTiles: true, withFolderSidebar: true, withPagination: true);
             AddTab(Tab.InMap, OmsiSplineCategory.Other, "In map", "map-pin", "roadtool.tab.in_map", "roadtool.tab.in_map.tooltip");
+            AddTab(Tab.Recent, OmsiSplineCategory.Other, "Recent", "clock", "roadtool.tab.recent", "roadtool.tab.recent.tooltip");
             AddTab(Tab.Favorites, OmsiSplineCategory.Other, "Favorites", "star", "roadtool.tab.favorites", "roadtool.tab.favorites.tooltip");
             AddTab(Tab.MyRoads, OmsiSplineCategory.Other, "My roads", "user", "roadtool.tab.mine", "roadtool.tab.mine.tooltip");
+            AddTab(Tab.Library, OmsiSplineCategory.Other, "Library", "library", "roadtool.tab.library", "roadtool.tab.library.tooltip");
             foreach (OmsiSplineCategory each in Enum.GetValues(typeof(OmsiSplineCategory)))
                 AddTab(Tab.Category, each, OmsiSplineCategories.Name(each), CategoryIcon(each), CategoryTexts.SplineNameKey(each), CategoryTexts.SplineTooltipKey(each));
             search = catalog.Search;
             search.RegisterValueChangedCallback(_ =>
             {
-                shownPages = 1;
+                currentPage = 1;
                 searchRefresh?.Pause();
                 searchRefresh = schedule.Execute(Refresh).StartingIn(SearchDelayMilliseconds);
             });
@@ -215,6 +227,18 @@ namespace OmsiMapEditor.UI
             tiles.RegisterCallback<GeometryChangedEvent>(_ => RequestVisiblePreviews());
             tiles.contentContainer.RegisterCallback<GeometryChangedEvent>(_ => RequestVisiblePreviews());
             emptyLabel = catalog.Empty;
+            catalog.PageSelected += page =>
+            {
+                currentPage = page;
+                BuildTiles();
+                tiles.scrollOffset = Vector2.zero;
+            };
+            catalog.PageSizeChanged += _ =>
+            {
+                currentPage = 1;
+                BuildTiles();
+                tiles.scrollOffset = Vector2.zero;
+            };
             Add(catalog.Panel);
             lastDefaultHint = Loc.T("roadtool.hint");
             planText = lastDefaultHint;
@@ -275,6 +299,8 @@ namespace OmsiMapEditor.UI
         }
 
         private bool docked;
+        private bool compactDock;
+        private bool sidebarBeforeCompact;
 
         /// <summary>
         /// Makes room for the road type window beside the picker: the options column goes and the picker takes the given width, or
@@ -284,8 +310,23 @@ namespace OmsiMapEditor.UI
         {
             docked = pickerWidth.HasValue;
             optionsColumn.style.display = docked || Picking ? DisplayStyle.None : DisplayStyle.Flex;
-            catalog.Panel.EnableInClassList("picker-panel-compact", pickerWidth.HasValue && pickerWidth.Value < 520f);
+            var compact = pickerWidth.HasValue && pickerWidth.Value < 520f;
+            catalog.Panel.EnableInClassList("picker-panel-compact", compact);
             catalog.Panel.style.width = pickerWidth.HasValue ? new StyleLength(pickerWidth.Value) : new StyleLength(StyleKeyword.Null); // computed: picker width from the window
+            if (compact)
+            {
+                if (!compactDock)
+                {
+                    sidebarBeforeCompact = catalog.SidebarOpen;
+                    compactDock = true;
+                }
+                catalog.SetSidebarOpen(false, forcedCompact: true);
+            }
+            else if (compactDock)
+            {
+                compactDock = false;
+                catalog.SetSidebarOpen(sidebarBeforeCompact, forcedCompact: true);
+            }
         }
 
         // The controls only the base map has, with the tooltip they show again once the road tool builds there.
@@ -443,20 +484,28 @@ namespace OmsiMapEditor.UI
             if (string.Equals(root, installationRoot, StringComparison.OrdinalIgnoreCase))
                 return;
             installationRoot = root;
+            sharedProfiles = null;
             categories = null;
             sorting = null;
-            shownPages = 1;
+            currentPage = 1;
             lock (previewLock)
             {
                 previewQueue.Clear();
                 previewRequested.Clear();
                 previewsDone.Clear();
+                previewWorker = null;
             }
             foreach (var texture in previews.Values)
                 if (texture != null)
                     UnityEngine.Object.Destroy(texture);
             previews.Clear();
             previewAge.Clear();
+        }
+
+        /// <summary>Reuses the shell's thread-safe spline profile catalog so sorting and previews do not re-parse .sli files.</summary>
+        public void SetSharedProfiles(OmsiSplineProfileCatalog catalog)
+        {
+            sharedProfiles = catalog;
         }
 
         /// <summary>
@@ -493,7 +542,7 @@ namespace OmsiMapEditor.UI
             if (previews.TryGetValue(path, out var texture) && texture != null)
                 UnityEngine.Object.Destroy(texture);
             previews.Remove(path);
-            var stored = PreviewFile(path);
+            var stored = PreviewFile(installationRoot, path, previewCacheFolder);
             if (stored != null && File.Exists(stored))
             {
                 try
@@ -528,11 +577,20 @@ namespace OmsiMapEditor.UI
                 SetProfile(path.Trim());
         }
 
-        /// <summary>Shows a tab by its name, such as "Median" or "In map"; for command-line checks.</summary>
+        /// <summary>Records a spline profile placed by the user in the MRU recent list.</summary>
+        public void RecordRecent(string path)
+        {
+            recent.Record(path);
+            PlayerPrefs.SetString(RecentKey, recent.Serialize());
+            PlayerPrefs.Save();
+            if (tab == Tab.Recent && string.IsNullOrWhiteSpace(search.value))
+                Refresh();
+        }
+
         /// <summary>The language changed: what the panel wrote from the language files is written again.</summary>
         public void RefreshTexts()
         {
-            search.textEdition.placeholder = Loc.T("roadtool.search");
+            catalog.RefreshChromeTexts();
             if (planText == lastDefaultHint)
             {
                 lastDefaultHint = Loc.T("roadtool.hint");
@@ -650,8 +708,22 @@ namespace OmsiMapEditor.UI
             tab = kind;
             category = each;
             tabChosen = true;
-            shownPages = 1;
+            currentPage = 1;
             search.SetValueWithoutNotify(string.Empty);
+            Refresh();
+        }
+
+        private void SelectFolder(string path)
+        {
+            folder = string.IsNullOrEmpty(path) ? RootFolder : path;
+            currentPage = 1;
+            Refresh();
+        }
+
+        private void ToggleFolderExpand(string path)
+        {
+            if (!expandedFolders.Remove(path))
+                expandedFolders.Add(path);
             Refresh();
         }
 
@@ -667,15 +739,15 @@ namespace OmsiMapEditor.UI
             var root = installationRoot;
             var paths = new List<string>(profiles);
             var known = categories;
+            var profileCatalog = sharedProfiles ?? new OmsiSplineProfileCatalog(root);
             var task = Task.Run(() =>
             {
-                var catalog = new OmsiSplineProfileCatalog(root);
                 var result = known != null
                     ? new Dictionary<string, OmsiSplineCategory>(known, StringComparer.OrdinalIgnoreCase)
                     : new Dictionary<string, OmsiSplineCategory>(StringComparer.OrdinalIgnoreCase);
                 foreach (var path in paths)
                     if (!result.ContainsKey(path))
-                        result[path] = OmsiSplineCategories.Of(catalog.Get(path));
+                        result[path] = OmsiSplineCategories.Of(profileCatalog.Get(path));
                 return result;
             });
             sorting = task;
@@ -709,6 +781,8 @@ namespace OmsiMapEditor.UI
         {
             if (ReferenceEquals(origins, value) && hideDlc == hide)
                 return;
+            if (hideDlc != hide)
+                currentPage = 1;
             origins = value;
             hideDlc = hide;
             Refresh();
@@ -729,37 +803,87 @@ namespace OmsiMapEditor.UI
             }
         }
 
+        private bool IsDlcHidden(string path)
+        {
+            // Road types of a DLC leave every list but the map's own while File › Settings hides DLC content.
+            return hideDlc && tab != Tab.InMap && origins != null && origins.Of(path) == OmsiContentOrigin.Dlc;
+        }
+
         private void Refresh()
         {
             var text = search.value?.Trim() ?? string.Empty;
             foreach (var pair in tabButtons)
                 pair.Key.EnableInClassList("panel-tab-active", text.Length == 0 && pair.Value.Key == tab && (tab != Tab.Category || pair.Value.Value == category));
-            shownProfiles.Clear();
-            foreach (var path in profiles)
+
+            var tabCandidates = new List<string>();
+            if (text.Length > 0)
             {
-                // Road types of a DLC leave every list but the map's own while File › Settings hides DLC content.
-                if (hideDlc && tab != Tab.InMap && origins != null && origins.Of(path) == OmsiContentOrigin.Dlc)
-                    continue;
-                if (text.Length > 0)
+                foreach (var path in profiles)
                 {
+                    if (IsDlcHidden(path))
+                        continue;
                     if (path.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0)
-                        shownProfiles.Add(path);
-                    continue;
+                        tabCandidates.Add(path);
                 }
-                if (tab == Tab.InMap && used.ContainsKey(path) || tab == Tab.Favorites && favorites.Contains(path) || tab == Tab.MyRoads && OmsiRoadTypeStore.IsMade(path) ||
-                    tab == Tab.Category && categories != null && categories.TryGetValue(path, out var each) && each == category)
-                    shownProfiles.Add(path);
             }
+            else if (tab == Tab.Recent)
+            {
+                foreach (var path in recent.Items)
+                {
+                    if (!IsDlcHidden(path))
+                        tabCandidates.Add(path);
+                }
+            }
+            else if (tab == Tab.Library)
+            {
+                foreach (var path in profiles)
+                {
+                    if (!IsDlcHidden(path))
+                        tabCandidates.Add(path);
+                }
+                tabCandidates.Sort((first, second) =>
+                {
+                    var order = string.Compare(Path.GetFileName(first), Path.GetFileName(second), StringComparison.OrdinalIgnoreCase);
+                    return order != 0 ? order : string.Compare(first, second, StringComparison.OrdinalIgnoreCase);
+                });
+            }
+            else
+            {
+                foreach (var path in profiles)
+                {
+                    if (IsDlcHidden(path))
+                        continue;
+                    if (tab == Tab.InMap && used.ContainsKey(path)
+                        || tab == Tab.Favorites && favorites.Contains(path)
+                        || tab == Tab.MyRoads && OmsiRoadTypeStore.IsMade(path)
+                        || tab == Tab.Category && categories != null && categories.TryGetValue(path, out var each) && each == category)
+                        tabCandidates.Add(path);
+                }
+            }
+
+            var tree = CatalogFolderTree.Build(RootFolder, tabCandidates, ensureSelectedFolder: folder);
+            catalog.RenderFolderTree(tree, folder, expandedFolders, SelectFolder, ToggleFolderExpand);
+            catalog.UpdateActiveFolderPill(folder, RootFolder, () => SelectFolder(RootFolder));
+
+            shownProfiles.Clear();
+            for (var index = 0; index < tabCandidates.Count; index++)
+            {
+                if (CatalogFolderTree.ContainsPath(RootFolder, folder, tabCandidates[index]))
+                    shownProfiles.Add(tabCandidates[index]);
+            }
+
             BuildTiles();
             emptyLabel.text = shownProfiles.Count > 0 ? string.Empty
                 : text.Length > 0 ? Loc.T("roadtool.empty.no_match", ("text", text))
                 : Loc.T(tab == Tab.Category && categories == null ? "roadtool.empty.sorting" // i18n:keys
                     : tab == Tab.InMap ? "roadtool.empty.in_map"
+                    : tab == Tab.Recent ? "roadtool.empty.recent"
                     : tab == Tab.Favorites ? "roadtool.empty.favorites"
                     : tab == Tab.MyRoads ? "roadtool.empty.mine"
+                    : tab == Tab.Library ? "roadtool.empty.library"
                     : "roadtool.empty.none"); // i18n:keys
             // Only where a folder left out can be why the list is empty: a search and the lists of the installation.
-            if (shownProfiles.Count == 0 && foldersLeftOut > 0 && (text.Length > 0 || tab == Tab.Category))
+            if (shownProfiles.Count == 0 && foldersLeftOut > 0 && (text.Length > 0 || tab == Tab.Category || tab == Tab.Library))
                 emptyLabel.text += "\n" + Loc.T("contentfolders.left_out", ("count", foldersLeftOut));
             // The empty note lies over the tile area, which keeps its size.
             emptyLabel.style.display = shownProfiles.Count > 0 ? DisplayStyle.None : DisplayStyle.Flex;
@@ -769,7 +893,11 @@ namespace OmsiMapEditor.UI
         {
             tiles.Clear();
             tileByPath.Clear();
-            AddTiles(0);
+            var state = CatalogPagination.Compute(shownProfiles.Count, currentPage, catalog.PageSize);
+            currentPage = state.CurrentPage;
+            for (var index = state.StartIndex; index < state.StartIndex + state.Count; index++)
+                tiles.Add(MakeTile(shownProfiles[index]));
+            catalog.RenderPagination(state);
             lock (previewLock)
             {
                 if (previewQueue.Count > 0)
@@ -786,26 +914,6 @@ namespace OmsiMapEditor.UI
                     while (kept.Count > 0)
                         previewQueue.Enqueue(kept.Dequeue());
                 }
-            }
-        }
-
-        private void AddTiles(int from)
-        {
-            var limit = Math.Min(shownProfiles.Count, PageSize * shownPages);
-            for (var index = from; index < limit; index++)
-                tiles.Add(MakeTile(shownProfiles[index]));
-            if (limit < shownProfiles.Count)
-            {
-                Button more = null;
-                more = new Button(() =>
-                {
-                    more.RemoveFromHierarchy();
-                    shownPages++;
-                    AddTiles(limit);
-                }) { text = Loc.T("objects.more", ("n", Math.Min(PageSize, shownProfiles.Count - limit)), ("total", shownProfiles.Count - limit)), tooltip = Loc.T("objects.more.tooltip") };
-                more.AddToClassList("picker-tile");
-                more.AddToClassList("picker-more");
-                tiles.Add(more);
             }
             schedule.Execute(RequestVisiblePreviews);
         }
@@ -945,19 +1053,11 @@ namespace OmsiMapEditor.UI
             }
         }
 
-        /// <summary>Queues a profile's preview; loads from the disk cache first, otherwise queues a single worker.</summary>
+        /// <summary>Queues a profile's preview for off-main-thread cache read, render, encode and write.</summary>
         private void RequestPreview(string path)
         {
             if (installationRoot == null)
                 return;
-            var stored = LoadStoredPreview(path);
-            if (stored != null)
-            {
-                RememberPreview(path, stored);
-                if (tileByPath.TryGetValue(path, out var tile))
-                    tile.Q<VisualElement>("preview").style.backgroundImage = new StyleBackground(stored);
-                return;
-            }
             lock (previewLock)
             {
                 if (!previewRequested.Add(path))
@@ -965,38 +1065,75 @@ namespace OmsiMapEditor.UI
                 previewQueue.Enqueue(path);
                 if (previewWorker != null && !previewWorker.IsCompleted)
                     return;
+                var root = installationRoot;
+                var profileCatalog = sharedProfiles ?? new OmsiSplineProfileCatalog(root);
+                var cacheFolder = previewCacheFolder;
+                previewWorker = Task.Run(() => DrawPreviews(root, profileCatalog, cacheFolder));
             }
-            var root = installationRoot;
-            previewWorker = Task.Run(() => DrawPreviews(root));
         }
 
-        private void DrawPreviews(string root)
+        private void DrawPreviews(string root, OmsiSplineProfileCatalog profileCatalog, string cacheFolder)
         {
-            var catalog = new OmsiSplineProfileCatalog(root);
             var images = new LruImageCache(WorkerTextureCacheLimit);
             while (true)
             {
                 string path;
                 lock (previewLock)
                 {
-                    if (previewQueue.Count == 0 || !string.Equals(root, installationRoot, StringComparison.OrdinalIgnoreCase))
+                    var sameRoot = string.Equals(root, installationRoot, StringComparison.OrdinalIgnoreCase);
+                    if (previewQueue.Count == 0 || !sameRoot)
+                    {
+                        if (sameRoot)
+                            previewWorker = null;
                         return;
+                    }
                     path = previewQueue.Dequeue();
                 }
-                byte[] pixels = null;
-                try
+                byte[] topDown = null;
+                var cacheFile = PreviewFile(root, path, cacheFolder);
+                if (cacheFile != null && File.Exists(cacheFile))
                 {
-                    var profile = catalog.Get(path);
-                    if (profile != null)
-                        pixels = OmsiSplineThumbnail.Render(profile, texture => ReadTexture(root, texture, images), PreviewWidth, PreviewHeight);
+                    try
+                    {
+                        if (OmsiPng.TryDecodeRgba32(File.ReadAllBytes(cacheFile), out var width, out var height, out var cachedPixels)
+                            && width == PreviewWidth && height == PreviewHeight)
+                            topDown = cachedPixels;
+                    }
+                    catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+                    {
+                        Debug.LogWarning("Could not read the kept spline preview of " + path + ": " + exception.Message);
+                    }
                 }
-                catch (Exception exception) when (exception is IOException || exception is InvalidDataException || exception is ArgumentException ||
-                                                  exception is UnauthorizedAccessException)
+                if (topDown == null)
                 {
-                    Debug.LogWarning("Could not draw the preview of " + path + ": " + exception.Message);
+                    try
+                    {
+                        var profile = profileCatalog.Get(path);
+                        if (profile != null)
+                            topDown = OmsiSplineThumbnail.Render(profile, texture => ReadTexture(root, texture, images), PreviewWidth, PreviewHeight);
+                    }
+                    catch (Exception exception) when (exception is IOException || exception is InvalidDataException || exception is ArgumentException ||
+                                                      exception is UnauthorizedAccessException)
+                    {
+                        Debug.LogWarning("Could not draw the preview of " + path + ": " + exception.Message);
+                    }
+                    if (topDown != null && cacheFile != null)
+                        SaveStoredPreview(cacheFile, path, topDown);
+                }
+                byte[] flipped = null;
+                if (topDown != null)
+                {
+                    // The pixels run from the top row down; Unity textures from the bottom row up.
+                    flipped = new byte[topDown.Length];
+                    var stride = PreviewWidth * 4;
+                    for (var row = 0; row < PreviewHeight; row++)
+                        Buffer.BlockCopy(topDown, row * stride, flipped, (PreviewHeight - 1 - row) * stride, stride);
                 }
                 lock (previewLock)
-                    previewsDone.Add(new KeyValuePair<string, byte[]>(path, pixels));
+                {
+                    if (string.Equals(root, installationRoot, StringComparison.OrdinalIgnoreCase))
+                        previewsDone.Enqueue(new KeyValuePair<string, byte[]>(path, flipped));
+                }
             }
         }
 
@@ -1032,23 +1169,18 @@ namespace OmsiMapEditor.UI
             {
                 if (previewsDone.Count == 0)
                     return;
-                done = new List<KeyValuePair<string, byte[]>>(previewsDone);
-                previewsDone.Clear();
+                var count = Math.Min(previewsDone.Count, MaxPreviewUploadsPerTick);
+                done = new List<KeyValuePair<string, byte[]>>(count);
+                for (var index = 0; index < count; index++)
+                    done.Add(previewsDone.Dequeue());
             }
             foreach (var pair in done)
             {
                 Texture2D texture = null;
                 if (pair.Value != null)
                 {
-                    // The pixels run from the top row down; Unity textures from the bottom row up.
-                    var flipped = new byte[pair.Value.Length];
-                    var stride = PreviewWidth * 4;
-                    for (var row = 0; row < PreviewHeight; row++)
-                        Buffer.BlockCopy(pair.Value, row * stride, flipped, (PreviewHeight - 1 - row) * stride, stride);
                     texture = new Texture2D(PreviewWidth, PreviewHeight, TextureFormat.RGBA32, false) { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
-                    texture.LoadRawTextureData(flipped);
-                    texture.Apply(false, false);
-                    StorePreview(pair.Key, texture);
+                    texture.LoadRawTextureData(pair.Value);
                     texture.Apply(false, true);
                 }
                 RememberPreview(pair.Key, texture);
@@ -1083,19 +1215,19 @@ namespace OmsiMapEditor.UI
             }
         }
 
-        private string PreviewFile(string path)
+        private static string PreviewFile(string root, string path, string cacheFolder)
         {
-            if (installationRoot == null || string.IsNullOrWhiteSpace(path))
+            if (root == null || string.IsNullOrWhiteSpace(path) || string.IsNullOrEmpty(cacheFolder))
                 return null;
             try
             {
-                var sliPath = OmsiRelativePath.Resolve(installationRoot, path);
+                var sliPath = OmsiRelativePath.Resolve(root, path);
                 var stamp = File.Exists(sliPath) ? File.GetLastWriteTimeUtc(sliPath).Ticks : 0L;
                 using (var md5 = MD5.Create())
                 {
-                    var key = Encoding.UTF8.GetBytes((installationRoot + "|" + path).ToLowerInvariant() + "|" + stamp + "|1");
+                    var key = Encoding.UTF8.GetBytes((root + "|" + path).ToLowerInvariant() + "|" + stamp + "|1");
                     var name = BitConverter.ToString(md5.ComputeHash(key)).Replace("-", string.Empty).ToLowerInvariant();
-                    return Path.Combine(Application.persistentDataPath, "SplinePreviews", name + ".png");
+                    return Path.Combine(cacheFolder, name + ".png");
                 }
             }
             catch (ArgumentException)
@@ -1104,34 +1236,12 @@ namespace OmsiMapEditor.UI
             }
         }
 
-        private Texture2D LoadStoredPreview(string path)
+        private static void SaveStoredPreview(string file, string path, byte[] topDown)
         {
-            var file = PreviewFile(path);
-            if (file == null || !File.Exists(file))
-                return null;
-            try
-            {
-                var image = new Texture2D(2, 2, TextureFormat.RGBA32, false) { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
-                if (image.LoadImage(File.ReadAllBytes(file), true))
-                    return image;
-                UnityEngine.Object.Destroy(image);
-            }
-            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
-            {
-                Debug.LogWarning("Could not read the kept spline preview of " + path + ": " + exception.Message);
-            }
-            return null;
-        }
-
-        private void StorePreview(string path, Texture2D texture)
-        {
-            var file = PreviewFile(path);
-            if (file == null)
-                return;
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(file));
-                File.WriteAllBytes(file, texture.EncodeToPNG());
+                File.WriteAllBytes(file, OmsiPng.EncodeRgba32(PreviewWidth, PreviewHeight, topDown));
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
             {
