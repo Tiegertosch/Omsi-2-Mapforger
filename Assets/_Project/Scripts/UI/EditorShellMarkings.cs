@@ -1299,10 +1299,16 @@ namespace OmsiMapEditor.UI
             markingArea = -1;
             markingArrow = -1;
             markingPointKey = null;
-            if (markingIsPiece)
-                TargetMarkingPiece(markingTile, record, builtPiece, presetAuto);
-            else
-                TargetMarkingJunction(markingTile, record);
+            var targeted = markingIsPiece
+                ? TargetMarkingPiece(markingTile, record, builtPiece, presetAuto)
+                : TargetMarkingJunction(markingTile, record);
+            if (!targeted)
+            {
+                // The rebuilt object cannot be read again and has said why; the old set and frame must not stay, and the message stays.
+                ClearMarkingTarget();
+                UpdateMarkingPreview();
+                return;
+            }
             var targetMilliseconds = watch.Elapsed.TotalMilliseconds - rebuildMilliseconds;
             if (selectPoint != null && MarkingPointOf(selectPoint) != null)
                 SelectMarkingPoint(selectPoint);

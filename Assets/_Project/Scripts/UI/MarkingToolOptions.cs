@@ -262,6 +262,9 @@ namespace OmsiMapEditor.UI
         /// The edge line choice a hand edit builds with: the switch's value once the user has touched it at this piece, else null, which leaves
         /// what the piece stores (a choice never made stays unmade, so drawing a line does not fix the switch's starting value).
         /// </summary>
+        /// <summary>The "Cut edge line" switch itself, for tests that change it the way a click does.</summary>
+        internal Toggle CutEdgeLineSwitch => cutSwitch;
+
         public bool? CutEdgeLineChosen => cutSwitchTouched && cutSwitch.enabledSelf ? cutSwitch.value : (bool?)null;
 
         /// <summary>The style of the next line, or the last one chosen while an area or arrow is.</summary>

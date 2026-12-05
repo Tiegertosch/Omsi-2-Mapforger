@@ -147,7 +147,7 @@ namespace OmsiMapEditor.OMSI
         /// The choices "Auto markings" starts with for a piece as it is built and marked now (the editor's panel shows them and passes them
         /// back): the give-way marking as given; red cycle crossings on when the piece has a red area on the corners of a cycle crossing
         /// (so Auto does not take a red crossing set by hand away); the edge line cut as the piece stores it
-        /// (<see cref="OmsiRoadPieceMouth.CutsEdgeLine"/>), or, for a piece without markings, wherever the main profile draws an edge line of
+        /// (<see cref="OmsiRoadPieceMouth.CutsEdgeLine"/>), or, for a piece whose choice was never made (no token), wherever the main profile draws an edge line of
         /// its own. The edge line choice is never null, so a panel's switch is what the build uses.
         /// </summary>
         /// <param name="model">The piece as built; it must have a marking frame (<see cref="OmsiRoadPieceMarkingFrame.Of"/>).</param>

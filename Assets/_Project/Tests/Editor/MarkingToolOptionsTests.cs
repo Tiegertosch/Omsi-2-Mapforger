@@ -2,6 +2,7 @@ using NUnit.Framework;
 using OmsiMapEditor.Core.Localization;
 using OmsiMapEditor.OMSI;
 using OmsiMapEditor.UI;
+using UnityEditor;
 using UnityEngine;
 
 namespace OmsiMapEditor.Tests
@@ -76,6 +77,29 @@ namespace OmsiMapEditor.Tests
             // Another piece starts untouched again.
             panel.ShowPieceAuto(true, new OmsiPieceMarkingOptions { CutEdgeLine = true }, true);
             Assert.That(panel.CutEdgeLineChosen, Is.Null);
+        }
+
+        [Test]
+        public void ChangingTheCutSwitchInAPanelCountsAsTheUsersChoice()
+        {
+            var window = ScriptableObject.CreateInstance<EditorWindow>();
+            try
+            {
+                window.Show();
+                var panel = new MarkingToolOptions();
+                window.rootVisualElement.Add(panel);
+                Assert.That(panel.panel, Is.Not.Null, "the change event needs a panel");
+                panel.ShowPieceAuto(true, new OmsiPieceMarkingOptions { CutEdgeLine = true }, true);
+                Assert.That(panel.CutEdgeLineChosen, Is.Null);
+
+                panel.CutEdgeLineSwitch.value = false;
+
+                Assert.That(panel.CutEdgeLineChosen, Is.EqualTo(false));
+            }
+            finally
+            {
+                window.Close();
+            }
         }
 
         [Test]

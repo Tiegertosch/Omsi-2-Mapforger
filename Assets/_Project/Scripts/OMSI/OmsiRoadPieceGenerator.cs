@@ -21,7 +21,7 @@ namespace OmsiMapEditor.OMSI
     {
         public OmsiRoadPieceLayout Layout { get; internal set; }
 
-        /// <summary>The marking frame of the piece as built, made once by <see cref="OmsiRoadPieceMarkingFrame.Of"/>; the frame takes everything from the model once.</summary>
+        /// <summary>The marking frame of the piece as built, made once by <see cref="OmsiRoadPieceMarkingFrame.Shared"/>; the frame takes everything from the model once.</summary>
         internal OmsiRoadPieceMarkingFrame MarkingFrame { get; set; }
 
         /// <summary>The main road's section the piece draws, as a spline from s0 to s1 with the chain offset at s0.</summary>
