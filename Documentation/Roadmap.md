@@ -20,6 +20,21 @@
 
 - [x] Sichtweite in 3D und optional in der Draufsicht über **Settings > General** ändern. Ebenenschalter, Auswahl und Werkzeugvorschauen bleiben unabhängig davon.
 
+## Hauptthread entlasten und Aufbau verteilen (ADR 109)
+
+Stand 5. Dezember 2026: Die Auslagerungsarbeiten der Phasen 1–5 sind mit der unten benannten Ausnahme im Quellstand umgesetzt. Die folgenden Häkchen bezeichnen die Implementierung; die Abschlussprüfungen der Phase 6 stehen getrennt darunter.
+
+- [x] Phase 1: Ampel-Installationsscan, Kartenexport, Höhenkarten-/DEM-Lesen, -Anwenden und -Export, reguläre interaktive Kartenauffrischungen sowie eigene Bilder, Terrain-`.x` und Kartenanlage auf Arbeitsfäden verlegen; Ergebnisse über Hauptthread-Fortsetzungen übernehmen.
+- [ ] Phase 1, verbleibende Ausnahme: Den allgemeinen Fehlerpfad `ReloadAfterPendingRollBack` → `ReloadAfterFailedRollBack` → `ReloadMap` ebenfalls auslagern; er liest anders als die Hintergrundvariante für fehlgeschlagenes Undo/Redo noch synchron.
+- [x] Phase 2: ID-Grenze beim Hintergrundlesen vorbereiten, interaktive Lösch-/Transferwege nicht auf den Verweis-Index warten lassen und ihn nach Änderungen aufwärmen; Straßentyp-Batch, vollständigen Kreuzungs-Geländerefit, Fahrplan-/Haltestellendaten und Objekt-Index im Hintergrund berechnen; Objektfilter um 120 ms verzögern.
+- [x] Phase 3: Vorschau-Cache lesen/dekodieren sowie PNG kodieren/schreiben auf Arbeitsfäden; `AsyncGPUReadback` mit vier Resolve-Zielen, `ReadPixels` als Ausweichpfad; PNG-/JPEG-Vorbereitung auf inkrementelle Objekte und Spline-Texturen erweitern.
+- [x] Phase 4: Gelände-/Loch-/Spline-Vorbereitung und Objektplatzierungen auslagern, gelesene Höhen zwischen Renderern teilen; Uploads, Materialerneuerung, Verdrängung, Wasser und Höhenlinien über mehrere Bilder verteilen. `UploadBudgetMilliseconds = 8f` ist kooperativ zwischen Arbeitseinheiten, keine garantierte Obergrenze für einen Aufruf oder ein Bild.
+- [x] Phase 5: Kachelindizes und inkrementelle Canvas-Auffrischungen, initiale Spline-Polylinien und Umrisse im Hintergrund, vorbereitete Pfadgeometrie samt Vereinfachungsstufen, Zählungen und Elementzuordnung; freie Kachelplätze und Trefferhilfen zwischenspeichern.
+- [x] Phase 6, Dokumentation: Arbeitsfäden, Eingabeaufnahmen, Generations-/Referenzprüfungen, Beschäftigtzustände und tatsächliche Budgetgrenzen in Architektur und ADR 109 festhalten. Synchrone Prüfeinstiege, geteilte Objektlisten des Objekt-Index und die weiterhin synchrone Platzierungsübernahme bleiben als Grenzen benannt.
+- [ ] Phase 6, Prüfung: vollständige EditMode-Testsuite auf dem gemeinsamen Stand ausführen und Ergebnis separat festhalten.
+- [ ] Phase 6, Messung: Vorher-Nachher-Benchmarks auf Grundorf und Berlin-Spandau beziehungsweise einer großen Zusatzkarte; p95/maximale Bildzeiten und Vorgangsdauern für Öffnen, Export, DEM-Import, Ampel-Assistent, ersten 3D-Klick, Schwenken und Katalog-Scrollen erfassen.
+- [ ] Phase 6, Sichtprüfung: Grundorf und Berlin-Spandau in 2D/3D mit `-language en-US` aufnehmen; Texturorientierung, Alpha, Gelände-/Spline-/Loch-Auffrischung und Vorschauen prüfen. Die Dokumentationsaktualisierung enthält noch keine bestandenen Benchmark-, Screenshot- oder vollständigen Testsuite-Nachweise.
+
 ## Schritt 2: OMSI-Bestandsformate untersuchen
 
 Grundorf wurde als erste Beispielkarte untersucht. Ein schreibgeschützter Importer liest `global.cfg`, Kachel-`.map`-Dateien und Terrain-Höhen. Die Unity-Editorübersicht zeichnet Kacheln, Objektpunkte und angenäherte Spline-Linien. Der Importumfang und die feste Grenze für OMSI-Spielinhalte stehen in [GrundorfFormatInventory.md](GrundorfFormatInventory.md).
