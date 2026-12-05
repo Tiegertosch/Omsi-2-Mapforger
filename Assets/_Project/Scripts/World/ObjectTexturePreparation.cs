@@ -10,7 +10,12 @@ namespace OmsiMapEditor.World
         private const int DefaultMaximumEdge = 1024;
         private const int MaximumInputEdge = 4096;
 
-        public static ImageResult TryDecode(byte[] encoded, Func<int, bool> reserve, Action<int> release, int maximumEdge = DefaultMaximumEdge)
+        public static ImageResult TryDecode(byte[] encoded, int maximumEdge = DefaultMaximumEdge, bool flipVertically = false)
+        {
+            return TryDecode(encoded, null, null, maximumEdge, flipVertically);
+        }
+
+        public static ImageResult TryDecode(byte[] encoded, Func<int, bool> reserve, Action<int> release, int maximumEdge = DefaultMaximumEdge, bool flipVertically = false)
         {
             if (encoded == null || encoded.Length < 8)
                 return null;
@@ -38,9 +43,12 @@ namespace OmsiMapEditor.World
                 var channels = (int)components;
                 ComputeReducedSize(info.Value.Width, info.Value.Height, maximumEdge, out var targetWidth, out var targetHeight, out var shift);
                 var requiredBytes = targetWidth * targetHeight * channels;
-                if (!reserve(requiredBytes))
-                    return null;
-                byteCount = requiredBytes;
+                if (reserve != null)
+                {
+                    if (!reserve(requiredBytes))
+                        return null;
+                    byteCount = requiredBytes;
+                }
                 input.Position = 0;
                 var image = ImageResult.FromStream(input, components);
                 if (image.Width != info.Value.Width || image.Height != info.Value.Height ||
@@ -52,7 +60,9 @@ namespace OmsiMapEditor.World
                     image.Width = targetWidth;
                     image.Height = targetHeight;
                 }
-                // Stb returns top-to-bottom rows, matching the renderer's existing Direct3D UV convention.
+                // Stb returns top-to-bottom rows (matching Direct3D UV convention); flip when bottom-up Unity rows are expected.
+                if (flipVertically && image.Height > 1)
+                    FlipRowsVertically(image.Data, image.Width, image.Height, channels);
                 retained = true;
                 return image;
             }
@@ -63,7 +73,22 @@ namespace OmsiMapEditor.World
             finally
             {
                 if (!retained && byteCount != 0)
-                    release(byteCount);
+                    release?.Invoke(byteCount);
+            }
+        }
+
+        private static void FlipRowsVertically(byte[] pixels, int width, int height, int channels)
+        {
+            var rowBytes = width * channels;
+            var scratch = new byte[rowBytes];
+            for (var top = 0; top < height / 2; top++)
+            {
+                var bottom = height - 1 - top;
+                var topOffset = top * rowBytes;
+                var bottomOffset = bottom * rowBytes;
+                Buffer.BlockCopy(pixels, topOffset, scratch, 0, rowBytes);
+                Buffer.BlockCopy(pixels, bottomOffset, pixels, topOffset, rowBytes);
+                Buffer.BlockCopy(scratch, 0, pixels, bottomOffset, rowBytes);
             }
         }
 

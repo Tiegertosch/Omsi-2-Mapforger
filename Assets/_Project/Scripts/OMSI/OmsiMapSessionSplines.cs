@@ -1125,6 +1125,32 @@ namespace OmsiMapEditor.OMSI
         }
 
         /// <summary>
+        /// Computes and caches the first ID the original map does not use synchronously on the caller's thread. Intended for
+        /// callers already running on a worker thread (such as background map opening), so no nested background task is left
+        /// racing with the first spline edit. Nothing happens without a workspace or when the boundary is known already.
+        /// </summary>
+        public void WarmUpIdBoundarySync(OmsiMapSummary summary = null)
+        {
+            if (firstNewId.HasValue || Workspace == null)
+                return;
+            if (firstNewIdTask != null)
+            {
+                FirstNewId();
+                return;
+            }
+            var root = Workspace.RootPath;
+            var name = GlobalConfigFileName;
+            if (summary == null)
+            {
+                firstNewId = ReadFirstNewId(root, name);
+                return;
+            }
+
+            var snapshot = SnapshotIdBoundary(Workspace, name, summary);
+            firstNewId = ReadFirstNewId(root, name, snapshot);
+        }
+
+        /// <summary>
         /// Fits the terrain of the changed tiles and their neighbours anew: the terrain of each tile as shaped by hand, or
         /// else the original, fitted to every road built here with terrain alignment that reaches it. The result replaces the workspace copy, which
         /// disappears again when it equals the original. Records the tiles whose terrain changed in the change.

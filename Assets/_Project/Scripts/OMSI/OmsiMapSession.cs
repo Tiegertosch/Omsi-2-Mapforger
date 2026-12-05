@@ -237,9 +237,11 @@ namespace OmsiMapEditor.OMSI
         // What each file contributed to the last reference index; deletions and moves read only files changed since.
         private readonly OmsiReferenceCache referenceCache = new OmsiReferenceCache();
         private readonly object referenceLock = new object();
+        private readonly object referenceBuildLock = new object();
         private OmsiReferenceIndex cachedReferenceIndex;
         private int cachedReferenceWriteCount = -1;
-        private System.Threading.Tasks.Task referenceWarmupTask;
+        private System.Threading.Tasks.Task<OmsiReferenceIndex> referenceWarmupTask;
+        private int referenceWarmupWriteCount = -1;
 
         private OmsiMapSession(string globalConfigPath, IOmsiFileSource source, OmsiMapWorkspace workspace, string projectFilePath)
         {
@@ -828,36 +830,67 @@ namespace OmsiMapEditor.OMSI
                 return;
 
             var configName = GlobalConfigFileName;
+            var currentWrites = workspace.WriteCount;
             lock (referenceLock)
             {
-                if (referenceWarmupTask != null && !referenceWarmupTask.IsCompleted)
+                if (cachedReferenceIndex != null && cachedReferenceWriteCount == currentWrites)
                     return;
-                var startWrites = workspace.WriteCount;
-                if (cachedReferenceIndex != null && cachedReferenceWriteCount == startWrites)
+                if (referenceWarmupTask != null && !referenceWarmupTask.IsCompleted && referenceWarmupWriteCount == currentWrites)
                     return;
 
-                referenceWarmupTask = System.Threading.Tasks.Task.Run(() =>
+                referenceWarmupWriteCount = currentWrites;
+                var task = System.Threading.Tasks.Task.Run(() => BuildReferenceIndexCore(workspace, configName));
+                task.ContinueWith(t => { _ = t.Exception; }, System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted);
+                referenceWarmupTask = task;
+            }
+        }
+
+        /// <summary>
+        /// Returns the cached reference index immediately without blocking when it is already up to date for the current
+        /// workspace writes; otherwise returns false.
+        /// </summary>
+        public bool TryGetReadyReferenceIndex(out OmsiReferenceIndex index)
+        {
+            var workspace = Workspace;
+            if (workspace == null)
+            {
+                index = null;
+                return false;
+            }
+            var currentWrites = workspace.WriteCount;
+            lock (referenceLock)
+            {
+                if (cachedReferenceIndex != null && cachedReferenceWriteCount == currentWrites)
                 {
-                    try
-                    {
-                        lock (referenceLock)
-                        {
-                            var buildWrites = workspace.WriteCount;
-                            if (cachedReferenceIndex != null && cachedReferenceWriteCount == buildWrites)
-                                return;
-                            var built = OmsiReferenceIndex.Build(workspace, configName, referenceCache);
-                            if (workspace.WriteCount == buildWrites)
-                            {
-                                cachedReferenceIndex = built;
-                                cachedReferenceWriteCount = buildWrites;
-                            }
-                        }
-                    }
-                    catch
-                    {
-                        // Background warmup is best-effort; foreground calls will build synchronously if needed.
-                    }
-                });
+                    index = cachedReferenceIndex;
+                    return true;
+                }
+            }
+            index = null;
+            return false;
+        }
+
+        /// <summary>
+        /// Returns a task yielding the current reference index without blocking the calling thread. Reuses the cached
+        /// index when up to date or an in-flight background warmup for the current workspace writes; otherwise starts
+        /// a background build.
+        /// </summary>
+        public System.Threading.Tasks.Task<OmsiReferenceIndex> GetReferenceIndexAsync()
+        {
+            var workspace = RequireWorkspace();
+            var configName = GlobalConfigFileName;
+            var currentWrites = workspace.WriteCount;
+            lock (referenceLock)
+            {
+                if (cachedReferenceIndex != null && cachedReferenceWriteCount == currentWrites)
+                    return System.Threading.Tasks.Task.FromResult(cachedReferenceIndex);
+                if (referenceWarmupTask != null && !referenceWarmupTask.IsCompleted && referenceWarmupWriteCount == currentWrites)
+                    return referenceWarmupTask;
+
+                referenceWarmupWriteCount = currentWrites;
+                var task = System.Threading.Tasks.Task.Run(() => BuildReferenceIndexCore(workspace, configName));
+                referenceWarmupTask = task;
+                return task;
             }
         }
 
@@ -868,9 +901,14 @@ namespace OmsiMapEditor.OMSI
         public OmsiReferenceIndex GetReferenceIndex()
         {
             var workspace = RequireWorkspace();
-            System.Threading.Tasks.Task warmup;
+            System.Threading.Tasks.Task<OmsiReferenceIndex> warmup;
+            var currentWrites = workspace.WriteCount;
             lock (referenceLock)
+            {
+                if (cachedReferenceIndex != null && cachedReferenceWriteCount == currentWrites)
+                    return cachedReferenceIndex;
                 warmup = referenceWarmupTask;
+            }
 
             if (warmup != null && !warmup.IsCompleted)
             {
@@ -884,17 +922,28 @@ namespace OmsiMapEditor.OMSI
                 }
             }
 
-            lock (referenceLock)
-            {
-                var currentWrites = workspace.WriteCount;
-                if (cachedReferenceIndex != null && cachedReferenceWriteCount == currentWrites)
-                    return cachedReferenceIndex;
+            return BuildReferenceIndexCore(workspace, GlobalConfigFileName);
+        }
 
-                var built = OmsiReferenceIndex.Build(workspace, GlobalConfigFileName, referenceCache);
-                if (workspace.WriteCount == currentWrites)
+        private OmsiReferenceIndex BuildReferenceIndexCore(OmsiMapWorkspace workspace, string configName)
+        {
+            lock (referenceBuildLock)
+            {
+                var buildWrites = workspace.WriteCount;
+                lock (referenceLock)
                 {
-                    cachedReferenceIndex = built;
-                    cachedReferenceWriteCount = currentWrites;
+                    if (cachedReferenceIndex != null && cachedReferenceWriteCount == buildWrites)
+                        return cachedReferenceIndex;
+                }
+
+                var built = OmsiReferenceIndex.Build(workspace, configName, referenceCache);
+                if (workspace.WriteCount == buildWrites)
+                {
+                    lock (referenceLock)
+                    {
+                        cachedReferenceIndex = built;
+                        cachedReferenceWriteCount = buildWrites;
+                    }
                 }
                 return built;
             }

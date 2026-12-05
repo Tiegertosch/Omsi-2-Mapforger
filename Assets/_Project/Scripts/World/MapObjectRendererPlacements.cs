@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
 using OmsiMapEditor.Core;
 using OmsiMapEditor.OMSI;
 using UnityEngine;
@@ -46,7 +49,8 @@ namespace OmsiMapEditor.World
         private sealed class TilePlacements
         {
             public OmsiTileSummary Tile;
-            public readonly Snapshot Records = new Snapshot();
+            public Snapshot Records = new Snapshot();
+            public readonly Dictionary<OmsiObjectRecord, Placement> Bindings = new Dictionary<OmsiObjectRecord, Placement>();
             public readonly List<Segment> Objects = new List<Segment>();
             public readonly List<Segment> Rows = new List<Segment>();
 
@@ -79,6 +83,17 @@ namespace OmsiMapEditor.World
         /// </summary>
         private sealed class Snapshot
         {
+            public Dictionary<object, object> Identity;
+
+            public Snapshot Copy(Dictionary<object, object> identity = null)
+            {
+                return new Snapshot
+                {
+                    references = (object[])references.Clone(), values = (double[])values.Clone(),
+                    referenceCount = referenceCount, valueCount = valueCount, Identity = identity
+                };
+            }
+
             private object[] references = new object[16];
             private double[] values = new double[16];
             private int referenceCount = -1;
@@ -99,6 +114,8 @@ namespace OmsiMapEditor.World
 
             public void Add(object reference)
             {
+                if (reference != null && Identity != null && Identity.TryGetValue(reference, out var original))
+                    reference = original;
                 if (writing)
                 {
                     if (referenceAt == references.Length)
@@ -145,29 +162,35 @@ namespace OmsiMapEditor.World
 
         // Kinds uploaded and terrain read again since the last update; the tiles that wait for them are built again.
         private readonly HashSet<string> addedKinds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> missingPlacementKinds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<long> changedGround = new HashSet<long>();
 
-        // Each path text looked up once per update; comparing without case costs much more in Mono.
-        private readonly Dictionary<string, KindData> kindOfText = new Dictionary<string, KindData>(StringComparer.Ordinal);
-        private readonly HashSet<string> unrequestedKinds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<KindData, Segment> segmentOf = new Dictionary<KindData, Segment>();
-        private readonly Dictionary<int, KeyValuePair<Matrix4x4, OmsiObjectModel>> framesById = new Dictionary<int, KeyValuePair<Matrix4x4, OmsiObjectModel>>();
-        private readonly List<TilePlacements> rebuild = new List<TilePlacements>();
-        private readonly List<OmsiTileSummary> goneTiles = new List<OmsiTileSummary>();
         private readonly Plane[] frustum = new Plane[6];
         private readonly HashSet<Segment> previewSegments = new HashSet<Segment>();
         private readonly Dictionary<OmsiObjectRecord, Matrix4x4> previewFrames = new Dictionary<OmsiObjectRecord, Matrix4x4>();
-        private int placementPass;
+        private int placementRevision;
+        private int placementTaskRevision;
+        private Task<PlacementBuildResult> placementTask;
+        private PlacementBuildInput placementInput;
+        private CancellationTokenSource placementCancel;
 
         /// <summary>Builds the placements of a tile again at the next refresh, as after an edit of one of its objects.</summary>
         public void InvalidateTile(OmsiTileSummary tile)
         {
             if (tile != null && tilePlacements.TryGetValue(tile, out var placements))
+            {
                 placements.Stale = true;
+                placementRevision++;
+            }
         }
 
         private void ClearPlacements()
         {
+            placementRevision++;
+            placementCancel?.Cancel();
+            placementCancel = null;
+            placementTask = null;
+            placementInput = null;
             previewSegments.Clear();
             previewFrames.Clear();
             tilePlacements.Clear();
@@ -177,6 +200,7 @@ namespace OmsiMapEditor.World
             rowRecords = new Snapshot();
             recordsDirty = true;
             addedKinds.Clear();
+            missingPlacementKinds.Clear();
             changedGround.Clear();
             instanceOf.Clear();
         }
@@ -186,136 +210,285 @@ namespace OmsiMapEditor.World
         /// clockwise by the heading as OMSI does. Only tiles that changed are built again. Unknown kinds, such as newly
         /// placed ones, are read first.
         /// </summary>
+        // OMSI's scalar setters are internal to its assembly. Clone once per record rather than reflecting
+        // each property; lists enumerated by workers are detached explicitly in CapturePlacementInput.
+        private static readonly MethodInfo CloneRecordMethod = typeof(object).GetMethod("MemberwiseClone", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        internal static T SnapshotRecord<T>(T record) where T : class
+        {
+            return record == null ? null : (T)CloneRecordMethod.Invoke(record, null);
+        }
+
+        private static void SetSnapshotList<T>(object target, string property, List<T> values)
+        {
+            target.GetType().GetField("<" + property + ">k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(target, values);
+        }
+
+        private sealed class PreviousPlacement
+        {
+            public Snapshot Records;
+            public bool Stale;
+            public bool Visible;
+            public HashSet<long> GroundTiles;
+            public HashSet<string> MissingKinds;
+        }
+
+        private sealed class PlacementBuildInput
+        {
+            public OmsiMapSummary Map;
+            public Dictionary<long, OmsiTerrain> Terrains;
+            public double TileSize;
+            public double OriginX;
+            public double OriginY;
+            public TileVisibilityWindow Window;
+            public Dictionary<object, object> Identity = new Dictionary<object, object>();
+            public Dictionary<string, KindData> Kinds = new Dictionary<string, KindData>(StringComparer.OrdinalIgnoreCase);
+            public HashSet<string> Requested;
+            public HashSet<string> Added;
+            public HashSet<long> Ground;
+            public bool CheckRecords;
+            public Dictionary<OmsiTileSummary, PreviousPlacement> Previous = new Dictionary<OmsiTileSummary, PreviousPlacement>();
+            public Dictionary<OmsiTileSummary, List<KeyValuePair<string, OmsiPlacedAttachment>>> Rows;
+            public Dictionary<OmsiTileSummary, List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>>> Firsts;
+            public Snapshot RowRecords;
+            public HashSet<string> RowKinds;
+        }
+
+        private sealed class PlacementBuildResult
+        {
+            public PlacementBuildInput Input;
+            public TilePlacements[] Built;
+            public HashSet<string> Missing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public Dictionary<OmsiTileSummary, List<KeyValuePair<string, OmsiPlacedAttachment>>> Rows;
+            public Dictionary<OmsiTileSummary, List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>>> Firsts;
+            public Snapshot RowRecords;
+            public HashSet<string> RowKinds;
+        }
+
+        private PlacementBuildInput CapturePlacementInput()
+        {
+            var input = new PlacementBuildInput
+            {
+                Map = SnapshotRecord(summary), TileSize = tileSize, OriginX = originX, OriginY = originY, Window = visibilityWindow,
+                Requested = new HashSet<string>(requestedKinds, StringComparer.OrdinalIgnoreCase),
+                Added = new HashSet<string>(addedKinds, StringComparer.OrdinalIgnoreCase), Ground = new HashSet<long>(changedGround),
+                CheckRecords = recordsDirty || rowsByTile == null, RowKinds = new HashSet<string>(rowKinds, StringComparer.OrdinalIgnoreCase)
+            };
+            var copiedTiles = new List<OmsiTileSummary>(summary.Tiles.Count);
+            input.Identity[input.Map] = summary;
+            input.Rows = rowsByTile == null ? null : new Dictionary<OmsiTileSummary, List<KeyValuePair<string, OmsiPlacedAttachment>>>();
+            input.Firsts = new Dictionary<OmsiTileSummary, List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>>>();
+            foreach (var original in summary.Tiles)
+            {
+                var tile = SnapshotRecord(original);
+                copiedTiles.Add(tile);
+                input.Identity[tile] = original;
+                List<T> CopyRecords<T>(List<T> records) where T : class
+                {
+                    var copies = new List<T>(records.Count);
+                    foreach (var record in records)
+                    {
+                        var copy = SnapshotRecord(record);
+                        input.Identity[copy] = record;
+                        copies.Add(copy);
+                    }
+                    return copies;
+                }
+                SetSnapshotList(tile, nameof(tile.Objects), CopyRecords(original.Objects));
+                SetSnapshotList(tile, nameof(tile.AttachedObjects), CopyRecords(original.AttachedObjects));
+                SetSnapshotList(tile, nameof(tile.Splines), CopyRecords(original.Splines));
+                SetSnapshotList(tile, nameof(tile.SplineAttachments), CopyRecords(original.SplineAttachments));
+                if (tilePlacements.TryGetValue(original, out var previous))
+                    input.Previous[tile] = new PreviousPlacement
+                    {
+                        Records = previous.Records.Copy(input.Identity), Stale = previous.Stale, Visible = previous.Visible,
+                        GroundTiles = new HashSet<long>(previous.GroundTiles),
+                        MissingKinds = new HashSet<string>(previous.MissingKinds, StringComparer.OrdinalIgnoreCase)
+                    };
+                if (rowsByTile != null && rowsByTile.TryGetValue(original, out var rows))
+                    input.Rows[tile] = rows;
+                if (rowFirsts != null && rowFirsts.TryGetValue(original, out var firsts))
+                    input.Firsts[tile] = firsts;
+            }
+            SetSnapshotList(input.Map, nameof(summary.Tiles), copiedTiles);
+            input.RowRecords = rowRecords.Copy(input.Identity);
+            foreach (var pair in kinds)
+            {
+                var kind = pair.Value;
+                input.Kinds[pair.Key] = new KindData
+                {
+                    AssetPath = kind.AssetPath, Model = kind.Model, ModelReady = kind.Mesh != null,
+                    HasCrossInstances = kind.HasCrossInstances, Extent = kind.Mesh != null ? LocalBounds(kind) : default(Bounds?)
+                };
+            }
+            input.Terrains = new Dictionary<long, OmsiTerrain>(terrains);
+            return input;
+        }
+
         private void UpdatePlacements()
         {
-            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsPlacements))
+            if (placementTask == null)
             {
-                kindOfText.Clear();
-                unrequestedKinds.Clear();
-                var checkRecords = recordsDirty || rowsByTile == null;
-                recordsDirty = false;
-                var rowsLaid = checkRecords && LayRows();
-
-                // Records leave instanceOf before any tile adds its own, as an object may have moved between two changed tiles.
-                placementPass++;
-                rebuild.Clear();
-                foreach (var tile in summary.Tiles)
-                {
-                    if (!tilePlacements.TryGetValue(tile, out var placements))
-                        tilePlacements[tile] = placements = new TilePlacements { Tile = tile };
-                    placements.Pass = placementPass;
-                    if (!placements.Stale && !WaitsFor(placements))
-                    {
-                        if (!checkRecords)
-                            continue;
-                        List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>> firsts = null;
-                        rowFirsts?.TryGetValue(tile, out firsts);
-                        placements.Records.Begin(false);
-                        DescribeTile(placements.Records, tile, firsts);
-                        if (placements.Records.End())
-                            continue;
-                    }
-                    placements.Stale = true;
-                    rebuild.Add(placements);
-                }
-                goneTiles.Clear();
-                foreach (var pair in tilePlacements)
-                    if (pair.Value.Pass != placementPass)
-                        goneTiles.Add(pair.Key);
-                foreach (var tile in goneTiles)
-                {
-                    var placements = tilePlacements[tile];
-                    foreach (var item in placements.Placed)
-                        instanceOf.Remove(item);
-                    ClearPreviewSegments(placements);
-                    tilePlacements.Remove(tile);
-                }
-
-                var budgetRebuilds = stream != null && !checkRecords && rebuild.Count > 1;
-                var rebuiltCount = 0;
-                if (budgetRebuilds)
-                {
-                    // Update tiles currently in view before off-screen tiles.
-                    var visibleEnd = 0;
-                    for (var index = 0; index < rebuild.Count; index++)
-                    {
-                        if (!rebuild[index].Visible)
-                            continue;
-                        if (index != visibleEnd)
-                        {
-                            var swap = rebuild[visibleEnd];
-                            rebuild[visibleEnd] = rebuild[index];
-                            rebuild[index] = swap;
-                        }
-                        visibleEnd++;
-                    }
-                    var watch = System.Diagnostics.Stopwatch.StartNew();
-                    for (var index = 0; index < rebuild.Count; index++)
-                    {
-                        if (rebuiltCount > 0 && watch.Elapsed.TotalMilliseconds >= UploadBudgetMilliseconds)
-                            break;
-                        var placements = rebuild[index];
-                        foreach (var item in placements.Placed)
-                            instanceOf.Remove(item);
-                        List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>> firsts = null;
-                        rowFirsts?.TryGetValue(placements.Tile, out firsts);
-                        BuildTile(placements, firsts);
-                        placements.Records.Begin(true);
-                        DescribeTile(placements.Records, placements.Tile, firsts);
-                        placements.Records.End();
-                        rebuiltCount++;
-                    }
-                    if (rebuiltCount < rebuild.Count)
-                        placementsDirty = true;
-                }
-                else
-                {
-                    foreach (var placements in rebuild)
-                        foreach (var item in placements.Placed)
-                            instanceOf.Remove(item);
-                    foreach (var placements in rebuild)
-                    {
-                        List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>> firsts = null;
-                        rowFirsts?.TryGetValue(placements.Tile, out firsts);
-                        BuildTile(placements, firsts);
-                        placements.Records.Begin(true);
-                        DescribeTile(placements.Records, placements.Tile, firsts);
-                        placements.Records.End();
-                    }
-                    rebuiltCount = rebuild.Count;
-                }
-                if (rebuiltCount > 0 || goneTiles.Count > 0)
-                    RestorePlacementPreviews();
-                var rowsBuilt = rowsLaid;
-                if (!rowsBuilt && addedKinds.Count > 0 && rowKinds.Count > 0)
-                    foreach (var added in addedKinds)
-                        if (rowKinds.Contains(added))
-                        {
-                            rowsBuilt = true;
-                            break;
-                        }
-                if (rowsBuilt)
-                    BuildRows();
-                if (rebuiltCount > 0 || goneTiles.Count > 0 || rowsBuilt)
-                    Assemble();
+                placementInput = CapturePlacementInput();
                 addedKinds.Clear();
                 changedGround.Clear();
-
-                if (unrequestedKinds.Count > 0 && loading == null)
-                {
-                    var missing = new List<string>(unrequestedKinds);
-                    requestedKinds.UnionWith(missing);
-                    loadingGeneration = generation;
-                    var root = installationRoot;
-                    loading = System.Threading.Tasks.Task.Run(() =>
-                    {
-                        var data = new LoadData();
-                        ReadKinds(missing, root, data);
-                        return data;
-                    });
-                    placementsDirty = true;
-                }
+                recordsDirty = false;
+                placementTaskRevision = placementRevision;
+                placementCancel = new CancellationTokenSource();
+                var input = placementInput;
+                var token = placementCancel.Token;
+                placementTask = Task.Run(() => BuildPlacements(input, token), token);
+                return;
             }
+            if (!placementTask.IsCompleted)
+                return;
+            var task = placementTask;
+            var captured = placementInput;
+            placementTask = null;
+            placementInput = null;
+            placementCancel.Dispose();
+            placementCancel = null;
+            if (task.IsFaulted)
+                Debug.LogException(task.Exception);
+            if (task.IsFaulted || task.IsCanceled || placementTaskRevision != placementRevision)
+            {
+                addedKinds.UnionWith(captured.Added);
+                changedGround.UnionWith(captured.Ground);
+                recordsDirty |= captured.CheckRecords;
+                placementsDirty = true;
+                return;
+            }
+            ApplyPlacements(task.Result);
+        }
+
+        private static PlacementBuildResult BuildPlacements(PlacementBuildInput input, CancellationToken token)
+        {
+            var rows = new PlacementBuilder(input, true);
+            var rowsChanged = input.CheckRecords && rows.LayRows();
+            var result = new PlacementBuildResult
+            {
+                Input = input, Built = new TilePlacements[input.Map.Tiles.Count], Rows = rows.rowsByTile,
+                Firsts = rows.rowFirsts, RowRecords = rows.rowRecords, RowKinds = rows.rowKinds
+            };
+            var rebuildRows = rowsChanged || input.Added.Overlaps(rows.rowKinds);
+            Parallel.For(0, input.Map.Tiles.Count, new ParallelOptions { CancellationToken = token }, index =>
+            {
+                var tile = input.Map.Tiles[index];
+                rows.rowFirsts.TryGetValue(tile, out var firsts);
+                if (!rebuildRows && input.Previous.TryGetValue(tile, out var previous) && !previous.Stale &&
+                    !previous.GroundTiles.Overlaps(input.Ground) && !previous.MissingKinds.Overlaps(input.Added))
+                {
+                    if (!input.CheckRecords)
+                        return;
+                    previous.Records.Begin(false);
+                    DescribeTile(previous.Records, tile, firsts);
+                    if (previous.Records.End())
+                        return;
+                }
+                var builder = new PlacementBuilder(input);
+                var placements = new TilePlacements
+                {
+                    Tile = tile, Records = new Snapshot { Identity = input.Identity },
+                    Visible = input.Previous.TryGetValue(tile, out var old) && old.Visible
+                };
+                builder.BuildTile(placements, firsts);
+                placements.Records.Begin(true);
+                DescribeTile(placements.Records, tile, firsts);
+                placements.Records.End();
+                placements.Records.Identity = null;
+                if (rows.rowsByTile.TryGetValue(tile, out var laid))
+                    builder.BuildRows(placements, laid);
+                result.Built[index] = placements;
+                lock (result.Missing)
+                    result.Missing.UnionWith(builder.unrequestedKinds);
+            });
+            result.RowRecords.Identity = null;
+            return result;
+        }
+
+        private void ApplyPlacements(PlacementBuildResult result)
+        {
+            var input = result.Input;
+            var present = new HashSet<OmsiTileSummary>();
+            foreach (var tile in input.Map.Tiles)
+                present.Add((OmsiTileSummary)input.Identity[tile]);
+            var removed = new List<OmsiTileSummary>();
+            foreach (var pair in tilePlacements)
+                if (!present.Contains(pair.Key))
+                    removed.Add(pair.Key);
+            foreach (var tile in removed)
+            {
+                var old = tilePlacements[tile];
+                foreach (var record in old.Placed)
+                    instanceOf.Remove(record);
+                ClearPreviewSegments(old);
+                tilePlacements.Remove(tile);
+            }
+            // Remove all old bindings first: a record can move from one changed tile to another.
+            foreach (var built in result.Built)
+                if (built != null && tilePlacements.TryGetValue((OmsiTileSummary)input.Identity[built.Tile], out var old))
+                {
+                    foreach (var record in old.Placed)
+                        instanceOf.Remove(record);
+                    ClearPreviewSegments(old);
+                }
+            foreach (var built in result.Built)
+            {
+                if (built == null)
+                    continue;
+                built.Tile = (OmsiTileSummary)input.Identity[built.Tile];
+                foreach (var segment in built.Objects)
+                    segment.Kind = kinds[segment.Kind.AssetPath];
+                foreach (var segment in built.Rows)
+                    segment.Kind = kinds[segment.Kind.AssetPath];
+                foreach (var parent in built.AttachParents)
+                    parent.Tile = built.Tile;
+                built.Placed.Clear();
+                foreach (var binding in built.Bindings)
+                {
+                    var record = (OmsiObjectRecord)input.Identity[binding.Key];
+                    var place = binding.Value;
+                    place.Tile = built.Tile;
+                    place.Kind = place.Segment.Kind;
+                    instanceOf[record] = place;
+                    built.Placed.Add(record);
+                }
+                built.Bindings.Clear();
+                tilePlacements[built.Tile] = built;
+            }
+            rowsByTile = new Dictionary<OmsiTileSummary, List<KeyValuePair<string, OmsiPlacedAttachment>>>();
+            foreach (var pair in result.Rows)
+                rowsByTile[(OmsiTileSummary)input.Identity[pair.Key]] = pair.Value;
+            rowFirsts = new Dictionary<OmsiTileSummary, List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>>>();
+            foreach (var pair in result.Firsts)
+                rowFirsts[(OmsiTileSummary)input.Identity[pair.Key]] = pair.Value;
+            rowRecords = result.RowRecords;
+            rowKinds.Clear();
+            rowKinds.UnionWith(result.RowKinds);
+            RestorePlacementPreviews();
+            Assemble();
+            missingPlacementKinds.UnionWith(result.Missing);
+        }
+
+        private void LoadMissingPlacementKinds()
+        {
+            if (loading != null || pending != null || missingPlacementKinds.Count == 0 || summary == null)
+                return;
+            // A preview or the streaming loader may have requested a kind after the placement snapshot.
+            missingPlacementKinds.ExceptWith(requestedKinds);
+            if (missingPlacementKinds.Count == 0)
+                return;
+            var missing = new List<string>(missingPlacementKinds);
+            missingPlacementKinds.Clear();
+            requestedKinds.UnionWith(missing);
+            var root = installationRoot;
+            loadingGeneration = generation;
+            loading = Task.Run(() =>
+            {
+                var data = new LoadData();
+                ReadKinds(missing, root, data);
+                return data;
+            });
         }
 
         // A rebuild can change segment indices or move a record to another tile. Rebind by record, not by index.
@@ -324,7 +497,7 @@ namespace OmsiMapEditor.World
             List<OmsiObjectRecord> removed = null;
             foreach (var preview in previewFrames)
             {
-                if (!instanceOf.TryGetValue(preview.Key, out var place))
+                if (!instanceOf.TryGetValue(preview.Key, out var place) || place.Kind.Mesh == null)
                 {
                     if (removed == null)
                         removed = new List<OmsiObjectRecord>();
@@ -336,20 +509,6 @@ namespace OmsiMapEditor.World
             if (removed != null)
                 foreach (var item in removed)
                     previewFrames.Remove(item);
-        }
-
-        /// <summary>True when the terrain under a tile's objects was read again or a kind it waits for arrived.</summary>
-        private bool WaitsFor(TilePlacements placements)
-        {
-            if (changedGround.Count > 0)
-                foreach (var key in placements.GroundTiles)
-                    if (changedGround.Contains(key))
-                        return true;
-            if (addedKinds.Count > 0)
-                foreach (var assetPath in placements.MissingKinds)
-                    if (addedKinds.Contains(assetPath))
-                        return true;
-            return false;
         }
 
         /// <summary>Everything a tile's object instances depend on besides terrain and kinds.</summary>
@@ -479,63 +638,6 @@ namespace OmsiMapEditor.World
             return false;
         }
 
-        /// <summary>Lays out the rows along splines when splines or rows changed; true when it did.</summary>
-        private bool LayRows()
-        {
-            if (rowsByTile != null)
-            {
-                rowRecords.Begin(false);
-                DescribeRows(rowRecords, summary);
-                if (rowRecords.End())
-                    return false;
-            }
-            rowsByTile = new Dictionary<OmsiTileSummary, List<KeyValuePair<string, OmsiPlacedAttachment>>>();
-            rowKinds.Clear();
-            rowFirsts = new Dictionary<OmsiTileSummary, List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>>>();
-            var layout = new OmsiSplineAttachmentLayout(summary);
-            foreach (var tile in summary.Tiles)
-                foreach (var row in tile.SplineAttachments)
-                {
-                    var placedRow = layout.Place(tile, row);
-                    if (placedRow.Count > 0)
-                    {
-                        rowKinds.Add(row.AssetPath);
-                        if (!rowsByTile.TryGetValue(tile, out var rows))
-                            rowsByTile[tile] = rows = new List<KeyValuePair<string, OmsiPlacedAttachment>>();
-                        foreach (var placed in placedRow)
-                            rows.Add(new KeyValuePair<string, OmsiPlacedAttachment>(row.AssetPath, placed));
-                    }
-                    // A continuation shares its row's ID: only the row's own record carries objects.
-                    if (row.IsRepeater || placedRow.Count == 0)
-                        continue;
-                    if (!rowFirsts.TryGetValue(tile, out var firsts))
-                        rowFirsts[tile] = firsts = new List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>>();
-                    firsts.Add(new KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>(row.Id,
-                        new KeyValuePair<string, OmsiPlacedAttachment>(row.AssetPath, placedRow[0])));
-                }
-            rowRecords.Begin(true);
-            DescribeRows(rowRecords, summary);
-            rowRecords.End();
-            return true;
-        }
-
-        /// <summary>The kind drawn for a path, or null; a kind not read yet is noted for the tile and read later.</summary>
-        private KindData KindOf(string assetPath, HashSet<string> missingKinds, bool requestIfMissing = true)
-        {
-            if (!kindOfText.TryGetValue(assetPath, out var kind))
-            {
-                kinds.TryGetValue(assetPath, out kind);
-                kindOfText[assetPath] = kind;
-            }
-            if (kind == null)
-            {
-                if (requestIfMissing && !requestedKinds.Contains(assetPath))
-                    unrequestedKinds.Add(assetPath);
-                missingKinds?.Add(assetPath);
-            }
-            return kind;
-        }
-
         private void ClearPreviewSegments(TilePlacements placements)
         {
             if (previewSegments.Count == 0)
@@ -545,110 +647,203 @@ namespace OmsiMapEditor.World
                     previewSegments.Remove(segment);
         }
 
-        private void BuildTile(TilePlacements placements, List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>> firsts)
+        private sealed class PlacementBuilder
         {
-            var tile = placements.Tile;
-            ClearPreviewSegments(placements);
-            placements.Objects.Clear();
-            placements.Placed.Clear();
-            placements.AttachParents.Clear();
-            placements.GroundTiles.Clear();
-            placements.MissingKinds.Clear();
-            placements.HasObjectBounds = false;
-            placements.Stale = false;
-            segmentOf.Clear();
-            framesById.Clear();
-            var inWindow = visibilityWindow.ContainsTile(tile.X, tile.Y);
-            foreach (var item in tile.Objects)
+            private readonly PlacementBuildInput input;
+            private readonly OmsiMapSummary summary;
+            private readonly double tileSize;
+            private readonly double originX;
+            private readonly double originY;
+            private readonly TileVisibilityWindow visibilityWindow;
+            private readonly Dictionary<string, KindData> kinds;
+            private readonly HashSet<string> requestedKinds;
+            private readonly Dictionary<string, KindData> kindOfText = new Dictionary<string, KindData>(StringComparer.Ordinal);
+            public readonly HashSet<string> unrequestedKinds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            private readonly Dictionary<KindData, Segment> segmentOf = new Dictionary<KindData, Segment>();
+            private readonly Dictionary<int, KeyValuePair<Matrix4x4, OmsiObjectModel>> framesById = new Dictionary<int, KeyValuePair<Matrix4x4, OmsiObjectModel>>();
+            public Dictionary<OmsiTileSummary, List<KeyValuePair<string, OmsiPlacedAttachment>>> rowsByTile;
+            public Dictionary<OmsiTileSummary, List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>>> rowFirsts;
+            public HashSet<string> rowKinds;
+            public Snapshot rowRecords;
+
+            public PlacementBuilder(PlacementBuildInput input, bool layoutRows = false)
             {
-                var kind = KindOf(item.AssetPath, placements.MissingKinds, inWindow);
-                if (kind == null || kind.Mesh == null)
-                    continue;
-                var frame = PlacementFrame(kind.Model, tile, item.LocalX, item.LocalY, item.Height, item.HeadingDegrees,
-                    item.PitchDegrees, item.BankDegrees);
-                if (!kind.Model.HasAbsoluteHeight)
-                    placements.GroundTiles.Add(TileKey((int)Math.Floor((tile.X * tileSize + item.LocalX) / tileSize),
-                        (int)Math.Floor((tile.Y * tileSize + item.LocalY) / tileSize)));
-                framesById[item.Id] = new KeyValuePair<Matrix4x4, OmsiObjectModel>(frame, kind.Model);
-                RememberAttachParent(placements, item.Id, item.AssetPath, frame, kind.Model);
-                var segment = SegmentOf(placements, kind, false);
-                instanceOf[item] = new Placement { Kind = kind, Segment = segment, Index = Add(segment, frame), Tile = tile, Frame = frame };
-                placements.Placed.Add(item);
+                this.input = input;
+                summary = input.Map;
+                tileSize = input.TileSize;
+                originX = input.OriginX;
+                originY = input.OriginY;
+                visibilityWindow = input.Window;
+                kinds = input.Kinds;
+                requestedKinds = input.Requested;
+                rowsByTile = input.Rows;
+                rowFirsts = input.Firsts;
+                rowKinds = layoutRows ? new HashSet<string>(input.RowKinds, StringComparer.OrdinalIgnoreCase) : input.RowKinds;
+                rowRecords = input.RowRecords;
             }
 
-            // The first object of a row can carry objects too; until its kind is read the tile waits for it, as the
-            // objects hanging on it are left out meanwhile.
-            if (firsts != null)
-                foreach (var first in firsts)
-                {
-                    var rowKind = KindOf(first.Value.Key, placements.MissingKinds, inWindow);
-                    if (rowKind == null || rowKind.Mesh == null)
-                        continue;
-                    var placed = first.Value.Value;
-                    var position = new Vector3((float)(placed.WorldX - originX), (float)placed.Height, (float)(placed.WorldY - originY));
-                    var frame = Matrix4x4.TRS(position, RowOrientation(placed), Vector3.one);
-                    framesById[first.Key] = new KeyValuePair<Matrix4x4, OmsiObjectModel>(frame, rowKind.Model);
-                    RememberAttachParent(placements, first.Key, first.Value.Key, frame, rowKind.Model);
-                }
-
-            // Attached objects hang at a point of their parent, which comes earlier in the tile; in file order an
-            // attached parent is placed before its children.
-            foreach (var attached in tile.AttachedObjects)
+            private Matrix4x4 PlacementFrame(OmsiObjectModel model, OmsiTileSummary tile, double localX, double localY, double height,
+                double headingDegrees, double pitchDegrees, double bankDegrees)
             {
-                var kind = KindOf(attached.AssetPath, placements.MissingKinds, inWindow);
-                if (!framesById.TryGetValue(attached.ParentId, out var parent) || attached.AttachPointIndex < 0 ||
-                    attached.AttachPointIndex >= parent.Value.AttachPoints.Count || kind == null || kind.Mesh == null)
-                    continue;
-                var frame = parent.Key * AttachMatrix(parent.Value.AttachPoints[attached.AttachPointIndex]) *
-                            Matrix4x4.Rotate(Orientation(attached.HeadingDegrees, attached.PitchDegrees, attached.BankDegrees));
-                framesById[attached.Id] = new KeyValuePair<Matrix4x4, OmsiObjectModel>(frame, kind.Model);
-                RememberAttachParent(placements, attached.Id, attached.AssetPath, frame, kind.Model);
-                Add(SegmentOf(placements, kind, false), frame);
+                var worldX = tile.X * tileSize + localX;
+                var worldY = tile.Y * tileSize + localY;
+                var tx = (int)Math.Floor(worldX / tileSize);
+                var ty = (int)Math.Floor(worldY / tileSize);
+                var ground = !model.HasAbsoluteHeight && input.Terrains.TryGetValue(TileKey(tx, ty), out var terrain)
+                    ? terrain.HeightAt(worldX - tx * tileSize, worldY - ty * tileSize, tileSize) : 0.0;
+                return Matrix4x4.TRS(new Vector3((float)(worldX - originX), (float)(ground + height), (float)(worldY - originY)),
+                    Orientation(headingDegrees, pitchDegrees, bankDegrees), Vector3.one);
             }
-        }
 
-        /// <summary>The instances of rows along splines, by tile; built again after rows were laid out or kinds arrived.</summary>
-        private void BuildRows()
-        {
-            foreach (var placements in tilePlacements.Values)
+            public void BuildRows(TilePlacements placements, List<KeyValuePair<string, OmsiPlacedAttachment>> rows)
             {
-                placements.Rows.Clear();
-                placements.HasRowBounds = false;
-            }
-            foreach (var pair in rowsByTile)
-            {
-                if (!tilePlacements.TryGetValue(pair.Key, out var placements))
-                    continue;
                 segmentOf.Clear();
-                var inWindow = visibilityWindow.ContainsTile(pair.Key.X, pair.Key.Y);
-                foreach (var row in pair.Value)
+                var inWindow = visibilityWindow.ContainsTile(placements.Tile.X, placements.Tile.Y);
+                foreach (var row in rows)
                 {
                     var kind = KindOf(row.Key, placements.MissingKinds, inWindow);
-                    if (kind == null || kind.Mesh == null)
+                    if (kind == null || !kind.ModelReady)
                         continue;
                     var placed = row.Value;
                     var position = new Vector3((float)(placed.WorldX - originX), (float)placed.Height, (float)(placed.WorldY - originY));
                     Add(SegmentOf(placements, kind, true), Matrix4x4.TRS(position, RowOrientation(placed), Vector3.one));
                 }
             }
-        }
 
-        private void RememberAttachParent(TilePlacements placements, int id, string assetPath, Matrix4x4 frame, OmsiObjectModel model)
-        {
-            if (model.AttachPoints.Count == 0)
-                return;
-            placements.AttachParents.Add(new AttachParent { Tile = placements.Tile, Id = id, AssetPath = assetPath, Frame = frame, Model = model });
-        }
+            public bool LayRows()
+            {
+                if (rowsByTile != null)
+                {
+                    rowRecords.Begin(false);
+                    DescribeRows(rowRecords, summary);
+                    if (rowRecords.End())
+                        return false;
+                }
+                rowsByTile = new Dictionary<OmsiTileSummary, List<KeyValuePair<string, OmsiPlacedAttachment>>>();
+                rowKinds.Clear();
+                rowFirsts = new Dictionary<OmsiTileSummary, List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>>>();
+                var layout = new OmsiSplineAttachmentLayout(summary);
+                foreach (var tile in summary.Tiles)
+                    foreach (var row in tile.SplineAttachments)
+                    {
+                        var placedRow = layout.Place(tile, row);
+                        if (placedRow.Count > 0)
+                        {
+                            rowKinds.Add(row.AssetPath);
+                            if (!rowsByTile.TryGetValue(tile, out var rows))
+                                rowsByTile[tile] = rows = new List<KeyValuePair<string, OmsiPlacedAttachment>>();
+                            foreach (var placed in placedRow)
+                                rows.Add(new KeyValuePair<string, OmsiPlacedAttachment>(row.AssetPath, placed));
+                        }
+                        // A continuation shares its row's ID: only the row's own record carries objects.
+                        if (row.IsRepeater || placedRow.Count == 0)
+                            continue;
+                        if (!rowFirsts.TryGetValue(tile, out var firsts))
+                            rowFirsts[tile] = firsts = new List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>>();
+                        firsts.Add(new KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>(row.Id,
+                            new KeyValuePair<string, OmsiPlacedAttachment>(row.AssetPath, placedRow[0])));
+                    }
+                rowRecords.Begin(true);
+                DescribeRows(rowRecords, summary);
+                rowRecords.End();
+                return true;
+            }
 
-        /// <summary>The segment of a kind in the tile being built; <see cref="segmentOf"/> holds those of this tile.</summary>
-        private Segment SegmentOf(TilePlacements placements, KindData kind, bool row)
-        {
-            if (segmentOf.TryGetValue(kind, out var segment))
+            private KindData KindOf(string assetPath, HashSet<string> missingKinds, bool requestIfMissing = true)
+            {
+                if (!kindOfText.TryGetValue(assetPath, out var kind))
+                {
+                    kinds.TryGetValue(assetPath, out kind);
+                    kindOfText[assetPath] = kind;
+                }
+                if (kind == null)
+                {
+                    if (requestIfMissing && !requestedKinds.Contains(assetPath))
+                        unrequestedKinds.Add(assetPath);
+                    missingKinds?.Add(assetPath);
+                }
+                return kind;
+            }
+
+            public void BuildTile(TilePlacements placements, List<KeyValuePair<int, KeyValuePair<string, OmsiPlacedAttachment>>> firsts)
+            {
+                var tile = placements.Tile;
+                placements.Objects.Clear();
+                placements.Placed.Clear();
+                placements.AttachParents.Clear();
+                placements.GroundTiles.Clear();
+                placements.MissingKinds.Clear();
+                placements.HasObjectBounds = false;
+                placements.Stale = false;
+                segmentOf.Clear();
+                framesById.Clear();
+                var inWindow = visibilityWindow.ContainsTile(tile.X, tile.Y);
+                foreach (var item in tile.Objects)
+                {
+                    var kind = KindOf(item.AssetPath, placements.MissingKinds, inWindow);
+                    if (kind == null || !kind.ModelReady)
+                        continue;
+                    var frame = PlacementFrame(kind.Model, tile, item.LocalX, item.LocalY, item.Height, item.HeadingDegrees,
+                        item.PitchDegrees, item.BankDegrees);
+                    if (!kind.Model.HasAbsoluteHeight)
+                        placements.GroundTiles.Add(TileKey((int)Math.Floor((tile.X * tileSize + item.LocalX) / tileSize),
+                            (int)Math.Floor((tile.Y * tileSize + item.LocalY) / tileSize)));
+                    framesById[item.Id] = new KeyValuePair<Matrix4x4, OmsiObjectModel>(frame, kind.Model);
+                    RememberAttachParent(placements, item.Id, item.AssetPath, frame, kind.Model);
+                    var segment = SegmentOf(placements, kind, false);
+                    placements.Bindings[item] = new Placement { Kind = kind, Segment = segment, Index = Add(segment, frame), Tile = tile, Frame = frame };
+                    placements.Placed.Add(item);
+                }
+
+                // The first object of a row can carry objects too; until its kind is read the tile waits for it, as the
+                // objects hanging on it are left out meanwhile.
+                if (firsts != null)
+                    foreach (var first in firsts)
+                    {
+                        var rowKind = KindOf(first.Value.Key, placements.MissingKinds, inWindow);
+                        if (rowKind == null || !rowKind.ModelReady)
+                            continue;
+                        var placed = first.Value.Value;
+                        var position = new Vector3((float)(placed.WorldX - originX), (float)placed.Height, (float)(placed.WorldY - originY));
+                        var frame = Matrix4x4.TRS(position, RowOrientation(placed), Vector3.one);
+                        framesById[first.Key] = new KeyValuePair<Matrix4x4, OmsiObjectModel>(frame, rowKind.Model);
+                        RememberAttachParent(placements, first.Key, first.Value.Key, frame, rowKind.Model);
+                    }
+
+                // Attached objects hang at a point of their parent, which comes earlier in the tile; in file order an
+                // attached parent is placed before its children.
+                foreach (var attached in tile.AttachedObjects)
+                {
+                    var kind = KindOf(attached.AssetPath, placements.MissingKinds, inWindow);
+                    if (!framesById.TryGetValue(attached.ParentId, out var parent) || attached.AttachPointIndex < 0 ||
+                        attached.AttachPointIndex >= parent.Value.AttachPoints.Count || kind == null || !kind.ModelReady)
+                        continue;
+                    var frame = parent.Key * AttachMatrix(parent.Value.AttachPoints[attached.AttachPointIndex]) *
+                                Matrix4x4.Rotate(Orientation(attached.HeadingDegrees, attached.PitchDegrees, attached.BankDegrees));
+                    framesById[attached.Id] = new KeyValuePair<Matrix4x4, OmsiObjectModel>(frame, kind.Model);
+                    RememberAttachParent(placements, attached.Id, attached.AssetPath, frame, kind.Model);
+                    Add(SegmentOf(placements, kind, false), frame);
+                }
+            }
+
+            private void RememberAttachParent(TilePlacements placements, int id, string assetPath, Matrix4x4 frame, OmsiObjectModel model)
+            {
+                if (model.AttachPoints.Count == 0)
+                    return;
+                placements.AttachParents.Add(new AttachParent { Tile = placements.Tile, Id = id, AssetPath = assetPath, Frame = frame, Model = model });
+            }
+
+            /// <summary>The segment of a kind in the tile being built; <see cref="segmentOf"/> holds those of this tile.</summary>
+            private Segment SegmentOf(TilePlacements placements, KindData kind, bool row)
+            {
+                if (segmentOf.TryGetValue(kind, out var segment))
+                    return segment;
+                segment = new Segment { Kind = kind, Owner = placements, Row = row };
+                (row ? placements.Rows : placements.Objects).Add(segment);
+                segmentOf[kind] = segment;
                 return segment;
-            segment = new Segment { Kind = kind, Owner = placements, Row = row };
-            (row ? placements.Rows : placements.Objects).Add(segment);
-            segmentOf[kind] = segment;
-            return segment;
+            }
+
         }
 
         /// <summary>Adds an instance standing in this frame and returns its index in the segment.</summary>
@@ -658,7 +853,7 @@ namespace OmsiMapEditor.World
             {
                 var size = Math.Max(4, segment.Count * 2);
                 Array.Resize(ref segment.Instances, size);
-                if (segment.Kind.CrossMaterial != null)
+                if (segment.Kind.HasCrossInstances)
                     Array.Resize(ref segment.CrossInstances, size);
             }
             SetFromFrame(segment, segment.Count, frame);
@@ -700,7 +895,7 @@ namespace OmsiMapEditor.World
         private static void SetFromFrame(Segment segment, int index, Matrix4x4 frame)
         {
             segment.Instances[index] = InstanceMatrix(segment.Kind.Model, frame);
-            if (segment.Kind.CrossMaterial != null)
+            if (segment.Kind.HasCrossInstances)
                 segment.CrossInstances[index] = CrossMatrix(segment.Kind.Model, frame);
         }
 
@@ -739,6 +934,7 @@ namespace OmsiMapEditor.World
                     if (visible && placements.MissingKinds.Count > 0)
                     {
                         placements.Stale = true;
+                        placementRevision++;
                         placementsDirty = true;
                     }
                     foreach (var segment in placements.Objects)

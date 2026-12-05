@@ -78,6 +78,15 @@ namespace OmsiMapEditor.World
             public void ReleaseTextureBytes(int bytes) => Interlocked.Add(ref PreparedTextureBytes, -bytes);
         }
 
+        private sealed class MaterialRenewal
+        {
+            public KindData[] Kinds;
+            public int Index;
+            public readonly Dictionary<Material, Material> Copies = new Dictionary<Material, Material>();
+            public Queue<Material> OldMaterials;
+        }
+
+        private MaterialRenewal materialRenewal;
         private KindStream stream;
         private string lastTexturePreparation;
         private readonly List<KindData> streamUploads = new List<KindData>();
@@ -156,7 +165,11 @@ namespace OmsiMapEditor.World
                 try
                 {
                     if (reading.Source.FileExists(path))
-                        reading.Terrains[tile.Key] = OmsiTerrain.Parse(reading.Source.ReadAllBytes(path));
+                    {
+                        var terrain = OmsiTerrain.Parse(reading.Source.ReadAllBytes(path));
+                        terrain.TryGetRange(out _, out _);
+                        reading.Terrains[tile.Key] = terrain;
+                    }
                 }
                 catch (InvalidDataException exception)
                 {
@@ -274,12 +287,19 @@ namespace OmsiMapEditor.World
             {
                 if (ground != null && ground.IsReading)
                     return;
+                if (ground != null && ground.ParsedTerrain != null)
+                {
+                    foreach (var pair in ground.ParsedTerrain)
+                        reading.Terrains[pair.Key] = pair.Value;
+                    reading.Tiles.Clear();
+                }
                 StartWorkers(reading);
             }
             if (!reading.TerrainsTaken && Volatile.Read(ref reading.WorkersOnTerrain) == 0)
             {
                 foreach (var pair in reading.Terrains)
-                    terrains[pair.Key] = pair.Value;
+                    if (!terrainVersions.ContainsKey(pair.Key))
+                        terrains[pair.Key] = pair.Value;
                 reading.TerrainsTaken = true;
             }
             while (reading.Finished.TryDequeue(out var kind))
@@ -359,6 +379,7 @@ namespace OmsiMapEditor.World
                 }
                 data.Compressed = null;
                 data.Image = null;
+                data.UploadPixels = null;
                 data.Encoded = null;
             }
         }
@@ -370,52 +391,76 @@ namespace OmsiMapEditor.World
         /// </summary>
         private void RenewMaterialsInMapOrder()
         {
-            var inOrder = true;
-            for (var index = 1; index < drawOrder.Count && inOrder; index++)
-                inOrder = drawOrder[index - 1].MadeAs < drawOrder[index].MadeAs;
-            if (inOrder)
-                return;
-            var renewed = new Dictionary<Material, Material>();
+            for (var index = 1; index < drawOrder.Count; index++)
+                if (drawOrder[index - 1].MadeAs >= drawOrder[index].MadeAs)
+                {
+                    materialRenewal = new MaterialRenewal { Kinds = drawOrder.ToArray() };
+                    return;
+                }
+        }
+
+        private void ContinueMaterialRenewal()
+        {
+            var renewal = materialRenewal;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
             Material Renew(Material material)
             {
                 if (material == null)
                     return null;
-                if (!renewed.TryGetValue(material, out var copy))
+                if (!renewal.Copies.TryGetValue(material, out var copy))
                 {
-                    renewed[material] = copy = new Material(material) { renderQueue = material.renderQueue, enableInstancing = material.enableInstancing };
+                    renewal.Copies[material] = copy = new Material(material)
+                    {
+                        renderQueue = material.renderQueue,
+                        enableInstancing = material.enableInstancing
+                    };
                     owned.Add(copy);
                 }
                 return copy;
             }
-            foreach (var kind in drawOrder)
+            while (renewal.Index < renewal.Kinds.Length)
             {
-                kind.Resources.RemoveAll(item => item is Material material && renewed.ContainsKey(material));
+                var kind = renewal.Kinds[renewal.Index++];
+                if (!kinds.TryGetValue(kind.AssetPath, out var resident) || !ReferenceEquals(resident, kind))
+                    continue;
                 if (kind.Materials != null)
                     for (var index = 0; index < kind.Materials.Length; index++)
-                    {
                         kind.Materials[index] = Renew(kind.Materials[index]);
-                        if (kind.Materials[index] != null && !kind.Resources.Contains(kind.Materials[index]))
-                            kind.Resources.Add(kind.Materials[index]);
-                    }
                 if (kind.BlendedMaterials != null)
                     for (var index = 0; index < kind.BlendedMaterials.Length; index++)
-                    {
                         kind.BlendedMaterials[index] = Renew(kind.BlendedMaterials[index]);
-                        if (kind.BlendedMaterials[index] != null && !kind.Resources.Contains(kind.BlendedMaterials[index]))
-                            kind.Resources.Add(kind.BlendedMaterials[index]);
-                    }
                 if (kind.CrossMaterial != null)
                 {
                     kind.CrossMaterial = Renew(kind.CrossMaterial);
                     kind.CrossMaterials = new[] { kind.CrossMaterial };
-                    if (!kind.Resources.Contains(kind.CrossMaterial))
-                        kind.Resources.Add(kind.CrossMaterial);
                 }
+                kind.Resources.RemoveAll(item => item is Material material && renewal.Copies.ContainsKey(material));
+                void Remember(Material material)
+                {
+                    if (material != null && !kind.Resources.Contains(material))
+                        kind.Resources.Add(material);
+                }
+                if (kind.Materials != null)
+                    foreach (var material in kind.Materials)
+                        Remember(material);
+                if (kind.BlendedMaterials != null)
+                    foreach (var material in kind.BlendedMaterials)
+                        Remember(material);
+                Remember(kind.CrossMaterial);
                 kind.MadeAs = ++kindsMade;
+                if (watch.Elapsed.TotalMilliseconds >= UploadBudgetMilliseconds)
+                    return;
             }
-            owned.RemoveAll(item => item is Material material && renewed.ContainsKey(material));
-            foreach (var old in renewed.Keys)
-                Destroy(old);
+            renewal.OldMaterials = renewal.OldMaterials ?? new Queue<Material>(renewal.Copies.Keys);
+            while (renewal.OldMaterials.Count > 0)
+            {
+                var material = renewal.OldMaterials.Dequeue();
+                owned.Remove(material);
+                Destroy(material);
+                if (watch.Elapsed.TotalMilliseconds >= UploadBudgetMilliseconds)
+                    return;
+            }
+            materialRenewal = null;
         }
 
         private void StopStream()

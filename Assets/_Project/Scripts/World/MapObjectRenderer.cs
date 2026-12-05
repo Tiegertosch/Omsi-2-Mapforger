@@ -65,6 +65,8 @@ namespace OmsiMapEditor.World
             public Color TreeColour;
             public Vector4? CrownArea;
             public StbImageSharp.ImageResult Prepared;
+            public byte[] UploadPixels;
+            public int UploadChannels;
         }
 
         private sealed class KindData
@@ -86,6 +88,12 @@ namespace OmsiMapEditor.World
 
             public string TreeTexturePath;
 
+            public Vector3[] Vertices;
+            public Vector3[] Normals;
+            public Vector2[] Uvs;
+            public Bounds MeshBounds;
+            public bool HasCrossInstances;
+            public bool ModelReady;
             public Mesh Mesh;
             public Material[] Materials;
 
@@ -194,7 +202,8 @@ namespace OmsiMapEditor.World
         private readonly Dictionary<string, Texture2D> textures = new Dictionary<string, Texture2D>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, int> textureRefCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, long> textureBytes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        private readonly List<UnityEngine.Object> owned = new List<UnityEngine.Object>();
+        private readonly HashSet<UnityEngine.Object> owned = new HashSet<UnityEngine.Object>();
+        private Queue<KindData> evictionCandidates;
         private long totalTextureBytes;
         private float nextEvictionCheck;
         private KindData buildingKind;
@@ -213,6 +222,8 @@ namespace OmsiMapEditor.World
 
         /// <summary>True while models are read or uploaded, placements wait to be updated or a placement preview waits to be read.</summary>
         public bool IsLoading => stream != null || loading != null || pending != null || placementsDirty ||
+                                 placementTask != null || missingPlacementKinds.Count > 0 || terrainRefresh != null || terrainRequests.Count > 0 ||
+                                 evictionCandidates != null || materialRenewal != null ||
                                  (previewAsset != null && summary != null && !requestedKinds.Contains(previewAsset)) ||
                                  (rowPreviewAsset != null && summary != null && !requestedKinds.Contains(rowPreviewAsset));
 
@@ -228,7 +239,14 @@ namespace OmsiMapEditor.World
         /// <summary>Limits rendered and pickable object tiles to <paramref name="window"/>.</summary>
         public void SetVisibilityWindow(TileVisibilityWindow window)
         {
+            if (visibilityWindow == window)
+                return;
             visibilityWindow = window;
+            placementRevision++;
+            placementsDirty = summary != null;
+            foreach (var placements in tilePlacements.Values)
+                if (placements.MissingKinds.Count > 0 && window.ContainsTile(placements.Tile.X, placements.Tile.Y))
+                    placements.Stale = true;
         }
 
         private void Awake()
@@ -303,6 +321,7 @@ namespace OmsiMapEditor.World
         /// </summary>
         public void RefreshPlacements()
         {
+            placementRevision++;
             recordsDirty = true;
             placementsDirty = true;
         }
@@ -325,26 +344,124 @@ namespace OmsiMapEditor.World
             RefreshPlacements();
         }
 
-        /// <summary>Reads the terrain of some tiles again after roads fitted it; objects on it stand on the new ground.</summary>
+        private sealed class TerrainReadRequest
+        {
+            public long Key;
+            public string Path;
+            public IOmsiFileSource Source;
+            public int Version;
+        }
+
+        private sealed class TerrainReadResult
+        {
+            public TerrainReadRequest Request;
+            public OmsiTerrain Terrain;
+            public string Problem;
+            public bool Retry;
+            public int? WriteCount;
+        }
+
+        private readonly Dictionary<long, int> terrainVersions = new Dictionary<long, int>();
+        private readonly Dictionary<long, TerrainReadRequest> terrainRequests = new Dictionary<long, TerrainReadRequest>();
+        private Task<TerrainReadResult[]> terrainRefresh;
+
+        /// <summary>Reads updated terrain asynchronously for callers without a ground renderer.</summary>
         public void RefreshTerrain(IEnumerable<OmsiTileSummary> tiles, IOmsiFileSource source)
         {
-            if (tiles == null || source == null)
+            if (tiles == null || source == null || summary == null)
                 return;
             foreach (var tile in tiles)
             {
-                var path = OmsiRelativePath.Normalize(tile.FileName) + ".terrain";
-                try
+                var key = TileKey(tile.X, tile.Y);
+                terrainVersions.TryGetValue(key, out var version);
+                terrainVersions[key] = ++version;
+                terrainRequests[key] = new TerrainReadRequest
                 {
-                    if (source.FileExists(path))
-                        terrains[TileKey(tile.X, tile.Y)] = OmsiTerrain.Parse(source.ReadAllBytes(path));
-                }
-                catch (InvalidDataException exception)
-                {
-                    Debug.LogWarning(path + ": " + exception.Message);
-                }
-                changedGround.Add(TileKey(tile.X, tile.Y));
+                    Key = key, Path = OmsiRelativePath.Normalize(tile.FileName) + ".terrain", Source = source, Version = version
+                };
             }
+        }
+
+        /// <summary>Accepts the ground renderer's parsed terrain on the main thread, avoiding another disk read.</summary>
+        public void ApplyParsedTerrain(IReadOnlyDictionary<long, OmsiTerrain> terrains)
+        {
+            if (terrains == null || summary == null)
+                return;
+            foreach (var pair in terrains)
+            {
+                terrainVersions.TryGetValue(pair.Key, out var version);
+                terrainVersions[pair.Key] = version + 1;
+                terrainRequests.Remove(pair.Key);
+                if (pair.Value != null)
+                    this.terrains[pair.Key] = pair.Value;
+                else
+                    this.terrains.Remove(pair.Key);
+                changedGround.Add(pair.Key);
+            }
+            placementRevision++;
             placementsDirty = true;
+        }
+
+        private void UpdateTerrainRefresh()
+        {
+            if (terrainRefresh != null && terrainRefresh.IsCompleted)
+            {
+                var task = terrainRefresh;
+                terrainRefresh = null;
+                if (task.IsFaulted)
+                    Debug.LogException(task.Exception);
+                else
+                {
+                    var updated = new Dictionary<long, OmsiTerrain>();
+                    foreach (var result in task.Result)
+                    {
+                        var request = result.Request;
+                        if (!terrainVersions.TryGetValue(request.Key, out var version) || version != request.Version)
+                            continue;
+                        var workspace = request.Source as OmsiMapWorkspace;
+                        if (result.Retry || (workspace != null && workspace.WriteCount != result.WriteCount))
+                        {
+                            terrainRequests[request.Key] = request;
+                            continue;
+                        }
+                        if (result.Problem != null)
+                            Debug.LogWarning(result.Problem);
+                        else
+                            updated[request.Key] = result.Terrain;
+                    }
+                    if (updated.Count > 0)
+                        ApplyParsedTerrain(updated);
+                }
+            }
+            if (terrainRefresh != null || terrainRequests.Count == 0)
+                return;
+            var requests = new List<TerrainReadRequest>(terrainRequests.Values).ToArray();
+            terrainRequests.Clear();
+            terrainRefresh = Task.Run(() =>
+            {
+                var results = new TerrainReadResult[requests.Length];
+                Parallel.For(0, requests.Length, index =>
+                {
+                    var request = requests[index];
+                    var result = results[index] = new TerrainReadResult { Request = request };
+                    var workspace = request.Source as OmsiMapWorkspace;
+                    var writes = result.WriteCount = workspace?.WriteCount;
+                    try
+                    {
+                        if (request.Source.FileExists(request.Path))
+                        {
+                            result.Terrain = OmsiTerrain.Parse(request.Source.ReadAllBytes(request.Path));
+                            result.Terrain.TryGetRange(out _, out _);
+                        }
+                    }
+                    catch (Exception exception) when (exception is IOException || exception is InvalidDataException || exception is UnauthorizedAccessException)
+                    {
+                        result.Problem = request.Path + ": " + exception.Message;
+                    }
+                    result.Retry = workspace != null && workspace.WriteCount != writes;
+                });
+                return results;
+            });
         }
 
         public void Clear()
@@ -357,6 +474,9 @@ namespace OmsiMapEditor.World
             summary = null;
             requestedKinds.Clear();
             terrains.Clear();
+            terrainVersions.Clear();
+            terrainRequests.Clear();
+            terrainRefresh = null;
             ClearPlacements();
             kinds.Clear();
             drawOrder.Clear();
@@ -368,6 +488,8 @@ namespace OmsiMapEditor.World
             textureBytes.Clear();
             totalTextureBytes = 0;
             buildingKind = null;
+            evictionCandidates = null;
+            materialRenewal = null;
             foreach (var item in owned)
                 Destroy(item);
             owned.Clear();
@@ -382,6 +504,11 @@ namespace OmsiMapEditor.World
         {
             using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsUpdate))
             {
+                UpdateTerrainRefresh();
+                if (materialRenewal != null)
+                    ContinueMaterialRenewal();
+                if (placementTask != null)
+                    UpdatePlacements();
                 if (loading != null && loading.IsCompleted)
                 {
                     var task = loading;
@@ -403,6 +530,8 @@ namespace OmsiMapEditor.World
                 if (stream != null)
                     ContinueStream();
 
+                LoadMissingPlacementKinds();
+
                 // A placement or row preview of a kind the map does not use yet; read like a newly placed kind.
                 var previewed = previewAsset != null && !requestedKinds.Contains(previewAsset) ? previewAsset : rowPreviewAsset;
                 if (previewed != null && loading == null && pending == null && summary != null && requestedKinds.Add(previewed))
@@ -418,16 +547,17 @@ namespace OmsiMapEditor.World
                     });
                 }
 
-                if (placementsDirty && pending == null && loading == null && summary != null && (stream == null || stream.TerrainsTaken))
+                if (placementsDirty && placementTask == null && pending == null && loading == null && summary != null && (stream == null || stream.TerrainsTaken))
                 {
                     placementsDirty = false;
                     var started = Time.realtimeSinceStartup;
                     UpdatePlacements();
                     lastPlacementSeconds = Time.realtimeSinceStartup - started;
                 }
-                if (stream == null && loading == null && pending == null && totalTextureBytes > MaximumObjectTextureBytes && Time.unscaledTime >= nextEvictionCheck)
+                if (stream == null && loading == null && pending == null && materialRenewal == null && placementTask == null && (evictionCandidates != null || (totalTextureBytes > MaximumObjectTextureBytes && Time.unscaledTime >= nextEvictionCheck)))
                 {
-                    nextEvictionCheck = Time.unscaledTime + EvictionIntervalSeconds;
+                    if (evictionCandidates == null)
+                        nextEvictionCheck = Time.unscaledTime + EvictionIntervalSeconds;
                     EvictUnusedKinds();
                 }
                 using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsPreviewUpdate))
@@ -583,6 +713,21 @@ namespace OmsiMapEditor.World
                 kind.TreeTexturePath = model.TreeTexturePath;
                 return kind;
             }
+            kind.Vertices = new Vector3[model.VertexCount];
+            kind.Normals = new Vector3[model.VertexCount];
+            kind.Uvs = new Vector2[model.VertexCount];
+            for (var index = 0; index < model.VertexCount; index++)
+            {
+                var vertex = new Vector3(model.Positions[index * 3], model.Positions[index * 3 + 1], model.Positions[index * 3 + 2]);
+                kind.Vertices[index] = vertex;
+                kind.Normals[index] = new Vector3(model.Normals[index * 3], model.Normals[index * 3 + 1], model.Normals[index * 3 + 2]);
+                kind.Uvs[index] = new Vector2(model.Uvs[index * 2], model.Uvs[index * 2 + 1]);
+                if (index == 0)
+                    kind.MeshBounds = new Bounds(vertex, Vector3.zero);
+                else
+                    kind.MeshBounds.Encapsulate(vertex);
+            }
+            kind.Extent = kind.MeshBounds;
             for (var index = 0; index < model.Materials.Count; index++)
             {
                 if (model.Triangles[index].Count == 0)
@@ -628,6 +773,12 @@ namespace OmsiMapEditor.World
                 return existing;
 
             var texture = ReadTextureFile(installationRoot, relativePath, out var problem, maximumTextureSize);
+            if (texture.Encoded != null)
+            {
+                texture.Prepared = ObjectTexturePreparation.TryDecode(texture.Encoded, maximumTextureSize);
+                if (texture.Prepared != null)
+                    texture.Encoded = null;
+            }
             if (problem != null)
                 data.Problems.Add(problem);
             data.Textures[relativePath] = texture;
@@ -648,7 +799,10 @@ namespace OmsiMapEditor.World
                     compressed.Width % 4 == 0 && compressed.Height % 4 == 0)
                     texture.Compressed = compressed;
                 else if (OmsiImageReader.TryDecode(bytes, maximumTextureSize, out var image))
+                {
                     texture.Image = image;
+                    PrepareImage(texture);
+                }
                 else
                     texture.Encoded = bytes;
             }
@@ -852,6 +1006,7 @@ namespace OmsiMapEditor.World
                         kind.CrossMaterial = NewMaterial(TextureFor(kind.TreeTexturePath), Color.white, 0.5f, false);
                         kind.CrossMaterial.SetFloat("_Cull", (float)CullMode.Off);
                         kind.CrossMaterials = new[] { kind.CrossMaterial };
+                        kind.HasCrossInstances = true;
                     }
                     else
                     {
@@ -867,18 +1022,13 @@ namespace OmsiMapEditor.World
                 var mesh = new Mesh { name = kind.AssetPath };
                 if (model.VertexCount > 65000)
                     mesh.indexFormat = IndexFormat.UInt32;
-                var vertices = new Vector3[model.VertexCount];
-                var normals = new Vector3[model.VertexCount];
-                var uvs = new Vector2[model.VertexCount];
-                for (var index = 0; index < vertices.Length; index++)
-                {
-                    vertices[index] = new Vector3(model.Positions[index * 3], model.Positions[index * 3 + 1], model.Positions[index * 3 + 2]);
-                    normals[index] = new Vector3(model.Normals[index * 3], model.Normals[index * 3 + 1], model.Normals[index * 3 + 2]);
-                    uvs[index] = new Vector2(model.Uvs[index * 2], model.Uvs[index * 2 + 1]);
-                }
-                mesh.vertices = vertices;
-                mesh.normals = normals;
-                mesh.uv = uvs;
+                mesh.vertices = kind.Vertices;
+                mesh.normals = kind.Normals;
+                mesh.uv = kind.Uvs;
+                mesh.bounds = kind.MeshBounds;
+                kind.Vertices = null;
+                kind.Normals = null;
+                kind.Uvs = null;
                 mesh.subMeshCount = model.Materials.Count;
                 kind.Materials = new Material[model.Materials.Count];
                 for (var index = 0; index < model.Materials.Count; index++)
@@ -915,8 +1065,7 @@ namespace OmsiMapEditor.World
                     kind.BlendedMaterials[index].SetFloat("_CutAbove", OpaqueAlpha);
                     SetTransparencyTexture(kind.BlendedMaterials[index], source);
                 }
-                mesh.RecalculateBounds();
-                (transientData != null ? transientOwned : owned).Add(mesh);
+                Own(mesh);
                 buildingKind?.Resources.Add(mesh);
                 kind.Mesh = mesh;
             }
@@ -949,7 +1098,7 @@ namespace OmsiMapEditor.World
                 material.SetFloat("_DepthWrite", 0f);
                 material.SetFloat("_Blended", 1f);
             }
-            (transientData != null ? transientOwned : owned).Add(material);
+            Own(material);
             buildingKind?.Resources.Add(material);
             return material;
         }
@@ -970,10 +1119,14 @@ namespace OmsiMapEditor.World
                 return existing;
             }
             TextureData data = null;
+            var fromStream = false;
             if (transientData != null)
                 transientData.Textures.TryGetValue(relativePath, out data);
             else if (pending == null || !pending.Textures.TryGetValue(relativePath, out data))
+            {
                 data = StreamTexture(relativePath);
+                fromStream = data != null;
+            }
             if (data == null)
                 return Texture2D.whiteTexture;
 
@@ -993,7 +1146,7 @@ namespace OmsiMapEditor.World
                 else if (data.Image != null)
                 {
                     using var scope = PerformanceProfiler.Active.Scope(ProfilerScopeId.ObjectsTextureImage);
-                    texture = UploadImage(data.Image);
+                    texture = UploadImage(data);
                 }
                 else if (data.Prepared != null)
                 {
@@ -1007,7 +1160,8 @@ namespace OmsiMapEditor.World
                         CompressObjectTexture(texture);
                     texture.Apply(false, true);
                     data.Prepared = null;
-                    stream?.ReleaseTextureBytes(image.Data.Length);
+                    if (fromStream)
+                        stream?.ReleaseTextureBytes(image.Data.Length);
                 }
                 else if (data.Encoded != null)
                 {
@@ -1089,6 +1243,7 @@ namespace OmsiMapEditor.World
                     data.Image = null;
                     data.Encoded = null;
                     data.Prepared = null;
+                    data.UploadPixels = null;
                 }
             }
             if (texture == null)
@@ -1097,7 +1252,7 @@ namespace OmsiMapEditor.World
             texture.wrapMode = TextureWrapMode.Repeat;
             texture.filterMode = FilterMode.Trilinear;
             texture.anisoLevel = 4;
-            (transientData != null ? transientOwned : owned).Add(texture);
+            Own(texture);
             textures[relativePath] = texture;
             if (transientData != null)
                 transientTextures.Add(relativePath);
@@ -1168,7 +1323,7 @@ namespace OmsiMapEditor.World
 
         private void UnloadUnusedPreviewKind(string assetPath)
         {
-            if (string.IsNullOrEmpty(assetPath) || stream != null || loading != null || pending != null)
+            if (string.IsNullOrEmpty(assetPath) || stream != null || loading != null || pending != null || materialRenewal != null || placementTask != null)
                 return;
             if (!IsActivelyPreviewed(assetPath) && kinds.TryGetValue(assetPath, out var kind) && kind.Segments.Count == 0)
                 UnloadKind(kind);
@@ -1177,21 +1332,30 @@ namespace OmsiMapEditor.World
         private void EvictUnusedKinds()
         {
             var targetBytes = (MaximumObjectTextureBytes * 3) / 4;
-            var candidates = new List<KindData>();
-            foreach (var kind in kinds.Values)
-                if (kind.InstanceCount == 0 && !IsActivelyPreviewed(kind.AssetPath))
-                    candidates.Add(kind);
-            candidates.Sort((first, second) => first.LastUsedTime.CompareTo(second.LastUsedTime));
-            var unloaded = false;
-            foreach (var candidate in candidates)
+            if (evictionCandidates == null)
             {
-                if (totalTextureBytes <= targetBytes)
-                    break;
-                UnloadKind(candidate);
-                unloaded = true;
+                var candidates = new List<KindData>();
+                foreach (var kind in kinds.Values)
+                    if (kind.InstanceCount == 0 && !IsActivelyPreviewed(kind.AssetPath))
+                        candidates.Add(kind);
+                candidates.Sort((first, second) => first.LastUsedTime.CompareTo(second.LastUsedTime));
+                evictionCandidates = new Queue<KindData>(candidates);
             }
-            if (unloaded)
-                placementsDirty = true;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (evictionCandidates.Count > 0 && totalTextureBytes > targetBytes)
+            {
+                var candidate = evictionCandidates.Dequeue();
+                // The camera or a placement preview may have changed since this queue was made.
+                if (candidate.InstanceCount == 0 && !IsActivelyPreviewed(candidate.AssetPath) &&
+                    kinds.TryGetValue(candidate.AssetPath, out var resident) && ReferenceEquals(resident, candidate))
+                {
+                    UnloadKind(candidate);
+                    placementsDirty = true;
+                }
+                if (watch.Elapsed.TotalMilliseconds >= UploadBudgetMilliseconds)
+                    return;
+            }
+            evictionCandidates = null;
         }
 
         private void UnloadKind(KindData kind)
@@ -1250,44 +1414,48 @@ namespace OmsiMapEditor.World
             kind.Segments.Clear();
         }
 
-        /// <summary>RGBA without transparency becomes DXT1, with transparency DXT5; both a quarter or less of the size.</summary>
-        private static Texture2D UploadImage(OmsiImage image)
+        private void Own(UnityEngine.Object item)
         {
-            var opaque = true;
-            var rgba = image.Pixels;
-            if (image.Channels == 1)
-            {
-                rgba = new byte[image.Width * image.Height * 4];
-                for (var index = 0; index < image.Pixels.Length; index++)
-                {
-                    rgba[index * 4] = rgba[index * 4 + 1] = rgba[index * 4 + 2] = image.Pixels[index];
-                    rgba[index * 4 + 3] = 255;
-                }
-            }
+            if (transientData != null)
+                transientOwned.Add(item);
             else
-            {
-                for (var index = 3; index < rgba.Length && opaque; index += 4)
-                    opaque = rgba[index] == 255;
-            }
+                owned.Add(item);
+        }
 
-            Texture2D texture;
-            if (opaque)
+        // Keep Image unchanged: tree statistics need its original alpha channel.
+        private static void PrepareImage(TextureData data)
+        {
+            var image = data.Image;
+            var opaque = image.Channels != 4;
+            if (!opaque)
             {
-                var rgb = new byte[image.Width * image.Height * 3];
-                for (int source = 0, target = 0; target < rgb.Length; source += 4, target += 3)
-                {
-                    rgb[target] = rgba[source];
-                    rgb[target + 1] = rgba[source + 1];
-                    rgb[target + 2] = rgba[source + 2];
-                }
-                texture = new Texture2D(image.Width, image.Height, TextureFormat.RGB24, true);
-                texture.SetPixelData(rgb, 0);
+                opaque = true;
+                for (var index = 3; index < image.Pixels.Length && opaque; index += 4)
+                    opaque = image.Pixels[index] == 255;
             }
-            else
+            data.UploadChannels = opaque ? 3 : 4;
+            if (image.Channels == data.UploadChannels)
             {
-                texture = new Texture2D(image.Width, image.Height, TextureFormat.RGBA32, true);
-                texture.SetPixelData(rgba, 0);
+                data.UploadPixels = image.Pixels;
+                return;
             }
+            var pixels = new byte[image.Width * image.Height * data.UploadChannels];
+            for (int source = 0, target = 0; target < pixels.Length; source += image.Channels, target += data.UploadChannels)
+            {
+                pixels[target] = image.Pixels[source];
+                pixels[target + 1] = image.Pixels[source + (image.Channels == 1 ? 0 : 1)];
+                pixels[target + 2] = image.Pixels[source + (image.Channels == 1 ? 0 : 2)];
+            }
+            data.UploadPixels = pixels;
+        }
+
+        /// <summary>Pixel channels are prepared by the reader; Unity only uploads and compresses them.</summary>
+        private static Texture2D UploadImage(TextureData data)
+        {
+            var image = data.Image;
+            var texture = new Texture2D(image.Width, image.Height,
+                data.UploadChannels == 3 ? TextureFormat.RGB24 : TextureFormat.RGBA32, true);
+            texture.SetPixelData(data.UploadPixels, 0);
             texture.Apply(true, false);
             if (image.Width % 4 == 0 && image.Height % 4 == 0)
                 CompressObjectTexture(texture);
@@ -1311,21 +1479,33 @@ namespace OmsiMapEditor.World
             var best = reachMeters * reachMeters;
             if (summary == null)
                 return false;
+
+            var occupied = new HashSet<(int ParentId, int PointIndex)>();
+            var attachMatrices = new Dictionary<OmsiObjectModel, Matrix4x4[]>();
             foreach (var mapTile in summary.Tiles)
             {
-                if (!tilePlacements.TryGetValue(mapTile, out var placements))
+                if (!tilePlacements.TryGetValue(mapTile, out var placements) || placements.AttachParents.Count == 0)
                     continue;
+                occupied.Clear();
+                foreach (var attached in mapTile.AttachedObjects)
+                    occupied.Add((attached.ParentId, attached.AttachPointIndex));
                 foreach (var parent in placements.AttachParents)
                 {
                     var tile = parent.Tile;
                     var id = parent.Id;
                     var points = parent.Model.AttachPoints;
+                    if (!attachMatrices.TryGetValue(parent.Model, out var matrices))
+                    {
+                        matrices = new Matrix4x4[points.Count];
+                        for (var index = 0; index < points.Count; index++)
+                            matrices[index] = AttachMatrix(points[index]);
+                        attachMatrices.Add(parent.Model, matrices);
+                    }
                     for (var index = 0; index < points.Count; index++)
                     {
-                        var pointIndex = index;
-                        if (tile.AttachedObjects.Exists(item => item.ParentId == id && item.AttachPointIndex == pointIndex))
+                        if (occupied.Contains((id, index)))
                             continue;
-                        var frame = parent.Frame * AttachMatrix(points[index]);
+                        var frame = parent.Frame * matrices[index];
                         var position = frame.GetColumn(3);
                         var dx = position.x + originX - worldX;
                         var dy = position.z + originY - worldY;
@@ -1429,6 +1609,7 @@ namespace OmsiMapEditor.World
         /// <summary>Returns to the stored placements; a committed edit arrives through <see cref="RefreshPlacements"/>.</summary>
         public void EndPreview()
         {
+            placementRevision++;
             foreach (var segment in previewSegments)
             {
                 segment.Previews = null;
@@ -1444,7 +1625,7 @@ namespace OmsiMapEditor.World
         public void PreviewPlacement(OmsiTileSummary tile, OmsiObjectRecord item, double localX, double localY, double height,
             double headingDegrees, double pitchDegrees, double bankDegrees)
         {
-            if (tile == null || item == null || !instanceOf.TryGetValue(item, out var place))
+            if (tile == null || item == null || !instanceOf.TryGetValue(item, out var place) || place.Kind.Mesh == null)
                 return;
             var frame = PlacementFrame(place.Kind.Model, tile, localX, localY, height, headingDegrees, pitchDegrees, bankDegrees);
             previewFrames[item] = frame;
@@ -1453,6 +1634,8 @@ namespace OmsiMapEditor.World
 
         private void ApplyPlacementPreview(Placement place, Matrix4x4 frame)
         {
+            if (place.Kind.Mesh == null)
+                return;
             place.Frame = frame;
             var segment = place.Segment;
             SetFromFrame(segment, place.Index, frame);
@@ -1478,7 +1661,7 @@ namespace OmsiMapEditor.World
         {
             frame = Matrix4x4.identity;
             bounds = default;
-            if (item == null || !instanceOf.TryGetValue(item, out var place))
+            if (item == null || !instanceOf.TryGetValue(item, out var place) || place.Kind.Mesh == null)
                 return false;
             frame = place.Frame;
             bounds = LocalBounds(place.Kind);
@@ -1500,32 +1683,37 @@ namespace OmsiMapEditor.World
             tile = null;
             item = null;
             distance = float.MaxValue;
-            foreach (var pair in instanceOf)
+            foreach (var placements in tilePlacements.Values)
             {
-                var place = pair.Value;
-                if (place.Tile != null && !window.ContainsTile(place.Tile.X, place.Tile.Y))
+                if (!window.ContainsTile(placements.Tile.X, placements.Tile.Y) || !placements.HasObjectBounds ||
+                    !placements.ObjectBounds.IntersectRay(ray, out var tileDistance) || tileDistance > distance)
                     continue;
-                var bounds = LocalBounds(place.Kind);
-                // A sphere around the box rules out most objects cheaply.
-                var centre = place.Frame.MultiplyPoint3x4(bounds.center);
-                var toCentre = centre - ray.origin;
-                var along = Vector3.Dot(toCentre, ray.direction);
-                var radius = bounds.extents.magnitude;
-                if (along < -radius || (toCentre - ray.direction * along).sqrMagnitude > radius * radius)
-                    continue;
+                foreach (var record in placements.Placed)
+                {
+                    if (!instanceOf.TryGetValue(record, out var place) || place.Kind.Mesh == null)
+                        continue;
+                    var bounds = LocalBounds(place.Kind);
+                    // A sphere around the box rules out most objects cheaply.
+                    var centre = place.Frame.MultiplyPoint3x4(bounds.center);
+                    var toCentre = centre - ray.origin;
+                    var along = Vector3.Dot(toCentre, ray.direction);
+                    var radius = bounds.extents.magnitude;
+                    if (along < -radius || (toCentre - ray.direction * along).sqrMagnitude > radius * radius)
+                        continue;
 
-                var inverse = place.Frame.inverse;
-                var localRay = new Ray(inverse.MultiplyPoint3x4(ray.origin), inverse.MultiplyVector(ray.direction));
-                if (!bounds.IntersectRay(localRay, out var boxDistance) || boxDistance >= distance)
-                    continue;
-                var hit = boxDistance;
-                if (!place.Kind.Model.IsTree && !TryHitTriangles(place.Kind.Model, localRay, out hit))
-                    continue;
-                if (hit >= distance)
-                    continue;
-                distance = hit;
-                tile = place.Tile;
-                item = pair.Key;
+                    var inverse = place.Frame.inverse;
+                    var localRay = new Ray(inverse.MultiplyPoint3x4(ray.origin), inverse.MultiplyVector(ray.direction));
+                    if (!bounds.IntersectRay(localRay, out var boxDistance) || boxDistance >= distance)
+                        continue;
+                    var hit = boxDistance;
+                    if (!place.Kind.Model.IsTree && !TryHitTriangles(place.Kind.Model, localRay, out hit))
+                        continue;
+                    if (hit >= distance)
+                        continue;
+                    distance = hit;
+                    tile = place.Tile;
+                    item = record;
+                }
             }
             return item != null;
         }
@@ -1536,9 +1724,11 @@ namespace OmsiMapEditor.World
         /// </summary>
         private static Bounds LocalBounds(KindData kind)
         {
+            if (kind.Extent.HasValue)
+                return kind.Extent.Value;
             var model = kind.Model;
             if (!model.IsTree)
-                return kind.Mesh.bounds;
+                return kind.MeshBounds;
             var radius = (float)model.TreeRadius;
             var height = (float)model.TreeHeight + radius * 0.6f;
             return new Bounds(new Vector3(0f, height * 0.5f, 0f), new Vector3(radius * 2f, height, radius * 2f));

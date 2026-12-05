@@ -13,6 +13,8 @@ namespace OmsiMapEditor.World
         private const int ContourQueue = 3095;
 
         private readonly Dictionary<long, MeshRenderer> contourSurfaces = new Dictionary<long, MeshRenderer>();
+        private readonly List<long> pendingContourSurfaces = new List<long>();
+        private int pendingContourSurface;
         private Shader contourShader;
         private Material contourMaterial;
         private Transform contourRoot;
@@ -23,6 +25,8 @@ namespace OmsiMapEditor.World
         private double contourMaximum;
         private bool contourRangeKnown;
         private int contourRangeVersion = -1;
+
+        private bool HasPendingContourSurfaces => pendingContourSurface < pendingContourSurfaces.Count;
 
         /// <summary>What the user chose for the topology view; the renderer follows it, also while the view zooms.</summary>
         public OmsiContourSettings ContourSettings { get; } = new OmsiContourSettings();
@@ -69,18 +73,21 @@ namespace OmsiMapEditor.World
             contourRangeKnown = OmsiContourRules.TryGetRange(terrains.Values, out contourMinimum, out contourMaximum);
         }
 
-        /// <summary>Follows the settings, the zoom and the terrain; called every frame, it works only on a change.</summary>
-        private void UpdateContours()
+        /// <summary>Follows settings, zoom and terrain changes, and finishes queued contour surfaces across frames.</summary>
+        private void UpdateContours(System.Diagnostics.Stopwatch watch)
         {
             var settings = ContourSettings;
             if (!settings.Enabled && !ContourShown && contourRoot == null)
                 return;
             var signature = settings.Enabled + "|" + settings.Automatic + "|" + settings.ManualInterval + "|" + settings.ShowBand + "|" +
                             TerrainVersion + "|" + System.Math.Round(System.Math.Log(contourMetersPerPixel) * 8.0);
-            if (signature == contourSignature)
-                return;
-            contourSignature = signature;
-            ApplyContours();
+            if (signature != contourSignature)
+            {
+                contourSignature = signature;
+                ApplyContours();
+            }
+            if (HasPendingContourSurfaces)
+                ContinueContourSurfaces(watch);
         }
 
         private void ApplyContours()
@@ -110,8 +117,22 @@ namespace OmsiMapEditor.World
             contourRoot.SetParent(transform, false);
             contourRoot.gameObject.SetActive(false);
             contourSurfacesBuilt = true;
-            foreach (var state in tileStates.Values)
-                EnsureContourSurface(state);
+            pendingContourSurfaces.AddRange(tileStates.Keys);
+        }
+
+        private void ContinueContourSurfaces(System.Diagnostics.Stopwatch watch)
+        {
+            while (HasPendingContourSurfaces && watch.Elapsed.TotalMilliseconds < UploadBudgetMilliseconds)
+            {
+                var key = pendingContourSurfaces[pendingContourSurface++];
+                if (tileStates.TryGetValue(key, out var state))
+                    EnsureContourSurface(state);
+            }
+            if (!HasPendingContourSurfaces)
+            {
+                pendingContourSurfaces.Clear();
+                pendingContourSurface = 0;
+            }
         }
 
         /// <summary>Gives a tile its contour surface, or its current mesh when it has one; does nothing while the view is not built.</summary>
@@ -140,6 +161,8 @@ namespace OmsiMapEditor.World
 
         private void ClearContours()
         {
+            pendingContourSurfaces.Clear();
+            pendingContourSurface = 0;
             contourSurfaces.Clear();
             if (contourRoot != null)
                 Destroy(contourRoot.gameObject);

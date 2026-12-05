@@ -52,11 +52,45 @@ namespace OmsiMapEditor.World
         /// <summary>Ground and spline textures are capped to this edge length and compressed before staying in VRAM.</summary>
         private const int MaximumTextureSize = 1024;
 
+        private sealed class PreparedGroundImage
+        {
+            public int Width;
+            public int Height;
+            public int Channels;
+            public bool Compress;
+            public byte[] Pixels;
+        }
+
+        private sealed class TerrainGeometry
+        {
+            public Vector3[] Vertices;
+            public Vector3[] Normals;
+            public Vector2[] Uvs;
+            public Bounds Bounds;
+        }
+
+        private sealed class TerrainRefreshResult
+        {
+            public int Generation;
+            public int WriteCount;
+            public readonly Dictionary<long, OmsiTerrain> Terrains = new Dictionary<long, OmsiTerrain>();
+            public readonly Dictionary<long, TerrainGeometry> Geometry = new Dictionary<long, TerrainGeometry>();
+            public readonly List<string> Problems = new List<string>();
+        }
+
+        private readonly Dictionary<long, string> pendingTerrainPaths = new Dictionary<long, string>();
+        private Task<TerrainRefreshResult> terrainRefreshTask;
+        private int terrainRefreshGeneration;
+        private readonly Queue<KeyValuePair<long, TerrainGeometry>> terrainUploads = new Queue<KeyValuePair<long, TerrainGeometry>>();
+        public event Action<IReadOnlyDictionary<long, OmsiTerrain>> TerrainParsed;
+
+        internal IReadOnlyDictionary<long, OmsiTerrain> ParsedTerrain { get; private set; }
+
         private sealed class LayerData
         {
             public OmsiGroundTexture Definition;
-            public OmsiImage Texture;
-            public OmsiImage Detail;
+            public PreparedGroundImage Texture;
+            public PreparedGroundImage Detail;
         }
 
         private sealed class TileData
@@ -71,6 +105,7 @@ namespace OmsiMapEditor.World
 
             /// <summary>The tile's heights, or null when it has no terrain file; the tile is then flat at height 0.</summary>
             public OmsiTerrain Terrain;
+            public TerrainGeometry Geometry;
 
             /// <summary>Where the terrain is cut away, or null when the tile has no hole.</summary>
             public OmsiTerrainHoleMask Holes;
@@ -89,8 +124,11 @@ namespace OmsiMapEditor.World
         {
             public bool UsesAlpha;
 
-            /// <summary>Decoded image, or null when <see cref="Encoded"/> holds a JPEG or PNG for the engine to decode.</summary>
-            public OmsiImage Image;
+            /// <summary>Decoded image, or null when <see cref="Prepared"/> or <see cref="Encoded"/> holds a JPEG or PNG.</summary>
+            public PreparedGroundImage Image;
+
+            /// <summary>Worker-decoded PNG or JPEG in bottom-up Unity row order, or null when falling back to <see cref="Encoded"/>.</summary>
+            public StbImageSharp.ImageResult Prepared;
 
             public byte[] Encoded;
         }
@@ -146,6 +184,15 @@ namespace OmsiMapEditor.World
         private TileVisibilityWindow visibilityWindow = TileVisibilityWindow.Unlimited;
         private readonly Queue<DecodedMasks> decodedMasks = new Queue<DecodedMasks>();
         private Task<List<DecodedMasks>> maskTask;
+        private Task<List<MaskProbeResult>> maskProbeTask;
+        private readonly Dictionary<long, MaskProbeResult> pendingMaskProbes = new Dictionary<long, MaskProbeResult>();
+
+        private sealed class MaskProbeResult
+        {
+            public long Key;
+            public int Version;
+            public List<KeyValuePair<int, string>> Paths;
+        }
         private IOmsiFileSource maskSource;
         private float nextMaskCheck;
         private readonly List<string> maskProblems = new List<string>();
@@ -170,6 +217,18 @@ namespace OmsiMapEditor.World
 
         // The map whose water is drawn, drawn again once the ground's terrain is loaded.
         private OmsiMapSummary waterSummary;
+        private sealed class WaterTile
+        {
+            public int X;
+            public int Y;
+            public float[] Water;
+        }
+
+        private readonly List<WaterTile> pendingWaterTiles = new List<WaterTile>();
+        private int pendingWaterTile;
+        private double waterTileSize;
+        private bool terrainWaterRefresh;
+        private readonly Queue<UnityEngine.Object> waterRetirements = new Queue<UnityEngine.Object>();
 
         // Pictures from the air laid over each tile's ground, drawn over the ground textures and under the splines, with
         // one opacity for all. The pictures outlive a new load of the same map; their surfaces follow the ground.
@@ -215,6 +274,8 @@ namespace OmsiMapEditor.World
         private Task<GroundData> loading;
         private GroundData pending;
         private int pendingTile;
+        private int pendingLayer;
+        private readonly Dictionary<PreparedGroundImage, Texture2D> pendingLayerTextures = new Dictionary<PreparedGroundImage, Texture2D>();
         private bool pendingTileGroundBuilt;
         private int pendingSplineBatch;
         private readonly Dictionary<int, Material> layerMaterials = new Dictionary<int, Material>();
@@ -235,6 +296,7 @@ namespace OmsiMapEditor.World
 
         /// <summary>A road type changed while the ground was loading; the holes need fresh profiles once it is done.</summary>
         private bool holeProfilesStale;
+        private bool queuedHoleRefresh;
 
         private sealed class HoleSources
         {
@@ -249,8 +311,14 @@ namespace OmsiMapEditor.World
             public int Generation;
             public HashSet<long> TargetTiles;
             public Dictionary<long, OmsiTerrainHoleMask> Masks;
+            public Dictionary<long, string> Signatures;
         }
 
+        private readonly Queue<KeyValuePair<long, OmsiTerrainHoleMask>> holeUploads = new Queue<KeyValuePair<long, OmsiTerrainHoleMask>>();
+        private SplineRefreshResult splineUploads;
+        private int refreshSplineTile;
+        private int refreshSplineBatch;
+        private bool refreshSplineCleared;
         private Task<HoleRefreshResult> holeRefreshTask;
         private int holeRefreshGeneration;
         private HashSet<long> pendingHoleTiles;
@@ -267,7 +335,7 @@ namespace OmsiMapEditor.World
         private Task<SplineRefreshResult> splineRefreshTask;
         private int splineRefreshGeneration;
         private readonly Dictionary<long, OmsiTileSummary> pendingSplineTiles = new Dictionary<long, OmsiTileSummary>();
-        private readonly List<UnityEngine.Object> owned = new List<UnityEngine.Object>();
+        private readonly HashSet<UnityEngine.Object> owned = new HashSet<UnityEngine.Object>();
         private bool groundVisible = true;
         private bool threeDimensional;
 
@@ -288,7 +356,7 @@ namespace OmsiMapEditor.World
         /// True while the map's ground is read or built, and while masks of tiles in view are still read or uploaded, so
         /// a screenshot waits for them.
         /// </summary>
-        public bool IsLoading => loading != null || pending != null || maskTask != null || decodedMasks.Count > 0 || MasksWanted() || holeRefreshTask != null || splineRefreshTask != null;
+        public bool IsLoading => loading != null || pending != null || maskTask != null || decodedMasks.Count > 0 || MasksWanted() || holeRefreshTask != null || splineRefreshTask != null || terrainRefreshTask != null || terrainUploads.Count > 0 || holeUploads.Count > 0 || splineUploads != null || maskProbeTask != null || pendingWaterTile < pendingWaterTiles.Count || waterRetirements.Count > 0 || HasPendingContourSurfaces;
 
         /// <summary>True while the files of a map are read in the background.</summary>
         public bool IsReading => loading != null;
@@ -359,7 +427,7 @@ namespace OmsiMapEditor.World
             // Copies, so the worker never sees a list the editor changes.
             var tiles = new List<KeyValuePair<OmsiTileSummary, OmsiSplineRecord[]>>();
             foreach (var tile in summary.Tiles)
-                tiles.Add(new KeyValuePair<OmsiTileSummary, OmsiSplineRecord[]>(tile, tile.Splines.ToArray()));
+                tiles.Add(new KeyValuePair<OmsiTileSummary, OmsiSplineRecord[]>(tile, tile.Splines.ConvertAll(MapObjectRenderer.SnapshotRecord).ToArray()));
             var placements = Placements(summary);
             loadingGeneration = generation;
             var size = tileSize;
@@ -393,7 +461,14 @@ namespace OmsiMapEditor.World
         {
             if (summary != null)
                 holeSummary = summary;
-            if (holes == null || summary == null || loading != null || pending != null)
+            if (summary == null)
+                return;
+            if (loading != null || pending != null)
+            {
+                queuedHoleRefresh = true;
+                return;
+            }
+            if (holes == null)
                 return;
 
             TryApplyCompletedHoleRefresh();
@@ -422,82 +497,49 @@ namespace OmsiMapEditor.World
             if (candidateTiles.Count == 0)
                 return;
 
-            var sourceTiles = ExpandNeighborhood(candidateTiles);
-            var placementsByTile = new Dictionary<long, List<OmsiHolePlacement>>();
-            var splinesByTile = new Dictionary<long, List<OmsiSplineRecord>>();
-            var hasHole = new Dictionary<string, bool>(StringComparer.Ordinal);
-            foreach (var tile in summary.Tiles)
-            {
-                var tileKey = OmsiTerrainHoleCatalog.TileKey(tile.X, tile.Y);
-                if (!sourceTiles.Contains(tileKey))
-                    continue;
-                IndexTileHoleSources(tile, tileKey, holes.Catalog, holes.Profiles, hasHole, placementsByTile, splinesByTile);
-            }
-
-            var dirtyTiles = new HashSet<long>();
-            foreach (var key in candidateTiles)
-            {
-                var signature = TileHoleSignature(key, placementsByTile, splinesByTile);
-                if (!holes.TileSignatures.TryGetValue(key, out var previous) || previous != signature)
-                {
-                    holes.TileSignatures[key] = signature;
-                    dirtyTiles.Add(key);
-                }
-            }
-            if (dirtyTiles.Count == 0)
-                return;
-
-            // Coalesce with any still-pending dirty tiles from an in-flight background hole refresh so no tile update is dropped.
             if (pendingHoleTiles == null)
                 pendingHoleTiles = new HashSet<long>();
-            pendingHoleTiles.UnionWith(dirtyTiles);
+            pendingHoleTiles.UnionWith(candidateTiles);
             var targetTiles = new HashSet<long>(pendingHoleTiles);
-            var buildNeighborhood = ExpandNeighborhood(targetTiles);
-
-            var snapshotPlacements = new List<OmsiHolePlacement>();
-            var snapshotSplines = new List<KeyValuePair<long, OmsiSplineRecord>>();
+            var neighborhood = ExpandNeighborhood(targetTiles);
+            var placements = new List<OmsiHolePlacement>();
+            var splines = new List<KeyValuePair<long, OmsiSplineRecord>>();
             foreach (var tile in summary.Tiles)
             {
-                var tileKey = OmsiTerrainHoleCatalog.TileKey(tile.X, tile.Y);
-                if (!buildNeighborhood.Contains(tileKey))
+                var key = TileKey(tile.X, tile.Y);
+                if (!neighborhood.Contains(key))
                     continue;
-                if (sourceTiles.Contains(tileKey))
-                {
-                    if (placementsByTile.TryGetValue(tileKey, out var tilePlacements))
-                        snapshotPlacements.AddRange(tilePlacements);
-                    if (splinesByTile.TryGetValue(tileKey, out var tileSplines))
-                        foreach (var spline in tileSplines)
-                            snapshotSplines.Add(new KeyValuePair<long, OmsiSplineRecord>(tileKey, spline));
-                }
-                else
-                {
-                    foreach (var item in tile.Objects)
-                    {
-                        if (item.AssetPath == null)
-                            continue;
-                        if (!hasHole.TryGetValue(item.AssetPath, out var cuts))
-                            hasHole[item.AssetPath] = cuts = holes.Catalog.ObjectHole(item.AssetPath) != null;
-                        if (cuts)
-                            snapshotPlacements.Add(Placement(tile, item));
-                    }
-                    foreach (var spline in tile.Splines)
-                    {
-                        var profile = holes.Profiles.Get(spline.AssetPath);
-                        if (profile != null && (profile.TerrainHoles.Count > 0 || spline.AlignsTerrain))
-                            snapshotSplines.Add(new KeyValuePair<long, OmsiSplineRecord>(tileKey, spline));
-                    }
-                }
+                foreach (var item in tile.Objects)
+                    placements.Add(Placement(tile, item));
+                foreach (var spline in tile.Splines)
+                    splines.Add(new KeyValuePair<long, OmsiSplineRecord>(key, MapObjectRenderer.SnapshotRecord(spline)));
             }
-
             var gen = ++holeRefreshGeneration;
             var catalog = holes.Catalog;
             var profiles = holes.Profiles;
+            var signatures = new Dictionary<long, string>(holes.TileSignatures);
+            foreach (var pair in holeUploads)
+                signatures.Remove(pair.Key);
             var size = tileSize;
-            holeRefreshTask = Task.Run(() => new HoleRefreshResult
+            holeUploads.Clear();
+            holeRefreshTask = Task.Run(() =>
             {
-                Generation = gen,
-                TargetTiles = targetTiles,
-                Masks = catalog.BuildForTiles(snapshotPlacements, snapshotSplines, profiles, targetTiles, size)
+                var placementsByTile = IndexHolePlacements(catalog, placements);
+                var splinesByTile = IndexHoleSplines(splines, profiles);
+                var dirtyTiles = new HashSet<long>();
+                var updated = new Dictionary<long, string>();
+                foreach (var key in targetTiles)
+                {
+                    var signature = TileHoleSignature(key, placementsByTile, splinesByTile);
+                    updated[key] = signature;
+                    if (!signatures.TryGetValue(key, out var previous) || previous != signature)
+                        dirtyTiles.Add(key);
+                }
+                return new HoleRefreshResult
+                {
+                    Generation = gen, TargetTiles = dirtyTiles, Signatures = updated,
+                    Masks = catalog.BuildForTiles(placements, splines, profiles, dirtyTiles, size)
+                };
             });
         }
 
@@ -507,6 +549,8 @@ namespace OmsiMapEditor.World
         /// </summary>
         public void FlushPendingUpdates()
         {
+            if (!Application.isBatchMode && Array.IndexOf(Environment.GetCommandLineArgs(), "-screenshot") < 0)
+                return;
             if (holeRefreshTask != null)
             {
                 var task = holeRefreshTask;
@@ -535,6 +579,8 @@ namespace OmsiMapEditor.World
                     pendingSplineTiles.Clear();
                 }
             }
+            while (holeUploads.Count > 0 || splineUploads != null)
+                ContinueRefreshUploads(System.Diagnostics.Stopwatch.StartNew());
         }
 
         private void TryApplyCompletedHoleRefresh()
@@ -556,15 +602,66 @@ namespace OmsiMapEditor.World
         {
             if (result == null || result.Generation != holeRefreshGeneration)
                 return;
-            pendingHoleTiles = null;
+            foreach (var pair in result.Signatures)
+                holes.TileSignatures[pair.Key] = pair.Value;
             foreach (var key in result.TargetTiles)
             {
-                if (!tileMaterials.TryGetValue(key, out var renderers))
-                    continue;
                 result.Masks.TryGetValue(key, out var mask);
-                if (mask != null && mask.HolePixelCount == 0)
-                    mask = null;
-                ApplyHoles(key, renderers, mask);
+                holeUploads.Enqueue(new KeyValuePair<long, OmsiTerrainHoleMask>(key, mask != null && mask.HolePixelCount > 0 ? mask : null));
+            }
+            if (holeUploads.Count == 0)
+                pendingHoleTiles = null;
+        }
+
+        private void ContinueRefreshUploads(System.Diagnostics.Stopwatch watch)
+        {
+            while (holeUploads.Count > 0 && watch.Elapsed.TotalMilliseconds < UploadBudgetMilliseconds)
+            {
+                var pair = holeUploads.Dequeue();
+                if (tileMaterials.TryGetValue(pair.Key, out var renderers))
+                    ApplyHoles(pair.Key, renderers, pair.Value);
+            }
+            if (holeUploads.Count == 0 && holeRefreshTask == null)
+                pendingHoleTiles = null;
+            while (splineUploads != null && watch.Elapsed.TotalMilliseconds < UploadBudgetMilliseconds)
+            {
+                if (refreshSplineTile >= splineUploads.Tiles.Count)
+                {
+                    splineUploads = null;
+                    pendingSplineTiles.Clear();
+                    break;
+                }
+                var tile = splineUploads.Tiles[refreshSplineTile];
+                var key = TileKey(tile.X, tile.Y);
+                if (!refreshSplineCleared)
+                {
+                    if (tileSplineObjects.TryGetValue(key, out var objects) && objects.Count > 0)
+                    {
+                        var index = objects.Count - 1;
+                        var item = objects[index];
+                        objects.RemoveAt(index);
+                        var mesh = item.GetComponent<MeshFilter>()?.sharedMesh;
+                        if (mesh != null)
+                        {
+                            owned.Remove(mesh);
+                            Destroy(mesh);
+                        }
+                        Destroy(item);
+                        continue;
+                    }
+                    refreshSplineCleared = true;
+                }
+                if (refreshSplineBatch < tile.Splines.Count)
+                {
+                    var position = new Vector3((float)(tile.X * tileSize - originX), 0f, (float)(tile.Y * tileSize - originY));
+                    AddSplineBatch("Tile " + tile.X + ", " + tile.Y + " splines", position,
+                        tile.Splines[refreshSplineBatch++], splineUploads.Textures, key);
+                    ApplyTileVisibility(key, IsTileVisible(tile.X, tile.Y));
+                    continue;
+                }
+                refreshSplineTile++;
+                refreshSplineBatch = 0;
+                refreshSplineCleared = false;
             }
         }
 
@@ -580,42 +677,6 @@ namespace OmsiMapEditor.World
                         neighborhood.Add(OmsiTerrainHoleCatalog.TileKey(tileX + dx, tileY + dy));
             }
             return neighborhood;
-        }
-
-        private static void IndexTileHoleSources(OmsiTileSummary tile, long tileKey, OmsiTerrainHoleCatalog catalog,
-            OmsiSplineProfileCatalog profiles, Dictionary<string, bool> hasHole,
-            Dictionary<long, List<OmsiHolePlacement>> placementsByTile, Dictionary<long, List<OmsiSplineRecord>> splinesByTile)
-        {
-            List<OmsiHolePlacement> tilePlacements = null;
-            foreach (var item in tile.Objects)
-            {
-                if (item.AssetPath == null)
-                    continue;
-                if (!hasHole.TryGetValue(item.AssetPath, out var cuts))
-                    hasHole[item.AssetPath] = cuts = catalog.ObjectHole(item.AssetPath) != null;
-                if (!cuts)
-                    continue;
-                if (tilePlacements == null)
-                {
-                    if (!placementsByTile.TryGetValue(tileKey, out tilePlacements))
-                        placementsByTile[tileKey] = tilePlacements = new List<OmsiHolePlacement>();
-                }
-                tilePlacements.Add(Placement(tile, item));
-            }
-
-            List<OmsiSplineRecord> tileSplines = null;
-            foreach (var spline in tile.Splines)
-            {
-                var profile = profiles.Get(spline.AssetPath);
-                if (profile == null || (profile.TerrainHoles.Count == 0 && !spline.AlignsTerrain))
-                    continue;
-                if (tileSplines == null)
-                {
-                    if (!splinesByTile.TryGetValue(tileKey, out tileSplines))
-                        splinesByTile[tileKey] = tileSplines = new List<OmsiSplineRecord>();
-                }
-                tileSplines.Add(spline);
-            }
         }
 
         private static Dictionary<long, List<OmsiHolePlacement>> IndexHolePlacements(OmsiTerrainHoleCatalog catalog,
@@ -740,6 +801,14 @@ namespace OmsiMapEditor.World
         public void Clear()
         {
             generation++;
+            terrainRefreshGeneration++;
+            terrainRefreshTask = null;
+            pendingTerrainPaths.Clear();
+            terrainUploads.Clear();
+            terrainWaterRefresh = false;
+            pendingLayerTextures.Clear();
+            ParsedTerrain = null;
+            masksWantedValue = false;
             loading = null;
             pending = null;
             pendingTile = 0;
@@ -763,6 +832,8 @@ namespace OmsiMapEditor.World
             holes = null;
             holeRefreshGeneration++;
             holeRefreshTask = null;
+            holeUploads.Clear();
+            splineUploads = null;
             pendingHoleTiles = null;
             splineRefreshGeneration++;
             splineRefreshTask = null;
@@ -774,6 +845,8 @@ namespace OmsiMapEditor.World
             tileInVisibilityRange.Clear();
             decodedMasks.Clear();
             maskTask = null;
+            maskProbeTask = null;
+            pendingMaskProbes.Clear();
             maskSource = null;
             nextMaskCheck = 0f;
             maskProblems.Clear();
@@ -787,6 +860,7 @@ namespace OmsiMapEditor.World
             refreshProfiles = null;
             holeSummary = null;
             holeProfilesStale = false;
+            queuedHoleRefresh = false;
             refreshTextures.Clear();
         }
 
@@ -808,9 +882,7 @@ namespace OmsiMapEditor.World
             }
             if (holeProfilesStale)
             {
-                refreshProfiles?.Clear();
-                if (holes != null && holes.Profiles != null && !ReferenceEquals(holes.Profiles, refreshProfiles))
-                    holes.Profiles.Clear();
+                ReplaceProfileCatalogs();
             }
             if (queuedSplineTiles.Count > 0)
             {
@@ -819,7 +891,15 @@ namespace OmsiMapEditor.World
                 RefreshSplines(splines);
             }
             if (holeProfilesStale)
+            {
+                queuedHoleRefresh = false;
                 RecutHolesWithFreshProfiles(false);
+            }
+            else if (queuedHoleRefresh)
+            {
+                queuedHoleRefresh = false;
+                RefreshTerrainHoles(holeSummary);
+            }
         }
 
         /// <summary>
@@ -828,49 +908,125 @@ namespace OmsiMapEditor.World
         /// </summary>
         public void RefreshTerrain(IEnumerable<OmsiTileSummary> tiles)
         {
-            if (tiles == null)
-                return;
-            if (groundRoot == null || maskSource == null || loading != null || pending != null)
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.TerrainRefresh))
             {
-                Queue(queuedTerrainTiles, tiles);
-                return;
+                if (tiles == null)
+                    return;
+                if (groundRoot == null || maskSource == null || loading != null || pending != null)
+                {
+                    Queue(queuedTerrainTiles, tiles);
+                    return;
+                }
+                foreach (var tile in tiles)
+                    if (tile != null && tileStates.ContainsKey(TileKey(tile.X, tile.Y)))
+                        pendingTerrainPaths[TileKey(tile.X, tile.Y)] = OmsiRelativePath.Normalize(tile.FileName) + ".terrain";
+                terrainRefreshGeneration++;
+                StartTerrainRefresh();
             }
-            foreach (var tile in tiles)
+        }
+
+        private void StartTerrainRefresh()
+        {
+            if (pendingTerrainPaths.Count == 0 || terrainRefreshTask != null)
+                return;
+            var paths = new Dictionary<long, string>(pendingTerrainPaths);
+            var source = maskSource;
+            var size = (float)tileSize;
+            var version = terrainRefreshGeneration;
+            var writeCount = (source as OmsiMapWorkspace)?.WriteCount ?? 0;
+            terrainUploads.Clear();
+            terrainRefreshTask = Task.Run(() =>
             {
-                var key = TileKey(tile.X, tile.Y);
-                var path = OmsiRelativePath.Normalize(tile.FileName) + ".terrain";
-                if (!tileStates.TryGetValue(key, out var state) || !maskSource.FileExists(path))
-                    continue;
-                OmsiTerrain terrain;
-                try
+                var result = new TerrainRefreshResult { Generation = version, WriteCount = writeCount };
+                foreach (var pair in paths)
                 {
-                    terrain = OmsiTerrain.Parse(maskSource.ReadAllBytes(path));
+                    try
+                    {
+                        var terrain = source.FileExists(pair.Value) ? OmsiTerrain.Parse(source.ReadAllBytes(pair.Value)) : null;
+                        terrain?.TryGetRange(out _, out _);
+                        result.Terrains[pair.Key] = terrain;
+                        result.Geometry[pair.Key] = terrain != null ? BuildTerrainGeometry(terrain, size) : null;
+                    }
+                    catch (Exception exception) when (exception is IOException || exception is InvalidDataException || exception is UnauthorizedAccessException)
+                    {
+                        result.Problems.Add(pair.Value + ": " + exception.Message);
+                    }
                 }
-                catch (InvalidDataException exception)
+                return result;
+            });
+        }
+
+        private void UpdateTerrainRefresh(System.Diagnostics.Stopwatch watch)
+        {
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.TerrainRefresh))
+            {
+                if (terrainRefreshTask != null && terrainRefreshTask.IsCompleted)
                 {
-                    Debug.LogWarning(path + ": " + exception.Message);
-                    continue;
+                    var task = terrainRefreshTask;
+                    terrainRefreshTask = null;
+                    if (task.IsFaulted)
+                    {
+                        Debug.LogException(task.Exception);
+                        pendingTerrainPaths.Clear();
+                    }
+                    else if (task.Result.Generation == terrainRefreshGeneration)
+                    {
+                        var result = task.Result;
+                        if (result.WriteCount != ((maskSource as OmsiMapWorkspace)?.WriteCount ?? 0))
+                        {
+                            StartTerrainRefresh();
+                            return;
+                        }
+                        foreach (var pair in result.Terrains)
+                            if (pair.Value != null)
+                                terrains[pair.Key] = pair.Value;
+                            else
+                                terrains.Remove(pair.Key);
+                        TerrainVersion++;
+                        TerrainParsed?.Invoke(result.Terrains);
+                        foreach (var pair in result.Geometry)
+                            terrainUploads.Enqueue(pair);
+                        if (result.Problems.Count > 0)
+                            Debug.LogWarning(string.Join("\n", result.Problems));
+                        terrainWaterRefresh = true;
+                    }
+                    else
+                    {
+                        StartTerrainRefresh();
+                    }
                 }
-                terrains[key] = terrain;
-                TerrainVersion++;
-                var mesh = CreateTerrainMesh(terrain, (float)tileSize);
-                owned.Add(mesh);
-                if (tileMaterials.TryGetValue(key, out var renderers))
-                    foreach (var meshRenderer in renderers)
-                        if (meshRenderer != null)
-                            meshRenderer.GetComponent<MeshFilter>().sharedMesh = mesh;
-                foreach (var layer in state.MaskLayers)
-                    if (layer != null)
-                        layer.GetComponent<MeshFilter>().sharedMesh = mesh;
-                if (imagerySurfaces.TryGetValue(key, out var overlay) && overlay != null)
-                    overlay.GetComponent<MeshFilter>().sharedMesh = mesh;
-                if (state.Mesh != null && state.Mesh != tileMesh)
+                while (terrainUploads.Count > 0 && watch.Elapsed.TotalMilliseconds < UploadBudgetMilliseconds)
                 {
-                    owned.Remove(state.Mesh);
-                    Destroy(state.Mesh);
+                    var pair = terrainUploads.Dequeue();
+                    if (!tileStates.TryGetValue(pair.Key, out var state))
+                        continue;
+                    var mesh = pair.Value != null ? CreateTerrainMesh(pair.Value) : tileMesh;
+                    if (mesh != tileMesh)
+                        owned.Add(mesh);
+                    if (tileMaterials.TryGetValue(pair.Key, out var renderers))
+                        foreach (var meshRenderer in renderers)
+                            if (meshRenderer != null)
+                                meshRenderer.GetComponent<MeshFilter>().sharedMesh = mesh;
+                    foreach (var layer in state.MaskLayers)
+                        if (layer != null)
+                            layer.GetComponent<MeshFilter>().sharedMesh = mesh;
+                    if (imagerySurfaces.TryGetValue(pair.Key, out var overlay) && overlay != null)
+                        overlay.GetComponent<MeshFilter>().sharedMesh = mesh;
+                    if (state.Mesh != null && state.Mesh != tileMesh)
+                    {
+                        owned.Remove(state.Mesh);
+                        Destroy(state.Mesh);
+                    }
+                    state.Mesh = mesh;
+                    EnsureContourSurface(state);
                 }
-                state.Mesh = mesh;
-                EnsureContourSurface(state);
+                if (terrainWaterRefresh && terrainUploads.Count == 0 && terrainRefreshTask == null)
+                {
+                    terrainWaterRefresh = false;
+                    pendingTerrainPaths.Clear();
+                    if (waterSummary != null)
+                        RefreshWater(waterSummary);
+                }
             }
         }
 
@@ -880,14 +1036,21 @@ namespace OmsiMapEditor.World
         /// </summary>
         public bool RefreshProfiles(IEnumerable<OmsiTileSummary> tiles)
         {
-            refreshProfiles?.Clear();
-            if (holes != null && holes.Profiles != null && !ReferenceEquals(holes.Profiles, refreshProfiles))
-                holes.Profiles.Clear();
+            ReplaceProfileCatalogs();
             var drawn = RefreshSplines(tiles);
             // The hole catalog caches every profile it read, so the outline of a changed road type would stay old.
             if (!RecutHolesWithFreshProfiles(false))
                 holeProfilesStale = true;
             return drawn;
+        }
+
+        private void ReplaceProfileCatalogs()
+        {
+            // In-flight workers keep their catalog; an old read must not repopulate the new cache.
+            refreshProfiles = string.IsNullOrEmpty(loadedInstallationRoot)
+                ? null : new OmsiSplineProfileCatalog(loadedInstallationRoot);
+            if (holes != null)
+                holes.Profiles = refreshProfiles;
         }
 
         /// <summary>
@@ -899,10 +1062,10 @@ namespace OmsiMapEditor.World
         {
             if (holes == null || holeSummary == null || loading != null || pending != null || string.IsNullOrEmpty(loadedInstallationRoot))
                 return false;
+            if (clearProfiles)
+                ReplaceProfileCatalogs();
             if (holes.Profiles == null)
                 holes.Profiles = refreshProfiles ?? new OmsiSplineProfileCatalog(loadedInstallationRoot);
-            else if (clearProfiles)
-                holes.Profiles.Clear();
             holes.TileSignatures.Clear();
             holeProfilesStale = false;
             RefreshTerrainHoles(holeSummary);
@@ -937,18 +1100,26 @@ namespace OmsiMapEditor.World
             var existingMaterialKeys = new HashSet<string>(splineMaterials.Keys, StringComparer.OrdinalIgnoreCase);
 
             // Fast synchronous path: every profile and spline material is already cached, so no disk read or image decode happens.
-            if (splineRefreshTask == null && AreSplineTilesCached(targetTiles))
+            var splineCount = 0;
+            foreach (var tile in targetTiles)
+                splineCount += tile.Splines.Count;
+            if (splineRefreshTask == null && splineUploads == null && targetTiles.Count <= 2 && splineCount <= 64 && AreSplineTilesCached(targetTiles))
             {
                 var data = new GroundData();
+                var result = new SplineRefreshResult { Generation = ++splineRefreshGeneration };
                 foreach (var tile in targetTiles)
                 {
                     var tileData = new TileData { X = tile.X, Y = tile.Y };
                     AddSplines(tileData, tile.Splines.ToArray(), refreshProfiles, loadedInstallationRoot, data, existingMaterialKeys);
-                    ApplyTileSplineData(tileData, data.SplineTextures);
+                    result.Tiles.Add(tileData);
+                    pendingSplineTiles[TileKey(tile.X, tile.Y)] = tile;
                 }
-                MergeSplineLineKinds(data.LineKinds);
-                if (data.Problems.Count > 0)
-                    Debug.LogWarning("Splines drawn again with problems:\n" + string.Join("\n", data.Problems));
+                foreach (var pair in data.SplineTextures)
+                    result.Textures[pair.Key] = pair.Value;
+                foreach (var pair in data.LineKinds)
+                    result.LineKinds[pair.Key] = pair.Value;
+                result.Problems.AddRange(data.Problems);
+                ApplySplineRefreshResult(result);
                 return true;
             }
 
@@ -957,9 +1128,10 @@ namespace OmsiMapEditor.World
                 pendingSplineTiles[TileKey(tile.X, tile.Y)] = tile;
             var snapshot = new List<KeyValuePair<OmsiTileSummary, OmsiSplineRecord[]>>(pendingSplineTiles.Count);
             foreach (var tile in pendingSplineTiles.Values)
-                snapshot.Add(new KeyValuePair<OmsiTileSummary, OmsiSplineRecord[]>(tile, tile.Splines.ToArray()));
+                snapshot.Add(new KeyValuePair<OmsiTileSummary, OmsiSplineRecord[]>(tile, tile.Splines.ConvertAll(MapObjectRenderer.SnapshotRecord).ToArray()));
             var cachedTextures = new Dictionary<string, SplineTextureData>(refreshTextures, StringComparer.OrdinalIgnoreCase);
             var gen = ++splineRefreshGeneration;
+            splineUploads = null;
             var profiles = refreshProfiles;
             var root = loadedInstallationRoot;
             splineRefreshTask = Task.Run(() => BuildSplineRefresh(gen, snapshot, profiles, root, existingMaterialKeys, cachedTextures));
@@ -1034,38 +1206,16 @@ namespace OmsiMapEditor.World
         {
             if (result == null || result.Generation != splineRefreshGeneration || groundRoot == null)
                 return;
-            pendingSplineTiles.Clear();
-            foreach (var tileData in result.Tiles)
-                ApplyTileSplineData(tileData, result.Textures);
+            splineUploads = result;
+            refreshSplineTile = 0;
+            refreshSplineBatch = 0;
+            refreshSplineCleared = false;
             foreach (var pair in result.Textures)
                 refreshTextures[pair.Key] = pair.Value;
             MergeSplineLineKinds(result.LineKinds);
             var profileProblems = refreshProfiles != null ? refreshProfiles.SnapshotProblems() : Array.Empty<string>();
             if (result.Problems.Count > 0 || profileProblems.Count > 0)
                 Debug.LogWarning("Splines drawn again with problems:\n" + string.Join("\n", result.Problems) + "\n" + string.Join("\n", profileProblems));
-        }
-
-        private void ApplyTileSplineData(TileData tileData, Dictionary<string, SplineTextureData> textures)
-        {
-            var key = TileKey(tileData.X, tileData.Y);
-            if (tileSplineObjects.TryGetValue(key, out var objects))
-            {
-                foreach (var item in objects)
-                {
-                    var mesh = item.GetComponent<MeshFilter>()?.sharedMesh;
-                    if (mesh != null)
-                    {
-                        owned.Remove(mesh);
-                        Destroy(mesh);
-                    }
-                    Destroy(item);
-                }
-                objects.Clear();
-            }
-            var position = new Vector3((float)(tileData.X * tileSize - originX), 0f, (float)(tileData.Y * tileSize - originY));
-            foreach (var batch in tileData.Splines)
-                AddSplineBatch("Tile " + tileData.X + ", " + tileData.Y + " splines", position, batch, textures, key);
-            ApplyTileVisibility(key, IsTileVisible(tileData.X, tileData.Y));
         }
 
         private void MergeSplineLineKinds(Dictionary<string, OmsiSplineLineKind> additions)
@@ -1226,6 +1376,8 @@ namespace OmsiMapEditor.World
             groundCamera.farClipPlane = 20000f;
             groundCamera.backgroundColor = SkyColour;
             groundCamera.pixelRect = screenRect;
+            if (viewCenter != new Vector2(target.x, target.z) || !viewIsOrbit || orbitDistance != distance)
+                nextMaskCheck = 0f;
             viewCenter = new Vector2(target.x, target.z);
             orbitDistance = distance;
             viewIsOrbit = true;
@@ -1255,6 +1407,8 @@ namespace OmsiMapEditor.World
             groundCamera.backgroundColor = MapBackgroundColour;
             groundCamera.pixelRect = screenRect;
             groundCamera.orthographicSize = viewHeightMeters * 0.5f;
+            if (viewCenter != center || viewIsOrbit || viewHalfSize.y != viewHeightMeters * 0.5f)
+                nextMaskCheck = 0f;
             viewCenter = center;
             viewHalfSize = new Vector2(viewHeightMeters * 0.5f * screenRect.width / screenRect.height, viewHeightMeters * 0.5f);
             viewIsOrbit = false;
@@ -1267,8 +1421,9 @@ namespace OmsiMapEditor.World
         {
             using (PerformanceProfiler.Active.Scope(ProfilerScopeId.GroundUpdate))
             {
+                var watch = System.Diagnostics.Stopwatch.StartNew();
                 using (PerformanceProfiler.Active.Scope(ProfilerScopeId.GroundContours))
-                    UpdateContours();
+                    UpdateContours(watch);
                 if (loading != null && loading.IsCompleted)
                 {
                     var task = loading;
@@ -1293,15 +1448,19 @@ namespace OmsiMapEditor.World
 
                 if (pending != null)
                 {
+                    ContinueWater(watch);
                     using (PerformanceProfiler.Active.Scope(ProfilerScopeId.GroundMeshBuild))
-                        ContinueBuild();
+                        ContinueBuild(watch);
                 }
                 else
                 {
+                    UpdateTerrainRefresh(watch);
                     TryApplyCompletedHoleRefresh();
                     TryApplyCompletedSplineRefresh();
+                    ContinueRefreshUploads(watch);
+                    ContinueWater(watch);
                     using (PerformanceProfiler.Active.Scope(ProfilerScopeId.GroundMaskUpload))
-                        UpdateMasks();
+                        UpdateMasks(watch);
                 }
             }
         }
@@ -1310,8 +1469,9 @@ namespace OmsiMapEditor.World
         /// Reads the masks of tiles near the view in the background, uploads finished ones within the frame budget and
         /// drops masks of tiles long out of view once too many are loaded.
         /// </summary>
-        private void UpdateMasks()
+        private void UpdateMasks(System.Diagnostics.Stopwatch watch)
         {
+            UpdateMaskProbes();
             if (maskTask != null && maskTask.IsCompleted)
             {
                 var task = maskTask;
@@ -1321,7 +1481,6 @@ namespace OmsiMapEditor.World
                 else
                     foreach (var decoded in task.Result)
                     {
-                        decoded.Version = tileStates.TryGetValue(decoded.Key, out var asked) ? asked.RequestedVersion : 0;
                         decodedMasks.Enqueue(decoded);
                     }
                 lock (maskProblems)
@@ -1332,7 +1491,6 @@ namespace OmsiMapEditor.World
                 }
             }
 
-            var watch = System.Diagnostics.Stopwatch.StartNew();
             while (decodedMasks.Count > 0 && watch.Elapsed.TotalMilliseconds < UploadBudgetMilliseconds)
                 AddMaskLayers(decodedMasks.Dequeue());
 
@@ -1340,6 +1498,7 @@ namespace OmsiMapEditor.World
                 return;
             nextMaskCheck = Time.unscaledTime + 0.2f;
             var wanted = WantedMaskTiles();
+            masksWantedValue = wanted.Exists(state => !state.MasksLoaded && state.MaskPaths.Count > 0);
             foreach (var state in wanted)
                 state.LastWanted = Time.unscaledTime;
             var toRead = wanted.FindAll(state => !state.MasksLoaded && !state.MasksLoading && state.MaskPaths.Count > 0);
@@ -1347,12 +1506,12 @@ namespace OmsiMapEditor.World
                 toRead.RemoveRange(MaskTilesPerTask, toRead.Count - MaskTilesPerTask);
             if (toRead.Count > 0)
             {
-                var requests = new List<KeyValuePair<long, List<KeyValuePair<int, string>>>>();
+                var requests = new List<MaskProbeResult>();
                 foreach (var state in toRead)
                 {
                     state.MasksLoading = true;
                     state.RequestedVersion = state.MaskVersion;
-                    requests.Add(new KeyValuePair<long, List<KeyValuePair<int, string>>>(state.Key, state.MaskPaths));
+                    requests.Add(new MaskProbeResult { Key = state.Key, Version = state.MaskVersion, Paths = new List<KeyValuePair<int, string>>(state.MaskPaths) });
                 }
                 var source = maskSource;
                 var problems = maskProblems;
@@ -1362,14 +1521,11 @@ namespace OmsiMapEditor.World
         }
 
         /// <summary>True when a tile in view still waits for its masks.</summary>
+        private bool masksWantedValue;
+
         private bool MasksWanted()
         {
-            if (maskSource == null || pending != null)
-                return false;
-            foreach (var state in WantedMaskTiles())
-                if (!state.MasksLoaded && state.MaskPaths.Count > 0)
-                    return true;
-            return false;
+            return masksWantedValue;
         }
 
         /// <summary>
@@ -1432,19 +1588,25 @@ namespace OmsiMapEditor.World
                 RemoveMaskLayers(loaded[index]);
         }
 
-        private static List<DecodedMasks> DecodeMasks(List<KeyValuePair<long, List<KeyValuePair<int, string>>>> requests, IOmsiFileSource source,
+        private static List<DecodedMasks> DecodeMasks(List<MaskProbeResult> requests, IOmsiFileSource source,
             List<string> problems)
         {
             var result = new List<DecodedMasks>();
             foreach (var request in requests)
             {
-                var decoded = new DecodedMasks { Key = request.Key };
-                foreach (var pair in request.Value)
+                var decoded = new DecodedMasks { Key = request.Key, Version = request.Version };
+                foreach (var pair in request.Paths)
                 {
                     try
                     {
                         if (OmsiImageReader.TryDecode(source.ReadAllBytes(pair.Value), out var mask))
-                            decoded.Masks.Add(new KeyValuePair<int, OmsiImage>(pair.Key, mask));
+                        {
+                            var rowBytes = mask.Width * mask.Channels;
+                            var flipped = new byte[mask.Pixels.Length];
+                            for (var row = 0; row < mask.Height; row++)
+                                Buffer.BlockCopy(mask.Pixels, row * rowBytes, flipped, (mask.Height - 1 - row) * rowBytes, rowBytes);
+                            decoded.Masks.Add(new KeyValuePair<int, OmsiImage>(pair.Key, new OmsiImage(mask.Width, mask.Height, mask.Channels, flipped)));
+                        }
                     }
                     catch (Exception exception) when (exception is IOException || exception is InvalidDataException ||
                                                       exception is UnauthorizedAccessException)
@@ -1463,9 +1625,11 @@ namespace OmsiMapEditor.World
         {
             if (!tileStates.TryGetValue(decoded.Key, out var state) || groundRoot == null)
                 return;
+            if (decoded.Version != state.MaskVersion)
+                return;
             state.MasksLoading = false;
             // A stale or now-hidden result need not allocate any Unity resources.
-            if (decoded.Version != state.MaskVersion || !IsTileVisible(state.X, state.Y))
+            if (!IsTileVisible(state.X, state.Y))
                 return;
             // A tile read again replaces its layers, so the old ones show until the new are there.
             if (state.MaskLayers.Count > 0)
@@ -1513,11 +1677,7 @@ namespace OmsiMapEditor.World
                 filterMode = FilterMode.Trilinear,
                 anisoLevel = 4
             };
-            var rowBytes = image.Width * image.Channels;
-            var flipped = new byte[image.Pixels.Length];
-            for (var row = 0; row < image.Height; row++)
-                Buffer.BlockCopy(image.Pixels, row * rowBytes, flipped, (image.Height - 1 - row) * rowBytes, rowBytes);
-            texture.SetPixelData(flipped, 0);
+            texture.SetPixelData(image.Pixels, 0);
             texture.Apply(true, true);
             return texture;
         }
@@ -1527,7 +1687,7 @@ namespace OmsiMapEditor.World
             OmsiSplineProfileCatalog profiles)
         {
             var data = new GroundData();
-            var images = new Dictionary<string, OmsiImage>(StringComparer.OrdinalIgnoreCase);
+            var images = new Dictionary<string, PreparedGroundImage>(StringComparer.OrdinalIgnoreCase);
             foreach (var definition in OmsiGroundTextures.Read(source, globalConfigRelativePath))
             {
                 data.Layers.Add(new LayerData
@@ -1549,7 +1709,11 @@ namespace OmsiMapEditor.World
                 try
                 {
                     if (source.FileExists(terrainPath))
+                    {
                         tileData.Terrain = OmsiTerrain.Parse(source.ReadAllBytes(terrainPath));
+                        tileData.Terrain.TryGetRange(out _, out _);
+                        tileData.Geometry = BuildTerrainGeometry(tileData.Terrain, (float)tileSize);
+                    }
                 }
                 catch (InvalidDataException exception)
                 {
@@ -1669,9 +1833,15 @@ namespace OmsiMapEditor.World
                 }
                 var bytes = File.ReadAllBytes(path);
                 if (OmsiImageReader.TryDecode(bytes, MaximumTextureSize, out var image))
-                    result.Image = image;
+                    result.Image = PrepareGroundImage(image);
                 else
-                    result.Encoded = bytes;
+                {
+                    var prepared = ObjectTexturePreparation.TryDecode(bytes, MaximumTextureSize, flipVertically: true);
+                    if (prepared != null)
+                        result.Prepared = prepared;
+                    else
+                        result.Encoded = bytes;
+                }
             }
             catch (Exception exception) when (exception is IOException || exception is InvalidDataException ||
                                               exception is UnauthorizedAccessException || exception is ArgumentException)
@@ -1681,7 +1851,7 @@ namespace OmsiMapEditor.World
             return result;
         }
 
-        private static OmsiImage ReadInstallationImage(string installationRoot, string relativePath, Dictionary<string, OmsiImage> cache,
+        private static PreparedGroundImage ReadInstallationImage(string installationRoot, string relativePath, Dictionary<string, PreparedGroundImage> cache,
             List<string> problems)
         {
             if (string.IsNullOrWhiteSpace(relativePath))
@@ -1703,26 +1873,39 @@ namespace OmsiMapEditor.World
             {
                 problems.Add(relativePath + ": " + exception.Message);
             }
-            cache[relativePath] = image;
-            return image;
+            var prepared = PrepareGroundImage(image);
+            cache[relativePath] = prepared;
+            return prepared;
         }
 
         private void BeginBuild(GroundData data)
         {
+            var parsedTerrain = new Dictionary<long, OmsiTerrain>();
+            foreach (var tile in data.Tiles)
+                if (tile.Terrain != null)
+                    parsedTerrain[TileKey(tile.X, tile.Y)] = tile.Terrain;
+            ParsedTerrain = parsedTerrain;
             groundRoot = new GameObject("Ground").transform;
             groundRoot.SetParent(transform, false);
             groundRoot.gameObject.SetActive(groundVisible);
             tileMesh = CreateTileMesh((float)tileSize);
             owned.Add(tileMesh);
 
-            var textures = new Dictionary<OmsiImage, Texture2D>();
-            foreach (var layer in data.Layers)
+            pendingLayer = 0;
+            pendingLayerTextures.Clear();
+            maskDefinitions = data.Layers.ConvertAll(layer => layer.Definition);
+        }
+
+        private bool ContinueLayerBuild(System.Diagnostics.Stopwatch watch)
+        {
+            while (pendingLayer < pending.Layers.Count && watch.Elapsed.TotalMilliseconds < UploadBudgetMilliseconds)
             {
+                var layer = pending.Layers[pendingLayer++];
                 if (shader == null)
-                    break;
+                    continue;
                 var material = new Material(shader) { renderQueue = 3000 + layer.Definition.Index };
-                material.SetTexture("_MainTex", Upload(layer.Texture, textures, TextureWrapMode.Repeat));
-                material.SetTexture("_DetailTex", Upload(layer.Detail, textures, TextureWrapMode.Repeat));
+                material.SetTexture("_MainTex", Upload(layer.Texture, pendingLayerTextures, TextureWrapMode.Repeat));
+                material.SetTexture("_DetailTex", Upload(layer.Detail, pendingLayerTextures, TextureWrapMode.Repeat));
                 material.SetFloat("_Repeats", (float)layer.Definition.Repeats);
                 material.SetFloat("_DetailRepeats", (float)layer.Definition.DetailRepeats);
                 material.SetFloat("_UseMask", layer.Definition.HasMask ? 1f : 0f);
@@ -1730,7 +1913,10 @@ namespace OmsiMapEditor.World
                 owned.Add(material);
                 layerMaterials[layer.Definition.Index] = material;
             }
-            maskDefinitions = data.Layers.ConvertAll(layer => layer.Definition);
+            if (pendingLayer < pending.Layers.Count)
+                return false;
+            pendingLayerTextures.Clear();
+            return true;
         }
 
         private List<OmsiGroundTexture> maskDefinitions = new List<OmsiGroundTexture>();
@@ -1745,31 +1931,68 @@ namespace OmsiMapEditor.World
                 return;
             foreach (var tile in tiles)
             {
-                if (!tileStates.TryGetValue(TileKey(tile.X, tile.Y), out var state))
+                if (tile == null || !tileStates.TryGetValue(TileKey(tile.X, tile.Y), out var state))
                     continue;
-                state.MaskPaths.Clear();
+                var paths = new List<KeyValuePair<int, string>>();
                 foreach (var definition in maskDefinitions)
-                {
-                    if (!definition.HasMask)
-                        continue;
-                    var path = definition.MaskPath(tile.FileName);
-                    if (maskSource.FileExists(path))
-                        state.MaskPaths.Add(new KeyValuePair<int, string>(definition.Index, path));
-                }
+                    if (definition.HasMask)
+                        paths.Add(new KeyValuePair<int, string>(definition.Index, definition.MaskPath(tile.FileName)));
                 state.MaskVersion++;
-                state.MasksLoaded = false;
-                state.MasksLoading = false;
-                // Nothing left to read: the layers go at once.
-                if (state.MaskPaths.Count == 0 && state.MaskLayers.Count > 0)
-                    RemoveMaskLayers(state);
+                state.MasksLoading = true;
+                pendingMaskProbes[state.Key] = new MaskProbeResult { Key = state.Key, Version = state.MaskVersion, Paths = paths };
             }
+            StartMaskProbe();
+        }
+
+        private void StartMaskProbe()
+        {
+            if (maskProbeTask != null || pendingMaskProbes.Count == 0)
+                return;
+            var requests = new List<MaskProbeResult>(pendingMaskProbes.Values);
+            pendingMaskProbes.Clear();
+            var source = maskSource;
+            maskProbeTask = Task.Run(() =>
+            {
+                foreach (var request in requests)
+                    request.Paths.RemoveAll(pair => !source.FileExists(pair.Value));
+                return requests;
+            });
+        }
+
+        private void UpdateMaskProbes()
+        {
+            if (maskProbeTask == null || !maskProbeTask.IsCompleted)
+                return;
+            var task = maskProbeTask;
+            maskProbeTask = null;
+            if (task.IsFaulted)
+            {
+                Debug.LogException(task.Exception);
+                // Release failed requests so a later refresh can retry rather than wait forever.
+                foreach (var state in tileStates.Values)
+                    if (!pendingMaskProbes.ContainsKey(state.Key))
+                        state.MasksLoading = false;
+            }
+            else
+                foreach (var request in task.Result)
+                {
+                    if (!tileStates.TryGetValue(request.Key, out var state) || state.MaskVersion != request.Version)
+                        continue;
+                    state.MaskPaths = request.Paths;
+                    state.MasksLoading = false;
+                    state.MasksLoaded = false;
+                    if (state.MaskPaths.Count == 0)
+                        RemoveMaskLayers(state);
+                }
             nextMaskCheck = 0f;
+            StartMaskProbe();
         }
 
         /// <summary>Creates the tiles a few at a time; texture uploads stop once the frame budget is spent.</summary>
-        private void ContinueBuild()
+        private void ContinueBuild(System.Diagnostics.Stopwatch watch)
         {
-            var watch = System.Diagnostics.Stopwatch.StartNew();
+            if (!ContinueLayerBuild(watch))
+                return;
             while (pendingTile < pending.Tiles.Count && watch.Elapsed.TotalMilliseconds < UploadBudgetMilliseconds)
             {
                 var tile = pending.Tiles[pendingTile];
@@ -1803,6 +2026,7 @@ namespace OmsiMapEditor.World
                 report += "; " + data.Problems.Count + " problem(s), first: " + data.Problems[0];
             if (data.Problems.Count > 0)
                 Debug.LogWarning(report + "\n" + string.Join("\n", data.Problems));
+            TerrainParsed?.Invoke(new Dictionary<long, OmsiTerrain>(terrains));
             if (waterSummary != null)
                 RefreshWater(waterSummary);
             Loaded?.Invoke(Loc.T("world.ground.ready", ("layers", data.Layers.Count), ("masks", masks), ("drawn", data.DrawnSplineCount), ("splines", data.SplineCount),
@@ -1818,7 +2042,7 @@ namespace OmsiMapEditor.World
             {
                 terrains[TileKey(tile.X, tile.Y)] = tile.Terrain;
                 TerrainVersion++;
-                mesh = CreateTerrainMesh(tile.Terrain, (float)tileSize);
+                mesh = CreateTerrainMesh(tile.Geometry);
                 owned.Add(mesh);
             }
             var key = OmsiTerrainHoleCatalog.TileKey(tile.X, tile.Y);
@@ -1918,86 +2142,109 @@ namespace OmsiMapEditor.World
         public void RefreshWater(OmsiMapSummary summary)
         {
             waterSummary = summary;
+            if (summary != null && (terrainRefreshTask != null || terrainUploads.Count > 0))
+                return;
+            pendingWaterTiles.Clear();
+            pendingWaterTile = 0;
             if (waterRoot != null)
             {
-                Destroy(waterRoot.gameObject);
+                waterRoot.gameObject.SetActive(false);
+                waterRetirements.Enqueue(waterRoot.gameObject);
                 waterRoot = null;
             }
             foreach (var resource in waterResources)
-                Destroy(resource);
+                waterRetirements.Enqueue(resource);
             waterResources.Clear();
             waterSurfaces.Clear();
             if (summary == null || splineShader == null)
                 return;
-            var size = (float)summary.TileSizeMeters;
+            waterTileSize = summary.TileSizeMeters;
             foreach (var tile in summary.Tiles)
+                if (tile.Water != null && tile.Water.Length >= 4 && tile.IsAvailable)
+                {
+                    pendingWaterTiles.Add(new WaterTile { X = tile.X, Y = tile.Y, Water = (float[])tile.Water.Clone() });
+                }
+        }
+
+        private void ContinueWater(System.Diagnostics.Stopwatch watch)
+        {
+            while (waterRetirements.Count > 0 && watch.Elapsed.TotalMilliseconds < UploadBudgetMilliseconds)
+                Destroy(waterRetirements.Dequeue());
+            while (pendingWaterTile < pendingWaterTiles.Count && watch.Elapsed.TotalMilliseconds < UploadBudgetMilliseconds)
+                BuildWaterTile(pendingWaterTiles[pendingWaterTile++]);
+            if (pendingWaterTile >= pendingWaterTiles.Count)
             {
-                if (tile.Water == null || tile.Water.Length < 4 || !tile.IsAvailable)
-                    continue;
-                if (waterRoot == null)
-                {
-                    waterRoot = new GameObject("Map Water").transform;
-                    waterRoot.SetParent(transform, false);
-                }
-                // The water shows only where the ground lies below it: from above the ground writes no depth, so a mask
-                // from the tile's terrain points fades it out over a metre of shore.
-                const int points = OmsiTerrain.Resolution;
-                var key = TileKey(tile.X, tile.Y);
-                terrains.TryGetValue(key, out var terrain);
-                var pixels = new Color32[points * points];
-                for (var row = 0; row < points; row++)
-                    for (var column = 0; column < points; column++)
-                    {
-                        var u = column / (float)(points - 1);
-                        var v = row / (float)(points - 1);
-                        var level = Mathf.Lerp(Mathf.Lerp(tile.Water[0], tile.Water[1], u), Mathf.Lerp(tile.Water[2], tile.Water[3], u), v);
-                        var depth = terrain != null ? level - terrain[column, row] : 1f;
-                        pixels[row * points + column] = new Color32(46, 97, 133, (byte)Mathf.RoundToInt(Mathf.Clamp01(depth + 0.5f) * 184f));
-                    }
-                var mask = new Texture2D(points, points, TextureFormat.RGBA32, false)
-                {
-                    wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear, name = "Water " + tile.X + ", " + tile.Y
-                };
-                mask.SetPixels32(pixels);
-                mask.Apply(false, true);
-                var material = new Material(splineShader) { renderQueue = AlphaSplineQueue + 10, name = mask.name };
-                material.SetTexture("_MainTex", mask);
-                material.SetFloat("_SourceBlend", (float)BlendMode.SrcAlpha);
-                material.SetFloat("_DestinationBlend", (float)BlendMode.OneMinusSrcAlpha);
-                material.SetFloat("_DepthWrite", 0f);
-                material.SetFloat("_UseAlpha", 1f);
-                // Corners (0, 0), (edge, 0), (0, edge), (edge, edge), as tile.map.water keeps them; the UVs meet the
-                // middles of the mask's edge texels, which lie on the terrain points.
-                var near = 0.5f / points;
-                var far = 1f - near;
-                var mesh = new Mesh { name = mask.name };
-                mesh.vertices = new[]
-                {
-                    new Vector3(0f, tile.Water[0], 0f), new Vector3(size, tile.Water[1], 0f), new Vector3(0f, tile.Water[2], size), new Vector3(size, tile.Water[3], size)
-                };
-                mesh.uv = new[] { new Vector2(near, near), new Vector2(far, near), new Vector2(near, far), new Vector2(far, far) };
-                mesh.triangles = new[] { 0, 2, 1, 1, 2, 3 };
-                mesh.RecalculateNormals();
-                mesh.RecalculateBounds();
-                waterResources.Add(mask);
-                waterResources.Add(material);
-                waterResources.Add(mesh);
-                var surface = new GameObject(mesh.name) { layer = GroundLayer };
-                surface.transform.SetParent(waterRoot, false);
-                surface.transform.localPosition = new Vector3((float)(tile.X * summary.TileSizeMeters - originX), 0f, (float)(tile.Y * summary.TileSizeMeters - originY));
-                surface.AddComponent<MeshFilter>().sharedMesh = mesh;
-                var renderer = surface.AddComponent<MeshRenderer>();
-                renderer.sharedMaterial = material;
-                renderer.shadowCastingMode = ShadowCastingMode.Off;
-                renderer.receiveShadows = false;
-                if (!waterSurfaces.TryGetValue(key, out var surfaces))
-                {
-                    surfaces = new List<GameObject>();
-                    waterSurfaces.Add(key, surfaces);
-                }
-                surfaces.Add(surface);
-                surface.SetActive(IsTileVisible(tile.X, tile.Y));
+                pendingWaterTiles.Clear();
+                pendingWaterTile = 0;
             }
+        }
+
+        private void BuildWaterTile(WaterTile tile)
+        {
+            var size = (float)waterTileSize;
+            if (waterRoot == null)
+            {
+                waterRoot = new GameObject("Map Water").transform;
+                waterRoot.SetParent(transform, false);
+            }
+            // The water shows only where the ground lies below it: from above the ground writes no depth, so a mask
+            // from the tile's terrain points fades it out over a metre of shore.
+            const int points = OmsiTerrain.Resolution;
+            var key = TileKey(tile.X, tile.Y);
+            terrains.TryGetValue(key, out var terrain);
+            var pixels = new Color32[points * points];
+            for (var row = 0; row < points; row++)
+                for (var column = 0; column < points; column++)
+                {
+                    var u = column / (float)(points - 1);
+                    var v = row / (float)(points - 1);
+                    var level = Mathf.Lerp(Mathf.Lerp(tile.Water[0], tile.Water[1], u), Mathf.Lerp(tile.Water[2], tile.Water[3], u), v);
+                    var depth = terrain != null ? level - terrain[column, row] : 1f;
+                    pixels[row * points + column] = new Color32(46, 97, 133, (byte)Mathf.RoundToInt(Mathf.Clamp01(depth + 0.5f) * 184f));
+                }
+            var mask = new Texture2D(points, points, TextureFormat.RGBA32, false)
+            {
+                wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear, name = "Water " + tile.X + ", " + tile.Y
+            };
+            mask.SetPixels32(pixels);
+            mask.Apply(false, true);
+            var material = new Material(splineShader) { renderQueue = AlphaSplineQueue + 10, name = mask.name };
+            material.SetTexture("_MainTex", mask);
+            material.SetFloat("_SourceBlend", (float)BlendMode.SrcAlpha);
+            material.SetFloat("_DestinationBlend", (float)BlendMode.OneMinusSrcAlpha);
+            material.SetFloat("_DepthWrite", 0f);
+            material.SetFloat("_UseAlpha", 1f);
+            // Corners (0, 0), (edge, 0), (0, edge), (edge, edge), as tile.map.water keeps them; the UVs meet the
+            // middles of the mask's edge texels, which lie on the terrain points.
+            var near = 0.5f / points;
+            var far = 1f - near;
+            var mesh = new Mesh { name = mask.name };
+            mesh.vertices = new[]
+            {
+                new Vector3(0f, tile.Water[0], 0f), new Vector3(size, tile.Water[1], 0f), new Vector3(0f, tile.Water[2], size), new Vector3(size, tile.Water[3], size)
+            };
+            mesh.uv = new[] { new Vector2(near, near), new Vector2(far, near), new Vector2(near, far), new Vector2(far, far) };
+            mesh.triangles = new[] { 0, 2, 1, 1, 2, 3 };
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            waterResources.Add(mask);
+            waterResources.Add(material);
+            waterResources.Add(mesh);
+            var surface = new GameObject(mesh.name) { layer = GroundLayer };
+            surface.transform.SetParent(waterRoot, false);
+            surface.transform.localPosition = new Vector3((float)(tile.X * waterTileSize - originX), 0f, (float)(tile.Y * waterTileSize - originY));
+            surface.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var renderer = surface.AddComponent<MeshRenderer>();
+            renderer.sharedMaterial = material;
+            renderer.shadowCastingMode = ShadowCastingMode.Off;
+            renderer.receiveShadows = false;
+            if (!waterSurfaces.TryGetValue(key, out var surfaces))
+            {
+                surfaces = new List<GameObject>();
+                waterSurfaces.Add(key, surfaces);
+            }
+            surfaces.Add(surface);
+            surface.SetActive(IsTileVisible(tile.X, tile.Y));
         }
 
         /// <summary>
@@ -2100,23 +2347,8 @@ namespace OmsiMapEditor.World
                     normals[index] = Vector3.up;
                 }
             }
-            var triangles = new int[(points - 1) * (points - 1) * 6];
-            var next = 0;
-            for (var row = 0; row + 1 < points; row++)
-            {
-                for (var column = 0; column + 1 < points; column++)
-                {
-                    var corner = row * points + column;
-                    triangles[next++] = corner;
-                    triangles[next++] = corner + points + 1;
-                    triangles[next++] = corner + 1;
-                    triangles[next++] = corner;
-                    triangles[next++] = corner + points;
-                    triangles[next++] = corner + points + 1;
-                }
-            }
             DropPlacedMesh(state.Key);
-            var mesh = new Mesh { name = "Moved picture " + state.X + ", " + state.Y, vertices = vertices, normals = normals, uv = uvs, triangles = triangles };
+            var mesh = new Mesh { name = "Moved picture " + state.X + ", " + state.Y, vertices = vertices, normals = normals, uv = uvs, triangles = TerrainTriangles61 };
             mesh.RecalculateBounds();
             imageryPlacedMeshes[state.Key] = mesh;
             surface.localPosition = Vector3.zero;
@@ -2333,6 +2565,30 @@ namespace OmsiMapEditor.World
         {
             if (texture.Image != null)
                 return Upload(texture.Image, null, TextureWrapMode.Repeat);
+            if (texture.Prepared != null)
+            {
+                var image = texture.Prepared;
+                var format = image.Comp == StbImageSharp.ColorComponents.RedGreenBlue ? TextureFormat.RGB24 : TextureFormat.RGBA32;
+                var prepared = new Texture2D(image.Width, image.Height, format, true)
+                {
+                    wrapMode = TextureWrapMode.Repeat,
+                    filterMode = FilterMode.Trilinear,
+                    anisoLevel = 4
+                };
+                prepared.SetPixelData(image.Data, 0);
+                if (image.Width % 4 == 0 && image.Height % 4 == 0)
+                {
+                    prepared.Apply(true, false);
+                    prepared.Compress(false);
+                    prepared.Apply(false, true);
+                }
+                else
+                {
+                    prepared.Apply(true, true);
+                }
+                owned.Add(prepared);
+                return prepared;
+            }
             if (texture.Encoded == null)
                 return Texture2D.grayTexture;
 
@@ -2369,7 +2625,7 @@ namespace OmsiMapEditor.World
         /// The terrain of a tile as a grid of 61 × 61 heights from the south-west corner, with the normals of its slopes;
         /// UV (0, 0) south-west, (1, 1) north-east, as for the flat tile.
         /// </summary>
-        private static Mesh CreateTerrainMesh(OmsiTerrain terrain, float size)
+        private static TerrainGeometry BuildTerrainGeometry(OmsiTerrain terrain, float size)
         {
             const int points = OmsiTerrain.Resolution;
             var step = size / (points - 1);
@@ -2391,10 +2647,23 @@ namespace OmsiMapEditor.World
                     normals[index] = new Vector3(-east / spanX, 1f, -north / spanZ).normalized;
                 }
             }
+            terrain.TryGetRange(out var minimum, out var maximum);
+            return new TerrainGeometry
+            {
+                Vertices = vertices, Normals = normals, Uvs = uvs,
+                Bounds = new Bounds(new Vector3(size * 0.5f, (minimum + maximum) * 0.5f, size * 0.5f),
+                    new Vector3(size, maximum - minimum, size))
+            };
+        }
+
+        private static readonly int[] TerrainTriangles61 = BuildTerrainTriangles();
+
+        private static int[] BuildTerrainTriangles()
+        {
+            const int points = OmsiTerrain.Resolution;
             var triangles = new int[(points - 1) * (points - 1) * 6];
             var next = 0;
             for (var row = 0; row + 1 < points; row++)
-            {
                 for (var column = 0; column + 1 < points; column++)
                 {
                     var corner = row * points + column;
@@ -2405,10 +2674,16 @@ namespace OmsiMapEditor.World
                     triangles[next++] = corner + points;
                     triangles[next++] = corner + points + 1;
                 }
-            }
-            var mesh = new Mesh { name = "Terrain tile", vertices = vertices, normals = normals, uv = uvs, triangles = triangles };
-            mesh.RecalculateBounds();
-            return mesh;
+            return triangles;
+        }
+
+        private static Mesh CreateTerrainMesh(TerrainGeometry geometry)
+        {
+            return new Mesh
+            {
+                name = "Terrain tile", vertices = geometry.Vertices, normals = geometry.Normals,
+                uv = geometry.Uvs, triangles = TerrainTriangles61, bounds = geometry.Bounds
+            };
         }
 
         /// <summary>A tile-sized quad from the south-west corner; UV (0, 0) south-west, (1, 1) north-east.</summary>
@@ -2427,18 +2702,15 @@ namespace OmsiMapEditor.World
         /// Creates a texture with mipmaps. OMSI images run from the top row down; Unity expects the bottom row first,
         /// so the rows are reversed and the top row ends up at the north side.
         /// </summary>
-        private Texture2D Upload(OmsiImage image, Dictionary<OmsiImage, Texture2D> shared, TextureWrapMode wrap)
+        private static PreparedGroundImage PrepareGroundImage(OmsiImage image)
         {
             if (image == null)
-                return Texture2D.whiteTexture;
-            if (shared != null && shared.TryGetValue(image, out var existing))
-                return existing;
-
-            TextureFormat format;
+                return null;
+            int channels;
             byte[] flipped;
             if (image.Channels == 1)
             {
-                format = TextureFormat.R8;
+                channels = 1;
                 var rowBytes = image.Width;
                 flipped = new byte[image.Pixels.Length];
                 for (var row = 0; row < image.Height; row++)
@@ -2452,7 +2724,7 @@ namespace OmsiMapEditor.World
 
                 if (opaque)
                 {
-                    format = TextureFormat.RGB24;
+                    channels = 3;
                     var width = image.Width;
                     flipped = new byte[width * image.Height * 3];
                     for (var row = 0; row < image.Height; row++)
@@ -2471,21 +2743,36 @@ namespace OmsiMapEditor.World
                 }
                 else
                 {
-                    format = TextureFormat.RGBA32;
+                    channels = 4;
                     var rowBytes = image.Width * 4;
                     flipped = new byte[image.Pixels.Length];
                     for (var row = 0; row < image.Height; row++)
                         Buffer.BlockCopy(image.Pixels, row * rowBytes, flipped, (image.Height - 1 - row) * rowBytes, rowBytes);
                 }
             }
+            return new PreparedGroundImage
+            {
+                Width = image.Width, Height = image.Height, Channels = channels,
+                Compress = image.Channels == 4, Pixels = flipped
+            };
+        }
+
+        private Texture2D Upload(PreparedGroundImage image, Dictionary<PreparedGroundImage, Texture2D> shared, TextureWrapMode wrap)
+        {
+            if (image == null)
+                return Texture2D.whiteTexture;
+            if (shared != null && shared.TryGetValue(image, out var existing))
+                return existing;
+
+            var format = image.Channels == 1 ? TextureFormat.R8 : image.Channels == 3 ? TextureFormat.RGB24 : TextureFormat.RGBA32;
             var texture = new Texture2D(image.Width, image.Height, format, true)
             {
                 wrapMode = wrap,
                 filterMode = FilterMode.Trilinear,
                 anisoLevel = 4
             };
-            texture.SetPixelData(flipped, 0);
-            if (image.Channels == 4 && image.Width % 4 == 0 && image.Height % 4 == 0)
+            texture.SetPixelData(image.Pixels, 0);
+            if (image.Compress && image.Width % 4 == 0 && image.Height % 4 == 0)
             {
                 texture.Apply(true, false);
                 texture.Compress(false);
@@ -2504,6 +2791,8 @@ namespace OmsiMapEditor.World
         private void OnDestroy()
         {
             Clear();
+            while (waterRetirements.Count > 0)
+                Destroy(waterRetirements.Dequeue());
         }
     }
 }
