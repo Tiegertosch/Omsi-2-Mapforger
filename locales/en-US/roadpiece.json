@@ -21,7 +21,6 @@
   "roadpiece.step.passes": "the road past road #{id} without a junction",
   "roadpiece.hint.longer": " Tip: build the main road with longer pieces (the Piece length field of the road tool); a junction piece needs about 35 m of one spline.",
 
-  "roadpiece.locked.markings": "Road markings are not available for junction pieces yet. Use a star junction (switch off Junction piece in the road tool) to mark one.",
   "roadpiece.locked.lanes": "Lanes and crossings are not available for junction pieces yet. Use a star junction (switch off Junction piece in the road tool) for them.",
   "roadpiece.locked.signals": "Traffic lights are not available for junction pieces yet. Use a star junction (switch off Junction piece in the road tool) for them.",
 

@@ -17,7 +17,6 @@
   "roadpiece.step.passes": "a estrada ao lado da estrada #{id} sem entroncamento",
   "roadpiece.hint.longer": " Dica: construa a estrada principal com peças mais compridas (o campo Comprimento da peça da ferramenta de estradas); uma peça de entroncamento precisa de cerca de 35 m de um spline.",
 
-  "roadpiece.locked.markings": "As marcações ainda não existem para as peças de entroncamento. Use um cruzamento em estrela (desligue Peça de entroncamento na ferramenta de estradas) para marcar um.",
   "roadpiece.locked.lanes": "As vias e as passadeiras ainda não existem para as peças de entroncamento. Use para isso um cruzamento em estrela (desligue Peça de entroncamento na ferramenta de estradas).",
   "roadpiece.locked.signals": "Os semáforos ainda não existem para as peças de entroncamento. Use para isso um cruzamento em estrela (desligue Peça de entroncamento na ferramenta de estradas).",
 

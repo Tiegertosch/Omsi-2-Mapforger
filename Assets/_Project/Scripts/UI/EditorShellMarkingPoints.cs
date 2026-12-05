@@ -22,7 +22,7 @@ namespace OmsiMapEditor.UI
 
         // The frame of the marked junction and the markings as the file holds them, with the points; the anchors, pieces and anchor
         // colours derive from them (or, while a point is dragged, from the set with the point moved).
-        private OmsiJunctionMarkingFrame markingFrame;
+        private IOmsiMarkingFrame markingFrame;
         private OmsiMarkingSet markingSet;
         private readonly List<MapCanvasElement.MarkingAnchorKind> markingAnchorKinds = new List<MapCanvasElement.MarkingAnchorKind>();
 
@@ -200,7 +200,7 @@ namespace OmsiMapEditor.UI
         private bool OnMarkingCarriageway(OmsiMarkingSnap snap)
         {
             var places = markingFrame.Places(snap.Arm);
-            if (places.Count == 0 || snap.Arm >= markingLayout.Arms.Count)
+            if (places.Count == 0 || (markingIsPiece ? snap.Arm >= markingFrame.ArmCount : snap.Arm >= markingLayout.Arms.Count))
                 return false;
             var least = double.MaxValue;
             var most = double.MinValue;
@@ -210,6 +210,14 @@ namespace OmsiMapEditor.UI
                 most = Math.Max(most, place.Lateral);
             }
             var reach = OmsiJunctionMarkings.LargestSnapMeters;
+            if (markingIsPiece)
+            {
+                // A piece: along the main road to the piece's ends, on the side arm from the mouth to its port.
+                var main = markingPieceModel.Layout.Frame;
+                var first = snap.Arm == 0 ? 0.0 : snap.Arm == 1 ? 0.0 : -reach;
+                var last = snap.Arm == 0 ? main.MouthStation : snap.Arm == 1 ? main.Length - main.MouthStation : markingPieceModel.Layout.Arm.Length;
+                return snap.Across >= least - reach && snap.Across <= most + reach && snap.Along >= first && snap.Along <= last;
+            }
             return snap.Across >= least - reach && snap.Across <= most + reach && snap.Along >= -markingLayout.Arms[snap.Arm].Mouth &&
                    snap.Along <= markingFrame.ArrowReach(snap.Arm);
         }
@@ -225,14 +233,33 @@ namespace OmsiMapEditor.UI
         {
             if (mapCanvas == null)
                 return;
-            if (snap == null || snap.SnappedTo == null || snap.SnappedTo == "anchor" || snap.Arm < 0 || snap.Arm >= markingLayout.Arms.Count)
+            if (snap == null || snap.SnappedTo == null || snap.SnappedTo == "anchor" || snap.Arm < 0 ||
+                snap.Arm >= (markingIsPiece ? markingFrame.ArmCount : markingLayout.Arms.Count))
             {
                 mapCanvas.SetMarkingSnapTarget(null, 0.0, 0.0);
                 return;
             }
-            var heading = markingLayout.Arms[snap.Arm].HeadingDegrees * Math.PI / 180.0;
+            // The guide runs one metre along the arm's way out: its heading at a star, the frame's own course at a piece (a bend turns it).
+            double directionX, directionY;
+            if (markingIsPiece)
+            {
+                if (!markingFrame.Place(snap.Arm, snap.Along, snap.Across, out var fromX, out var fromY, out _) ||
+                    !markingFrame.Place(snap.Arm, snap.Along + 1.0, snap.Across, out var toX, out var toY, out _))
+                {
+                    mapCanvas.SetMarkingSnapTarget(null, 0.0, 0.0);
+                    return;
+                }
+                directionX = toX - fromX;
+                directionY = toY - fromY;
+            }
+            else
+            {
+                var heading = markingLayout.Arms[snap.Arm].HeadingDegrees * Math.PI / 180.0;
+                directionX = Math.Sin(heading);
+                directionY = Math.Cos(heading);
+            }
             var target = ObjectToWorld(markingTile, markingJunction, snap.X, snap.Y);
-            var along = ObjectToWorld(markingTile, markingJunction, snap.X + Math.Sin(heading), snap.Y + Math.Cos(heading));
+            var along = ObjectToWorld(markingTile, markingJunction, snap.X + directionX, snap.Y + directionY);
             mapCanvas.SetMarkingSnapTarget(target, along.X - target.X, along.Y - target.Y);
         }
 

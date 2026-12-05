@@ -17,7 +17,6 @@
   "roadpiece.step.passes": "silnice kolem silnice #{id} bez křižovatky",
   "roadpiece.hint.longer": " Tip: postavte hlavní silnici z delších dílů (pole Délka kusu v nástroji silnic); díl křižovatky potřebuje asi 35 m jednoho splinu.",
 
-  "roadpiece.locked.markings": "Značení pro díly křižovatky zatím není. Použijte hvězdicovou křižovatku (vypněte Díl křižovatky v nástroji silnic), chcete-li ji označit.",
   "roadpiece.locked.lanes": "Pruhy a přechody pro díly křižovatky zatím nejsou. Použijte na ně hvězdicovou křižovatku (vypněte Díl křižovatky v nástroji silnic).",
   "roadpiece.locked.signals": "Semafory pro díly křižovatky zatím nejsou. Použijte na ně hvězdicovou křižovatku (vypněte Díl křižovatky v nástroji silnic).",
 

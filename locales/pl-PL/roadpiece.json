@@ -17,7 +17,6 @@
   "roadpiece.step.passes": "droga obok drogi #{id} bez skrzyżowania",
   "roadpiece.hint.longer": " Wskazówka: zbuduj drogę główną z dłuższych odcinków (pole Długość elementu w narzędziu dróg); element skrzyżowania potrzebuje około 35 m jednego splajnu.",
 
-  "roadpiece.locked.markings": "Oznakowania nie ma jeszcze dla elementów skrzyżowania. Użyj skrzyżowania gwiaździstego (wyłącz Element skrzyżowania w narzędziu dróg), aby je oznakować.",
   "roadpiece.locked.lanes": "Pasów i przejść nie ma jeszcze dla elementów skrzyżowania. Użyj do tego skrzyżowania gwiaździstego (wyłącz Element skrzyżowania w narzędziu dróg).",
   "roadpiece.locked.signals": "Sygnalizacji nie ma jeszcze dla elementów skrzyżowania. Użyj do tego skrzyżowania gwiaździstego (wyłącz Element skrzyżowania w narzędziu dróg).",
 

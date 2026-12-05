@@ -17,7 +17,6 @@
   "roadpiece.step.passes": "die Straße an Straße #{id} vorbei ohne Kreuzung",
   "roadpiece.hint.longer": " Tipp: Baue die Hauptstraße mit längeren Stücken (Feld Stücklänge im Straßenwerkzeug); ein Einmündungsstück braucht etwa 35 m eines Splines.",
 
-  "roadpiece.locked.markings": "Markierungen gibt es für Einmündungsstücke noch nicht. Nimm eine Sternkreuzung (Einmündungsstück im Straßenwerkzeug ausschalten), um sie zu markieren.",
   "roadpiece.locked.lanes": "Fahrstreifen und Überwege gibt es für Einmündungsstücke noch nicht. Nimm dafür eine Sternkreuzung (Einmündungsstück im Straßenwerkzeug ausschalten).",
   "roadpiece.locked.signals": "Ampeln gibt es für Einmündungsstücke noch nicht. Nimm dafür eine Sternkreuzung (Einmündungsstück im Straßenwerkzeug ausschalten).",
 

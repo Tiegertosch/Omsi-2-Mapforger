@@ -352,16 +352,15 @@ namespace OmsiMapEditor.UI
         }
 
         /// <summary>
-        /// What a tool that works on junctions the editor made says when started on a road piece or clicked on one: the piece has no road
-        /// markings, lanes, crossings or traffic lights yet (step 8 keeps them out, so none is lost when the piece is made again).
+        /// What a tool that works on junctions the editor made says when started on a road piece or clicked on one: the piece has no lanes,
+        /// crossings or traffic lights yet (step 8 keeps them out, so none is lost when the piece is made again). Road markings work on a
+        /// piece since stage E8 of its details.
         /// </summary>
         private bool SayPieceLocked(OmsiObjectRecord record, string tool)
         {
             if (record == null || !IsRoadPiece(record))
                 return false;
-            if (tool == "markings")
-                SetStatusT("roadpiece.locked.markings");
-            else if (tool == "lanes")
+            if (tool == "lanes")
                 SetStatusT("roadpiece.locked.lanes");
             else
                 SetStatusT("roadpiece.locked.signals");

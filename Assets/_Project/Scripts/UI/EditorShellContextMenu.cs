@@ -309,6 +309,7 @@ namespace OmsiMapEditor.UI
                 IsEntryPoint = entryPoint != null,
                 IsBusStop = !EditingVariant && session != null && session.IsBusStop(currentSummary, holdingTile, item),
                 IsMadeJunction = MadeJunction(item.AssetPath) != null,
+                IsRoadPiece = IsRoadPiece(item),
                 HasPriorityArms = scenery != null && OmsiJunctionPriorities.Arms(scenery, item.Rules).Count > 0,
                 // The traffic lights tool takes an object with two arms or more (TargetSignalJunction).
                 // (a road piece has no traffic lights yet: they would be lost when it is made again, ADR 106, M1 step 8)

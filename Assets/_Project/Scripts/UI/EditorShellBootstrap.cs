@@ -1401,9 +1401,15 @@ namespace OmsiMapEditor.UI
                 RunElementArguments(args);
 
             // -markings show|<from-to:style,...> opens the markings tool on the selected junction and draws the lines (ADR 044).
+            // -markingGiveWay line|teeth|both, -markingRed on|off and -markingCutEdge on|off set the choices of Auto at a road piece before it runs.
             var markingArgument = Argument("-markings", 1);
             if (markingArgument != null)
+            {
+                markingAutoGiveWay = Enum.TryParse(Argument("-markingGiveWay", 1), true, out OmsiGiveWayMarking giveWayChoice) ? giveWayChoice : (OmsiGiveWayMarking?)null;
+                markingAutoRed = Argument("-markingRed", 1) is string redChoice ? string.Equals(redChoice, "on", StringComparison.OrdinalIgnoreCase) : (bool?)null;
+                markingAutoCut = Argument("-markingCutEdge", 1) is string cutChoice ? string.Equals(cutChoice, "on", StringComparison.OrdinalIgnoreCase) : (bool?)null;
                 RunMarkingArgument(markingArgument);
+            }
             // -markingClick weltX weltY [shift] and -markingDrag pN weltX weltY [shift] [cancel] click and drag in the markings tool (free points).
             if (Array.IndexOf(args, "-markingClick") >= 0 || Array.IndexOf(args, "-markingDrag") >= 0 || Array.IndexOf(args, "-markingHover") >= 0 || Array.IndexOf(args, "-markingUndo") >= 0)
                 RunMarkingClickArguments(args);

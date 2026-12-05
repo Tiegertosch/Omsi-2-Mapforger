@@ -17,7 +17,6 @@
   "roadpiece.step.passes": "la route le long de la route #{id} sans jonction",
   "roadpiece.hint.longer": " Conseil : construisez la route principale avec des pièces plus longues (champ Longueur de la pièce de l'outil route) ; une pièce de jonction demande environ 35 m d'un spline.",
 
-  "roadpiece.locked.markings": "Les marquages n'existent pas encore pour les pièces de jonction. Utilisez un carrefour en étoile (désactivez Pièce de jonction dans l'outil route) pour en marquer un.",
   "roadpiece.locked.lanes": "Les voies et les passages n'existent pas encore pour les pièces de jonction. Utilisez pour cela un carrefour en étoile (désactivez Pièce de jonction dans l'outil route).",
   "roadpiece.locked.signals": "Les feux n'existent pas encore pour les pièces de jonction. Utilisez pour cela un carrefour en étoile (désactivez Pièce de jonction dans l'outil route).",
 

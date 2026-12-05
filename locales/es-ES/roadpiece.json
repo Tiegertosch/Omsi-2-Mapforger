@@ -17,7 +17,6 @@
   "roadpiece.step.passes": "la vía junto a la vía #{id} sin cruce",
   "roadpiece.hint.longer": " Consejo: construya la vía principal con piezas más largas (el campo Longitud de la pieza de la herramienta de vías); una pieza de cruce necesita unos 35 m de un spline.",
 
-  "roadpiece.locked.markings": "Las marcas viales aún no existen para las piezas de cruce. Use un cruce en estrella (desactive Pieza de cruce en la herramienta de vías) para marcarlo.",
   "roadpiece.locked.lanes": "Los carriles y los pasos aún no existen para las piezas de cruce. Use para ello un cruce en estrella (desactive Pieza de cruce en la herramienta de vías).",
   "roadpiece.locked.signals": "Los semáforos aún no existen para las piezas de cruce. Use para ello un cruce en estrella (desactive Pieza de cruce en la herramienta de vías).",
 

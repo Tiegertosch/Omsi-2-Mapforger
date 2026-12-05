@@ -698,12 +698,82 @@ namespace OmsiMapEditor.Tests
             Assert.Throws<ArgumentNullException>(() => OmsiRoadPieceMarkings.Suggest(null, current));
         }
 
+        // ---- What the panel starts with ----
+
+        [Test]
+        public void ARedCycleCrossingSetEarlierPresetsTheSwitchSoAutoKeepsIt()
+        {
+            var definition = Piece(10, 90, 40, OmsiRoadPieceSide.Right, 90);
+            var model = Build(CycleStreet, NarrowSide, definition, Spline(100));
+            var red = OmsiRoadPieceMarkings.Suggest(model, null, new OmsiPieceMarkingOptions { RedCycleCrossing = true });
+            var white = OmsiRoadPieceMarkings.Suggest(model, null, new OmsiPieceMarkingOptions());
+
+            Assert.IsTrue(OmsiRoadPieceMarkings.DefaultOptions(model, red.Markings).RedCycleCrossing);
+            Assert.IsFalse(OmsiRoadPieceMarkings.DefaultOptions(model, white.Markings).RedCycleCrossing);
+            Assert.IsFalse(OmsiRoadPieceMarkings.DefaultOptions(model, null).RedCycleCrossing);
+
+            // Auto with the preset switch leaves the red area as it is, and one that lies elsewhere does not turn the switch on.
+            var again = OmsiRoadPieceMarkings.Suggest(model, red.Markings, OmsiRoadPieceMarkings.DefaultOptions(model, red.Markings));
+            Assert.AreEqual(1, again.Markings.Areas.Count(area => area.Fill == OmsiMarkingFill.Red));
+            Assert.AreEqual(0, again.RemovedAreas);
+            var elsewhere = white.Markings.Copy();
+            var patch = new OmsiMarkingArea { Fill = OmsiMarkingFill.Red };
+            patch.Corners.AddRange(new[] { "0.0.1", "0.0.2", "1.0.2" });
+            elsewhere.Areas.Add(patch);
+            Assert.IsFalse(OmsiRoadPieceMarkings.DefaultOptions(model, elsewhere).RedCycleCrossing);
+        }
+
+        [Test]
+        public void TheEdgeLineSwitchStartsFromTheStoredChoiceAndNeverIsUnset()
+        {
+            var lined = Piece(0, 80, 40, OmsiRoadPieceSide.Right, 90);
+            var model = Build(LinedStreet, NarrowSide, lined, Spline(100));
+            Assert.IsTrue(OmsiRoadPieceMarkings.HasProfileEdgeLine(model));
+
+            // Never marked: cut where the profile has an edge line of its own.
+            var fresh = OmsiRoadPieceMarkings.DefaultOptions(model, null);
+            Assert.IsTrue(fresh.CutEdgeLine.HasValue);
+            Assert.IsTrue(fresh.CutEdgeLine.Value);
+            Assert.IsTrue(OmsiRoadPieceMarkings.DefaultOptions(model, new OmsiMarkingSet()).CutEdgeLine.Value);
+
+            // Marked with the line kept: it stays kept.
+            var kept = OmsiRoadPieceMarkings.Suggest(model, null, new OmsiPieceMarkingOptions { CutEdgeLine = false });
+            var keptModel = BuildWith(LinedStreet, NarrowSide, lined, Spline(100), kept);
+            var keptOptions = OmsiRoadPieceMarkings.DefaultOptions(keptModel, kept.Markings);
+            Assert.IsTrue(keptOptions.CutEdgeLine.HasValue);
+            Assert.IsFalse(keptOptions.CutEdgeLine.Value);
+
+            // Marked with the line cut: it stays cut, with or without lines left.
+            var cut = OmsiRoadPieceMarkings.Suggest(model, null, new OmsiPieceMarkingOptions { CutEdgeLine = true });
+            var cutModel = BuildWith(LinedStreet, NarrowSide, lined, Spline(100), cut);
+            Assert.IsTrue(OmsiRoadPieceMarkings.DefaultOptions(cutModel, cut.Markings).CutEdgeLine.Value);
+            Assert.IsTrue(OmsiRoadPieceMarkings.DefaultOptions(cutModel, null).CutEdgeLine.Value);
+
+            // The option the panel hands back is what the build uses: a kept line stays kept through Auto.
+            var again = OmsiRoadPieceMarkings.Suggest(keptModel, kept.Markings, keptOptions);
+            Assert.IsFalse(again.CutEdgeLine);
+            Assert.IsEmpty(Lines(again, OmsiMarkingStyle.BrokenEdgeLine));
+        }
+
+        [Test]
+        public void AProfileWithoutAnEdgeLineOfItsOwnStartsWithTheEdgeLineKept()
+        {
+            var model = Build(Street, NarrowSide, Piece(10, 90, 40, OmsiRoadPieceSide.Right, 90), Spline(100));
+            Assert.IsFalse(OmsiRoadPieceMarkings.HasProfileEdgeLine(model));
+            var options = OmsiRoadPieceMarkings.DefaultOptions(model, null, OmsiGiveWayMarking.Both);
+            Assert.AreEqual(OmsiGiveWayMarking.Both, options.GiveWay);
+            Assert.IsTrue(options.CutEdgeLine.HasValue);
+            Assert.IsFalse(options.CutEdgeLine.Value);
+        }
+
         [Test]
         public void AutoNeedsABuiltPiece()
         {
             var model = OmsiRoadPieceGenerator.Build(Piece(10, 90, 40, OmsiRoadPieceSide.Right, 90), Sli(Street), Sli(NarrowSide), Spline(100));
             model.Errors.Add("broken");
             Assert.Throws<ArgumentException>(() => OmsiRoadPieceMarkings.Suggest(model, null));
+            Assert.Throws<ArgumentException>(() => OmsiRoadPieceMarkings.DefaultOptions(model, null));
+            Assert.Throws<ArgumentNullException>(() => OmsiRoadPieceMarkings.DefaultOptions(null, null));
         }
     }
 }

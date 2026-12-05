@@ -76,6 +76,9 @@ namespace OmsiMapEditor.OMSI
         /// <summary>The warning when neither arm 0 nor arm 1 has an anchor for the broken edge line; the profile's edge line is kept then.</summary>
         public const string NoEdgeAnchorWarning = "The main road has no anchor at its edge on the mouth's side; no broken edge line is suggested.";
 
+        /// <summary>The warning when the side road has no lane coming into the main road, so no give-way line is suggested.</summary>
+        public const string NoGiveWayLaneWarning = "The side road has no lane coming into the main road; no give-way line is suggested.";
+
         /// <summary>The warning when the cycle path's corners on arm 0 and arm 1 do not pair up, so no cycle crossing is suggested.</summary>
         public const string UnmatchedCycleCrossingWarning =
             "The cycle path's edges across the mouth could not be matched on both sides; no cycle crossing is suggested.";
@@ -140,6 +143,50 @@ namespace OmsiMapEditor.OMSI
             return result;
         }
 
+        /// <summary>
+        /// The choices "Auto markings" starts with for a piece as it is built and marked now (the editor's panel shows them and passes them
+        /// back): the give-way marking as given; red cycle crossings on when the piece has a red area on the corners of a cycle crossing
+        /// (so Auto does not take a red crossing set by hand away); the edge line cut as the piece stores it
+        /// (<see cref="OmsiRoadPieceMouth.CutsEdgeLine"/>), or, for a piece without markings, wherever the main profile draws an edge line of
+        /// its own. The edge line choice is never null, so a panel's switch is what the build uses.
+        /// </summary>
+        /// <param name="model">The piece as built; it must have a marking frame (<see cref="OmsiRoadPieceMarkingFrame.Of"/>).</param>
+        /// <param name="current">The piece's markings now; null for none. Not changed.</param>
+        /// <param name="giveWay">The give-way marking to start with.</param>
+        /// <exception cref="ArgumentException">The piece was not built.</exception>
+        public static OmsiPieceMarkingOptions DefaultOptions(OmsiRoadPieceModel model, OmsiMarkingSet current, OmsiGiveWayMarking giveWay = OmsiGiveWayMarking.Line)
+        {
+            if (model == null)
+                throw new ArgumentNullException(nameof(model));
+            var frame = OmsiRoadPieceMarkingFrame.Of(model);
+            if (frame == null)
+                throw new ArgumentException("The piece was not built, so it has no anchors to suggest markings at.", nameof(model));
+            var options = new OmsiPieceMarkingOptions { GiveWay = giveWay };
+            var hasLines = current != null && current.Lines.Count > 0;
+            // The token is not written when false, so a piece that was never marked cannot be told from one that keeps its line; one with
+            // markings has been through the choice already.
+            options.CutEdgeLine = model.Mouth.CutsEdgeLine || !hasLines && HasProfileEdgeLine(model);
+            if (current != null && current.Areas.Count > 0 && model.Layout.Crossing == null)
+            {
+                var sigma = model.Mouth.Side == OmsiRoadPieceSide.Right ? 1.0 : -1.0;
+                foreach (var band in CycleCrossings(new List<OmsiMarkingAnchor>(frame.ArmAnchors), sigma, new List<string>()))
+                {
+                    var corners = new[] { band[0].Key, band[1].Key, band[3].Key, band[2].Key };
+                    if (current.Areas.Exists(area => area.Fill == OmsiMarkingFill.Red && SameCorners(area.Corners, corners)))
+                        options.RedCycleCrossing = true;
+                }
+            }
+            return options;
+        }
+
+        /// <summary>True when the main profile draws an edge line of its own on the mouth's side, which a piece can cut (<see cref="OmsiRoadPieceMouth.CutsEdgeLine"/>).</summary>
+        public static bool HasProfileEdgeLine(OmsiRoadPieceModel model)
+        {
+            if (model == null)
+                throw new ArgumentNullException(nameof(model));
+            return model.MainShown != null && model.Mouth != null && EdgeLineStrips(model.MainShown, model.MainLayers, model.Mouth.Side).Count > 0;
+        }
+
         /// <summary>The give-way line, the shark teeth or both across the side road's lanes coming in, on its give-way row.</summary>
         private static void AddGiveWay(OmsiRoadPieceModel model, List<OmsiMarkingAnchor> anchors, OmsiGiveWayMarking giveWay, List<OmsiMarkingLine> lines,
             List<string> warnings)
@@ -148,7 +195,7 @@ namespace OmsiMapEditor.OMSI
             var across = OmsiJunctionMarkings.Inbound(model.SideShown, row);
             if (across == null)
             {
-                warnings.Add("The side road has no lane coming into the main road; no give-way line is suggested.");
+                warnings.Add(NoGiveWayLaneWarning);
                 return;
             }
             if (giveWay != OmsiGiveWayMarking.Teeth)

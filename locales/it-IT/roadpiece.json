@@ -17,7 +17,6 @@
   "roadpiece.step.passes": "la strada oltre la strada #{id} senza innesto",
   "roadpiece.hint.longer": " Suggerimento: costruisca la strada principale con pezzi più lunghi (il campo Lunghezza pezzo dello strumento strade); un pezzo di innesto richiede circa 35 m di uno spline.",
 
-  "roadpiece.locked.markings": "I segnali stradali non esistono ancora per i pezzi di innesto. Usi un incrocio a stella (disattivi Pezzo di innesto nello strumento strade) per segnarne uno.",
   "roadpiece.locked.lanes": "Corsie e attraversamenti non esistono ancora per i pezzi di innesto. Usi per questo un incrocio a stella (disattivi Pezzo di innesto nello strumento strade).",
   "roadpiece.locked.signals": "I semafori non esistono ancora per i pezzi di innesto. Usi per questo un incrocio a stella (disattivi Pezzo di innesto nello strumento strade).",
 
