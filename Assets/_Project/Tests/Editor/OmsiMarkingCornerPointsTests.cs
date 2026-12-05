@@ -142,9 +142,10 @@ namespace OmsiMapEditor.Tests
             var model = Build(side == OmsiRoadPieceSide.Right ? VergeRight : VergeLeft, Side, angle, side, radius);
             var frame = FrameOf(model);
             var sigma = side == OmsiRoadPieceSide.Right ? 1.0 : -1.0;
-            // As at #926: the main arm's outermost place lies at the kerb behind the verge, 2.5 m beyond the asphalt's edge at 2.25 m.
+            // As at #926: the main arm's edge on the mouth's side lies on the asphalt's edge at 2.25 m, not at the kerb behind the verge
+            // 2.5 m beyond it (decisions after the hand test E7/E8); the band where points may lie still reaches that kerb.
             var places = frame.Places(1);
-            Assert.AreEqual(sigma * 4.75, sigma > 0.0 ? places.Last().Lateral : places.First().Lateral, Centimetre);
+            Assert.AreEqual(sigma * 2.25, sigma > 0.0 ? places.Last().Lateral : places.First().Lateral, Centimetre);
             Assert.AreEqual(2, model.Layout.Corners.Count);
 
             var checkedPoints = 0;
@@ -226,19 +227,19 @@ namespace OmsiMapEditor.Tests
 
         [TestCase(OmsiRoadPieceSide.Right, 107.0)]
         [TestCase(OmsiRoadPieceSide.Left, 79.0)]
-        public void APointSnapsOntoTheAsphaltsEdgeBeforeTheVergeInMetres(OmsiRoadPieceSide side, double angle)
+        public void APointSnapsOntoTheAsphaltsEdgeBeforeTheVerge(OmsiRoadPieceSide side, double angle)
         {
             var model = Build(side == OmsiRoadPieceSide.Right ? VergeRight : VergeLeft, Side, angle, side);
             var frame = FrameOf(model);
             var sigma = side == OmsiRoadPieceSide.Right ? 1.0 : -1.0;
             var curve = model.Layout.Frame;
 
-            // Before the mouth, 0.3 m out on the verge: no place lies within reach (the kerb's at 4.75 m), so the asphalt's edge takes it.
+            // Before the mouth, 0.3 m out on the verge: the main arm's edge, which lies on the asphalt's edge, takes it.
             curve.ToLocal(5.0, sigma * 2.55, out var x, out var y);
             var snap = OmsiJunctionMarkings.Snap(frame, null, x, y, false, Reach);
             Assert.IsTrue(snap.Valid);
             Assert.AreEqual("edge", snap.SnappedTo);
-            Assert.IsNull(snap.SnapPlace);
+            Assert.AreEqual(sigma > 0.0 ? "edgeL0" : "edgeR0", snap.SnapPlace, "arm 0 runs against s, so the mouth's side is its left on the right");
             Assert.AreEqual(0, snap.Arm);
             curve.ToCurve(snap.X, snap.Y, out var s, out var t);
             Assert.AreEqual(sigma * 2.25, t, 1e-6);
@@ -249,7 +250,7 @@ namespace OmsiMapEditor.Tests
             Assert.AreEqual(1.0, Math.Abs(directionY), 1e-6);
             Assert.AreEqual(0.0, directionX, 1e-6);
 
-            // Stored as a free point in metres, it comes back where it snapped.
+            // Stored as a point on that place, it comes back where it snapped.
             var point = new OmsiMarkingPoint { Key = "p0", Arm = snap.Arm, Along = snap.Along, Across = snap.Across, SnapPlace = snap.SnapPlace };
             var placed = OmsiJunctionMarkings.PointAnchors(frame, new[] { point }).Single();
             Assert.AreEqual(snap.X, placed.X, 1e-6);

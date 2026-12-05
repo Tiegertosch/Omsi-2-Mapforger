@@ -174,7 +174,8 @@ namespace OmsiMapEditor.OMSI
             var sideHalfCant = sideProfile.HalfCantWidth ?? OmsiSplineRecord.DefaultHalfCantWidth;
             // The layout takes a layer's height across it as the strips draw it (a crossing's sloped sidewalk, ADR 106 M1.9), as the model does.
             var mainShown = mainSpline.IsMirrored ? mainProfile.Mirrored() : mainProfile;
-            var mainOwners = Builder.Owners(mainShown, mainLayers);
+            var mainOwners = Builder.SurfaceOwners(mainShown, mainLayers, Builder.Owners(mainShown, mainLayers),
+                definition.Mouths.Count > 0 ? definition.Mouths[0] : null);
             var layout = OmsiRoadPieceLayout.Build(definition, mainLayers, sideLayers, mainSpline, sideSpline, mainHalfCant, sideHalfCant,
                 (layer, t) => Builder.ProfileHeightOf(mainShown, mainOwners, layer, t));
             model.Layout = layout;
@@ -321,9 +322,13 @@ namespace OmsiMapEditor.OMSI
                 chain = mainSpline.ChainOffset ?? 0.0;
                 mainOwners = Owners(mainShown, mainLayers);
                 sideOwners = Owners(sideShown, sideLayers);
+                mainSurfaceOwners = SurfaceOwners(mainShown, mainLayers, mainOwners, mouth);
             }
 
             private readonly int[] mainOwners, sideOwners;
+
+            /// <summary>The main strips' owners for the heights of the layers (<see cref="SurfaceOwners"/>).</summary>
+            private readonly int[] mainSurfaceOwners;
             private readonly Func<string, byte[]> readTexture;
 
             private List<OmsiCrossSectionLayer> MouthSide => mouth.Side == OmsiRoadPieceSide.Right ? mainLayers.RightSide : mainLayers.LeftSide;
@@ -361,24 +366,30 @@ namespace OmsiMapEditor.OMSI
                         through.Add(strip);
                 // With edgeline=cut the profile's own edge line on the mouth's side stops where the corners leave the carriageway, so a
                 // broken edge line can run across the mouth instead (ADR 106, markings at road pieces, E7).
+                var cutEdgeLine = mouth.CutsEdgeLine == true;
+                var edgeLineStrips = OmsiRoadPieceMarkings.EdgeLineStrips(mainShown, mainLayers, mouth.Side);
                 var edgeLines = new HashSet<int>();
-                if (mouth.CutsEdgeLine == true)
-                    foreach (var strip in OmsiRoadPieceMarkings.EdgeLineStrips(mainShown, mainLayers, mouth.Side))
+                if (cutEdgeLine)
+                    foreach (var strip in edgeLineStrips)
                         if (through.Remove(strip))
                             edgeLines.Add(strip);
                 Spline(0.0, length, through);
+                double upStation = frame.MouthStation, downStation = frame.MouthStation;
+                foreach (var corner in layout.Corners)
+                    if (corner.Upstream)
+                        upStation = Math.Max(0.0, Math.Min(length, corner.MainStation));
+                    else
+                        downStation = Math.Max(0.0, Math.Min(length, corner.MainStation));
                 if (edgeLines.Count > 0)
                 {
-                    double upStation = frame.MouthStation, downStation = frame.MouthStation;
-                    foreach (var corner in layout.Corners)
-                        if (corner.Upstream)
-                            upStation = Math.Max(0.0, Math.Min(length, corner.MainStation));
-                        else
-                            downStation = Math.Max(0.0, Math.Min(length, corner.MainStation));
                     Spline(0.0, upStation, edgeLines);
                     Spline(downStation, length, edgeLines);
                 }
 
+                // An edge line whose middle lies on the carriageway's edge belongs to the layer beside it (a verge or shoulder at carriageway
+                // height before a cycle path), which ends at the corners. The line does not: it runs across the mouth on the main road's
+                // surface, or with edgeline=cut stops at the corners (ADR 106, decisions after the hand test E7/E8).
+                var besideEdgeLines = new HashSet<int>();
                 foreach (var layer in MouthSide)
                 {
                     var strips = new HashSet<int>();
@@ -387,7 +398,13 @@ namespace OmsiMapEditor.OMSI
                             strips.Add(strip);
                     var shapes = layout.Shapes.FindAll(shape => shape.Role == OmsiRoadPieceShapeRole.MainLayer && shape.LayerIndex == layer.Index &&
                                                                 shape.Part != OmsiRoadPieceShapePart.SetbackGap);
-                    if (shapes.Exists(shape => shape.Part == OmsiRoadPieceShapePart.Whole))
+                    var whole = shapes.Exists(shape => shape.Part == OmsiRoadPieceShapePart.Whole);
+                    // A layer drawn whole draws its edge line whole as before, unless it is cut.
+                    if (!whole || cutEdgeLine)
+                        foreach (var strip in edgeLineStrips)
+                            if (strips.Remove(strip))
+                                besideEdgeLines.Add(strip);
+                    if (whole)
                     {
                         Spline(0.0, length, strips);
                         continue;
@@ -410,6 +427,13 @@ namespace OmsiMapEditor.OMSI
                     Spline(0.0, upCut, strips);
                     Spline(downCut, length, strips);
                 }
+                if (cutEdgeLine)
+                {
+                    Spline(0.0, upStation, besideEdgeLines);
+                    Spline(downStation, length, besideEdgeLines);
+                }
+                else
+                    Spline(0.0, length, besideEdgeLines);
                 foreach (var shape in layout.Shapes)
                     if (shape.Part == OmsiRoadPieceShapePart.SetbackGap)
                     {
@@ -432,7 +456,28 @@ namespace OmsiMapEditor.OMSI
             /// </summary>
             private double ProfileHeight(OmsiCrossSectionLayer layer, double t)
             {
-                return ProfileHeightOf(mainShown, mainOwners, layer, t);
+                return ProfileHeightOf(mainShown, mainSurfaceOwners, layer, t);
+            }
+
+            /// <summary>
+            /// The strips' owners (<see cref="Owners"/>) as the heights of the layers take them: without the edge line on the mouth's side
+            /// where it belongs to a layer beside the carriageway (a verge or shoulder before a cycle path). The line lies on the surface,
+            /// it is not the surface: counted, it would lift that layer's corner 2 cm to its own height, where the line now runs across
+            /// the mouth (ADR 106, decisions after the hand test E7/E8). <paramref name="owners"/> itself when nothing is left out.
+            /// </summary>
+            internal static int[] SurfaceOwners(OmsiSplineProfile shown, OmsiCrossSectionLayers layers, int[] owners, OmsiRoadPieceMouth mouth)
+            {
+                if (mouth == null || layers == null)
+                    return owners;
+                var side = mouth.Side == OmsiRoadPieceSide.Right ? layers.RightSide : layers.LeftSide;
+                int[] result = null;
+                foreach (var strip in OmsiRoadPieceMarkings.EdgeLineStrips(shown, layers, mouth.Side))
+                    if (owners[strip] >= 0 && side.Exists(layer => layer.Index == owners[strip]))
+                    {
+                        result = result ?? (int[])owners.Clone();
+                        result[strip] = -1;
+                    }
+                return result ?? owners;
             }
 
             /// <summary>The same for a profile as the spline shows it and its strips' owners (<see cref="Owners"/>).</summary>

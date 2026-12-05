@@ -637,6 +637,7 @@ namespace OmsiMapEditor.OMSI
             mainMost = mainPlaces.Count > 0 ? mainPlaces[mainPlaces.Count - 1].Key : mainSections.RoadRight;
             sideLeast = sidePlaces.Count > 0 ? sidePlaces[0].Key : -sideSections.RoadLeft;
             sideMost = sidePlaces.Count > 0 ? sidePlaces[sidePlaces.Count - 1].Key : sideSections.RoadRight;
+            EdgeOnAsphalt(mainPlaces, sigma, roadEdge);
             MakeMouthOutline();
             MakeAnchors();
         }
@@ -698,6 +699,24 @@ namespace OmsiMapEditor.OMSI
                 places.Add(new KeyValuePair<double, string>(line, "line"));
             places.Sort((first, second) => first.Key.CompareTo(second.Key));
             return places;
+        }
+
+        /// <summary>
+        /// Moves the main road's edge on the mouth's side (its outermost place, an "edge") in to the asphalt's edge
+        /// <paramref name="roadEdge"/> where a verge, shoulder or cycle path at carriageway height lies beyond it, which the profile's
+        /// sections count as road: the broken edge line and lines drawn to that edge belong on the asphalt's edge. Only where no other place
+        /// lies at or beyond the asphalt's edge, so the places keep their number and order and the anchors their keys; otherwise the places
+        /// stay as they are. The free points' reach (<c>mainLeast</c>, <c>mainMost</c>) is not changed.
+        /// </summary>
+        internal static void EdgeOnAsphalt(List<KeyValuePair<double, string>> places, double sigma, double roadEdge)
+        {
+            if (places.Count < 2)
+                return;
+            var outer = sigma > 0.0 ? places.Count - 1 : 0;
+            var inner = sigma > 0.0 ? outer - 1 : 1;
+            if (places[outer].Value != "edge" || sigma * places[outer].Key <= roadEdge + SamePlace || sigma * places[inner].Key >= roadEdge - SamePlace)
+                return;
+            places[outer] = new KeyValuePair<double, string>(sigma * roadEdge, "edge");
         }
 
         /// <summary>The places of an arm in its own lateral, left to right: the main road's turned round for arm 0.</summary>

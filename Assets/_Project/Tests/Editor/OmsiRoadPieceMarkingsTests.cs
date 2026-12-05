@@ -734,9 +734,13 @@ namespace OmsiMapEditor.Tests
             // One hash over all files of each piece as revision 742d1e5 wrote them, before road pieces had markings. Except "crossing":
             // its mouth, in a bend, is now cut along the curve where the sidewalk crosses it, which closes the lens it left open there
             // (TheMouthMeetsTheLayersAcrossItAlongTheBend); 742d1e5 wrote 7d01f51d2077093bc3e025bf8eadd558990981185045135217c6b175da2a835c.
+            // And except "a1right": the road builder's edge line on the mouth's side lies on the edge of the shoulder before the cycle path
+            // and ended with it at the corners; it now runs across the mouth (BesideACyclePathTheEdgeLineRunsAcrossTheMouthUnlessItIsCut),
+            // and it no longer lifts the shoulder's corner 2 cm to its own height there (4 vertices of the asphalt, only their height).
+            // Only those two meshes changed; 742d1e5 wrote 38dd28f41440f5ffff9007b21924fbd8e0ce768db954b2f63b9b034c09e24ebc.
             var expected = new Dictionary<string, string>
             {
-                ["a1right"] = "38dd28f41440f5ffff9007b21924fbd8e0ce768db954b2f63b9b034c09e24ebc",
+                ["a1right"] = "8ce4ff27e5aa46a37205e729a9f70fa66207703c0f970c417e8e179b8bf0301c",
                 ["a1left"] = "8778e85f446eed1f07c7106afc85698673ce6b84b57a8a0904bb13ec2217451c",
                 ["a2"] = "ec9c671bac7f976d068a71a06cba799ac0877846614b9436c122b5ba4af0d988",
                 ["a3left"] = "0f41225be2f4b8b66c5b0e074751ed77db175f344b690d7531bbecfee99c48fa",

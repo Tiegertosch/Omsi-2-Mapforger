@@ -166,8 +166,8 @@ namespace OmsiMapEditor.OMSI
         /// Whether the main road's own edge line on the mouth's side is cut between the corners, kept as the token
         /// <c>edgeline=cut</c> or <c>edgeline=keep</c> of the mouth line (ADR 106, markings at road pieces); null when the choice was never
         /// made, which writes no token and builds as kept. With <c>cut</c> the generator draws the main road's line strips on that side
-        /// (<see cref="OmsiRoadPieceMarkings.EdgeLineStrips"/>) only up to the corners; an edge line painted into the carriageway's texture
-        /// cannot be cut.
+        /// (<see cref="OmsiRoadPieceMarkings.EdgeLineStrips"/>) only up to the corners; kept, they run across the mouth, also where they lie
+        /// on the edge of a verge or shoulder that ends at the corners. An edge line painted into the carriageway's texture cannot be cut.
         /// </summary>
         public bool? CutsEdgeLine { get; set; }
 

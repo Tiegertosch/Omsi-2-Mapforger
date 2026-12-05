@@ -449,29 +449,73 @@ namespace OmsiMapEditor.Tests
             Assert.AreEqual(1, white.RemovedAreas);
         }
 
-        [Test]
-        public void A3ASidewalkCrossingGetsTheGiveWayLineAtTheMainCarriagewaysEdgeAndNoCycleCrossing()
+        /// <summary>A piece whose sidewalk on the mouth's side runs across the mouth: a sidewalk crossing (Gehwegüberfahrt).</summary>
+        private static OmsiRoadPieceDefinition SidewalkCrossing(string main, OmsiRoadPieceSide side, double angle)
         {
-            var definition = Piece(20, 80, 40, OmsiRoadPieceSide.Right, 90);
-            var layers = OmsiCrossSectionLayers.Classify(Sli(VergeStreet), MainPath, false);
-            var sidewalk = layers.RightSide.First(layer => layer.Kind == OmsiLayerKind.Sidewalk);
+            var definition = Piece(20, 80, 40, side, angle);
+            var layers = OmsiCrossSectionLayers.Classify(Sli(main), MainPath, false);
+            var sidewalk = (side == OmsiRoadPieceSide.Right ? layers.RightSide : layers.LeftSide).First(layer => layer.Kind == OmsiLayerKind.Sidewalk);
             definition.Mouths[0].UpstreamLayers.Set(sidewalk, OmsiLayerBehaviour.ContinuesAcross);
             definition.Mouths[0].DownstreamLayers.Set(sidewalk, OmsiLayerBehaviour.ContinuesAcross);
+            return definition;
+        }
+
+        [Test]
+        public void A3ASidewalkCrossingGetsNoGiveWayLineNoBrokenEdgeLineAndNoCycleCrossing()
+        {
+            var definition = SidewalkCrossing(VergeStreet, OmsiRoadPieceSide.Right, 90);
             var model = Build(VergeStreet, SharedSurface, definition, Spline(120));
             Assert.IsNotNull(model.Layout.Crossing, "a sidewalk crossing (Gehwegüberfahrt)");
-            var frame = OmsiRoadPieceMarkingFrame.Of(model);
 
-            var suggestion = OmsiRoadPieceMarkings.Suggest(model, null, new OmsiPieceMarkingOptions { RedCycleCrossing = true });
-            Assert.IsEmpty(Lines(suggestion, OmsiMarkingStyle.CycleCrossing));
-            CollectionAssert.IsEmpty(suggestion.Markings.Areas);
-            var edge = OmsiRoadPieceMarkings.MouthEdge(model.MainShown, model.MainLayers, 1.0);
-            var line = Lines(suggestion, OmsiMarkingStyle.GiveWayLine).Single();
-            var nearest = frame.ArmAnchors.Where(anchor => anchor.Arm == 2 && anchor.Row == 1).Min(anchor => TOf(model, anchor.X, anchor.Y));
-            Assert.AreEqual(edge, nearest, Centimetre);
-            // The side road's lane coming in is its left one.
-            Assert.AreEqual(-3.0, Anchor(frame, line.From).Lateral, Centimetre);
-            Assert.AreEqual(0.0, Anchor(frame, line.To).Lateral, Centimetre);
+            // Lines Auto set before (as an earlier version did there) are replaced; a point and an area on existing corners stay.
+            var current = new OmsiMarkingSet();
+            current.Lines.Add(new OmsiMarkingLine { From = "2.1.0", To = "2.1.1", Style = OmsiMarkingStyle.GiveWayLine });
+            current.Lines.Add(new OmsiMarkingLine { From = "0.1.0", To = "1.1.0", Style = OmsiMarkingStyle.BrokenEdgeLine });
+            current.Points.Add(new OmsiMarkingPoint { Key = "p0", Arm = 1, Along = 12, Across = -1.5 });
+            var area = new OmsiMarkingArea { Fill = OmsiMarkingFill.Hatched };
+            area.Corners.AddRange(new[] { "1.0.1", "1.0.2", "p0" });
+            current.Areas.Add(area);
+
+            var suggestion = OmsiRoadPieceMarkings.Suggest(model, current, new OmsiPieceMarkingOptions { RedCycleCrossing = true, GiveWay = OmsiGiveWayMarking.Both });
+            Assert.AreEqual(2, suggestion.ReplacedLines);
+            CollectionAssert.IsEmpty(suggestion.Markings.Lines, "neither a give-way line, shark teeth, a broken edge line nor a cycle crossing");
+            CollectionAssert.IsEmpty(suggestion.Warnings);
+            Assert.IsFalse(suggestion.CutEdgeLine);
+            Assert.AreEqual("p0", suggestion.Markings.Points.Single().Key);
+            CollectionAssert.AreEqual(area.Corners, suggestion.Markings.Areas.Single().Corners);
             BuildWith(VergeStreet, SharedSurface, definition, Spline(120), suggestion);
+        }
+
+        [TestCase(OmsiRoadPieceSide.Right, 90.0, 0.0)]
+        [TestCase(OmsiRoadPieceSide.Left, 70.0, 150.0)]
+        public void AtASidewalkCrossingTheProfilesEdgeLineRunsOnUnlessTheUserCutsIt(OmsiRoadPieceSide side, double angle, double radius)
+        {
+            var sigma = side == OmsiRoadPieceSide.Right ? 1.0 : -1.0;
+            var definition = SidewalkCrossing(LinedStreet, side, angle);
+            var model = Build(LinedStreet, SharedSurface, definition, Spline(120, radius));
+            Assert.IsNotNull(model.Layout.Crossing, "a sidewalk crossing (Gehwegüberfahrt)");
+            Assert.IsTrue(OmsiRoadPieceMarkings.HasProfileEdgeLine(model));
+
+            // The panel starts with the edge line kept there, though the profile has one to cut.
+            var options = OmsiRoadPieceMarkings.DefaultOptions(model, null);
+            Assert.AreEqual(false, options.CutEdgeLine);
+            var suggestion = OmsiRoadPieceMarkings.Suggest(model, null, options);
+            Assert.IsFalse(suggestion.CutEdgeLine);
+            CollectionAssert.IsEmpty(suggestion.Markings.Lines);
+            var built = BuildWith(LinedStreet, SharedSurface, definition, Spline(120, radius), suggestion);
+            StringAssert.Contains(" edgeline=keep", built.Generated.Sco);
+            var middle = (UpStation(built) + DownStation(built)) / 2.0;
+            Assert.IsTrue(ProfileLineTriangles(built).Any(triangle => triangle[0] < middle && triangle[1] > middle && Math.Abs(triangle[2] - sigma * 3.05) < 0.2),
+                "the edge line runs across the sidewalk crossing");
+            Assert.IsTrue(OmsiRoadPieceMarkings.Suggest(model, null).CutEdgeLine == false, "without a choice it is kept too");
+
+            // The user's cut stays possible: the line is cut, Auto lays no broken edge line over the gap.
+            var cut = OmsiRoadPieceMarkings.Suggest(model, null, new OmsiPieceMarkingOptions { CutEdgeLine = true });
+            Assert.IsTrue(cut.CutEdgeLine);
+            CollectionAssert.IsEmpty(cut.Markings.Lines);
+            var cutModel = BuildWith(LinedStreet, SharedSurface, definition, Spline(120, radius), cut);
+            Assert.IsFalse(ProfileLineTriangles(cutModel).Any(triangle => triangle[0] < middle && triangle[1] > middle && Math.Abs(triangle[2] - sigma * 3.05) < 0.2));
+            Assert.AreEqual(true, OmsiRoadPieceMarkings.DefaultOptions(cutModel, null).CutEdgeLine, "a stored cut stays the panel's choice");
         }
 
         // ---- The cut edge line ----
@@ -545,6 +589,152 @@ namespace OmsiMapEditor.Tests
                 Assert.LessOrEqual(s, down + Centimetre);
             }
             Assert.Greater(onIt, 8);
+        }
+
+        /// <summary>
+        /// The profile's own edge line on the mouth's side between the corners, sampled every half metre at t = <paramref name="edgeT"/>:
+        /// (s, the line's height above the piece's other surfaces there); the height is NaN where no line lies.
+        /// </summary>
+        private static List<double[]> EdgeLineOverTheMouth(OmsiRoadPieceModel model, double edgeT)
+        {
+            var surface = new OmsiBuiltSurface(model.Meshes);
+            var lineMeshes = new List<OmsiGeneratedMesh>();
+            foreach (var mesh in model.Meshes)
+            {
+                if (!mesh.Texture.StartsWith("MapWorks_marking", StringComparison.OrdinalIgnoreCase) || model.Generated.Files.ContainsKey("texture\\" + mesh.Texture))
+                    continue;
+                // Under another name, so the surface index takes the line itself.
+                var copy = new OmsiGeneratedMesh { Texture = "line.bmp" };
+                copy.Positions.AddRange(mesh.Positions);
+                copy.Triangles.AddRange(mesh.Triangles);
+                lineMeshes.Add(copy);
+            }
+            var line = new OmsiBuiltSurface(lineMeshes);
+            double up = UpStation(model), down = DownStation(model);
+            var found = new List<double[]>();
+            for (var s = up + 0.05; s <= down - 0.05; s += 0.5)
+            {
+                model.Layout.Frame.ToLocal(s, edgeT, out var x, out var y);
+                var height = line.NearestBelow(x, y, 1e6, 1e6);
+                var below = height.HasValue ? surface.NearestBelow(x, y, height.Value, height.Value - 0.001) : null;
+                found.Add(new[] { s, height.HasValue && below.HasValue ? height.Value - below.Value : double.NaN });
+            }
+            return found;
+        }
+
+        [TestCase(OmsiRoadPieceSide.Right, 90.0, 0.0)]
+        [TestCase(OmsiRoadPieceSide.Right, 60.0, 150.0)]
+        [TestCase(OmsiRoadPieceSide.Left, 90.0, 0.0)]
+        [TestCase(OmsiRoadPieceSide.Left, 120.0, -150.0)]
+        public void BesideACyclePathTheEdgeLineRunsAcrossTheMouthUnlessItIsCut(OmsiRoadPieceSide side, double angle, double radius)
+        {
+            // A1: the road builder's edge line lies on the carriageway's edge, where the shoulder before the cycle path starts; it belongs
+            // to the shoulder, which ends at the corners. It runs on across the mouth all the same, unless the piece cuts it.
+            var sigma = side == OmsiRoadPieceSide.Right ? 1.0 : -1.0;
+            var main = side == OmsiRoadPieceSide.Right ? CycleStreet : LeftCycleStreet;
+            var definition = Piece(10, 90, 40, side, angle);
+            var never = Build(main, NarrowSide, definition, Spline(100, radius));
+            var edgeT = sigma * OmsiRoadPieceMarkings.MouthEdge(never.MainShown, never.MainLayers, sigma);
+            Assert.IsTrue(OmsiRoadPieceMarkings.HasProfileEdgeLine(never));
+            Assert.IsNull(never.Mouth.CutsEdgeLine);
+
+            var kept = OmsiRoadPieceMarkings.Suggest(never, null, new OmsiPieceMarkingOptions { CutEdgeLine = false });
+            Assert.IsFalse(kept.CutEdgeLine);
+            var keptModel = BuildWith(main, NarrowSide, definition, Spline(100, radius), kept);
+            foreach (var model in new[] { never, keptModel })
+            {
+                // Every half metre between the corners the line lies on the mouth's surface (4 cm beyond the asphalt's edge, its outer half), the profile's 2 cm above it.
+                var over = EdgeLineOverTheMouth(model, edgeT + sigma * 0.04);
+                Assert.Greater(over.Count, 20);
+                foreach (var sample in over)
+                    Assert.AreEqual(0.02, sample[1], 0.005, "the line's height above the surface at s " + sample[0].ToString("0.00"));
+            }
+
+            // Cut: it stops at the corners, and the broken edge line lies on it.
+            var cut = OmsiRoadPieceMarkings.Suggest(never, null, new OmsiPieceMarkingOptions { CutEdgeLine = true });
+            Assert.IsTrue(cut.CutEdgeLine);
+            AssertBrokenEdgeLine(never, OmsiRoadPieceMarkingFrame.Of(never), cut, edgeT);
+            var cutModel = BuildWith(main, NarrowSide, definition, Spline(100, radius), cut);
+            StringAssert.Contains(" edgeline=cut", cutModel.Generated.Sco);
+            double cutUp = UpStation(cutModel), cutDown = DownStation(cutModel);
+            var lines = ProfileLineTriangles(cutModel).FindAll(triangle => Math.Abs(triangle[2] - edgeT) < 0.2);
+            // (The shoulder's round corner carries a metre of the line along its curve, as before.)
+            Assert.IsFalse(lines.Any(triangle => triangle[1] > cutUp + 1.5 && triangle[0] < cutDown - 1.5), "cut, the edge line stops at the corners");
+            Assert.IsTrue(EdgeLineOverTheMouth(cutModel, edgeT + sigma * 0.04).Where(sample => sample[0] > cutUp + 1.5 && sample[0] < cutDown - 1.5).All(sample => double.IsNaN(sample[1])));
+            Assert.AreEqual(cutUp, lines.Where(triangle => triangle[1] <= cutUp + Centimetre).Max(triangle => triangle[1]), Centimetre, "it reaches the upstream corner");
+            Assert.AreEqual(cutDown, lines.Where(triangle => triangle[0] >= cutDown - Centimetre).Min(triangle => triangle[0]), Centimetre,
+                "it starts again at the downstream corner");
+        }
+
+        // ---- A verge at carriageway height (#926) ----
+
+        /// <summary>As piece #926 in Bremenhaven_Cuxland: a green verge at carriageway height between the asphalt (to 2.25 m) and the kerb (4.75 m).</summary>
+        private const string VergeRight = "walk 2 | drive 3.5 back | drive 3.5 right=none | shoulder 2.5 | walk 2";
+
+        /// <summary>The same mirrored, as piece #922.</summary>
+        private const string VergeLeft = "walk 2 | shoulder 2.5 right=none | drive 3.5 back | drive 3.5 | walk 2";
+
+        private const string VergeSide = "walk 2 | drive 2.5 back | drive 2.5 | walk 2";
+
+        [TestCase(OmsiRoadPieceSide.Right, 107.0, 0.0)]
+        [TestCase(OmsiRoadPieceSide.Left, 79.0, 0.0)]
+        [TestCase(OmsiRoadPieceSide.Right, 107.0, 150.0)]
+        [TestCase(OmsiRoadPieceSide.Left, 79.0, -150.0)]
+        public void BeforeAVergeAtCarriagewayHeightTheBrokenEdgeLineLiesOnTheAsphaltsEdge(OmsiRoadPieceSide side, double angle, double radius)
+        {
+            var sigma = side == OmsiRoadPieceSide.Right ? 1.0 : -1.0;
+            var main = side == OmsiRoadPieceSide.Right ? VergeRight : VergeLeft;
+            var model = Build(main, VergeSide, Piece(10, 90, 40, side, angle), Spline(100, radius));
+            var frame = OmsiRoadPieceMarkingFrame.Of(model);
+            Assert.AreEqual(2.25, OmsiRoadPieceMarkings.MouthEdge(model.MainShown, model.MainLayers, sigma), Centimetre, "the asphalt's edge");
+
+            // The places across keep their number, kinds and order; only the edge on the mouth's side moves in from the kerb to the asphalt.
+            var before = OmsiJunctionMarkings.Across(model.MainShown, OmsiProfileSections.Of(model.MainShown));
+            var places = frame.Places(1);
+            Assert.AreEqual(before.Count, places.Count);
+            CollectionAssert.AreEqual(before.Select(place => place.Value), places.Select(place => place.Kind));
+            var outer = sigma > 0.0 ? places.Count - 1 : 0;
+            for (var index = 0; index < places.Count; index++)
+                Assert.AreEqual(index == outer ? sigma * 2.25 : before[index].Key, places[index].Lateral, Centimetre, "place " + index);
+            Assert.AreEqual(sigma * 4.75, before[outer].Key, Centimetre, "before, the kerb behind the verge");
+            for (var arm = 0; arm < 2; arm++)
+                for (var row = 0; row < 2; row++)
+                    CollectionAssert.AreEqual(Enumerable.Range(0, places.Count),
+                        frame.ArmAnchors.Where(anchor => anchor.Arm == arm && anchor.Row == row).Select(anchor => anchor.Index), "arm " + arm + ", row " + row);
+
+            var suggestion = OmsiRoadPieceMarkings.Suggest(model, null);
+            CollectionAssert.IsEmpty(suggestion.Warnings, "a broken edge line is suggested");
+            Assert.IsFalse(suggestion.CutEdgeLine, "the profile has no edge line of its own");
+            Assert.AreEqual(1, Lines(suggestion, OmsiMarkingStyle.GiveWayLine).Count);
+            AssertBrokenEdgeLine(model, frame, suggestion, sigma * 2.25);
+        }
+
+        [Test]
+        public void TheEdgeMovesToTheAsphaltOnlyWhereNoOtherPlaceLiesAtOrBeyondIt()
+        {
+            List<KeyValuePair<double, string>> Places(params object[] pairs)
+            {
+                var list = new List<KeyValuePair<double, string>>();
+                for (var index = 0; index < pairs.Length; index += 2)
+                    list.Add(new KeyValuePair<double, string>(Convert.ToDouble(pairs[index]), (string)pairs[index + 1]));
+                return list;
+            }
+
+            var right = Places(-3.5, "edge", 0.0, "lane", 4.75, "edge");
+            OmsiRoadPieceMarkingFrame.EdgeOnAsphalt(right, 1.0, 2.25);
+            CollectionAssert.AreEqual(Places(-3.5, "edge", 0.0, "lane", 2.25, "edge"), right);
+            var left = Places(-4.75, "edge", 0.0, "lane", 3.5, "edge");
+            OmsiRoadPieceMarkingFrame.EdgeOnAsphalt(left, -1.0, 2.25);
+            CollectionAssert.AreEqual(Places(-2.25, "edge", 0.0, "lane", 3.5, "edge"), left);
+
+            // A line on the asphalt's edge already marks it; a place between the asphalt and the kerb would change the order: both stay.
+            foreach (var unchanged in new[] { Places(-3.5, "edge", 2.25, "line", 6.75, "edge"), Places(-3.5, "edge", 3.0, "lane", 4.75, "edge"),
+                         Places(-3.5, "edge", 0.0, "lane", 2.25, "edge"), Places(-3.5, "edge", 2.27, "edge") })
+            {
+                var copy = new List<KeyValuePair<double, string>>(unchanged);
+                OmsiRoadPieceMarkingFrame.EdgeOnAsphalt(copy, 1.0, 2.25);
+                CollectionAssert.AreEqual(unchanged, copy);
+            }
         }
 
         [Test]

@@ -27,7 +27,8 @@ namespace OmsiMapEditor.OMSI
 
         /// <summary>
         /// Whether the main road's own edge line is cut at the mouth (F6, <see cref="OmsiRoadPieceMouth.CutsEdgeLine"/>): null cuts it
-        /// wherever the main road's profile draws one, false keeps it running across the mouth, without a broken edge line on it.
+        /// wherever the main road's profile draws one, false keeps it running across the mouth, without a broken edge line on it. Over a
+        /// sidewalk crossing only true cuts it, and no broken edge line is laid either way.
         /// </summary>
         public bool? CutEdgeLine { get; set; }
     }
@@ -60,7 +61,8 @@ namespace OmsiMapEditor.OMSI
     /// corner to corner along the main road's curve, on the profile's own edge line where it has one, which the piece then cuts between
     /// the corners (<see cref="OmsiRoadPieceMouth.CutsEdgeLine"/>), else on the carriageway's edge; each cycle path crossing the mouth at
     /// carriageway height gets the two lines of a cycle crossing (Radfurt) on its edges, red between them if chosen. A sidewalk crossing
-    /// (Gehwegüberfahrt) gets no cycle crossing. Arrows are left to the user.
+    /// (Gehwegüberfahrt) is a way in to a property: it gets no lines at all, and the main road's edge line runs on across it unless the
+    /// user cuts it. Arrows are left to the user.
     /// </summary>
     public static class OmsiRoadPieceMarkings
     {
@@ -108,9 +110,20 @@ namespace OmsiMapEditor.OMSI
             var sigma = model.Mouth.Side == OmsiRoadPieceSide.Right ? 1.0 : -1.0;
             var anchors = new List<OmsiMarkingAnchor>(frame.ArmAnchors);
 
-            AddGiveWay(model, anchors, options.GiveWay, set.Lines, result.Warnings);
-            result.CutEdgeLine = AddBrokenEdgeLine(model, anchors, sigma, options.CutEdgeLine, set.Lines, result.Warnings);
-            var crossings = model.Layout.Crossing == null ? CycleCrossings(anchors, sigma, result.Warnings) : new List<OmsiMarkingAnchor[]>();
+            List<OmsiMarkingAnchor[]> crossings;
+            if (model.Layout.Crossing != null)
+            {
+                // A sidewalk crossing is a way in to a property (Grundstückszufahrt, § 10 StVO): the main road's edge line runs on, with
+                // neither a give-way line nor a broken edge line; only a cut the user chose stays cut.
+                result.CutEdgeLine = options.CutEdgeLine == true;
+                crossings = new List<OmsiMarkingAnchor[]>();
+            }
+            else
+            {
+                AddGiveWay(model, anchors, options.GiveWay, set.Lines, result.Warnings);
+                result.CutEdgeLine = AddBrokenEdgeLine(model, anchors, sigma, options.CutEdgeLine, set.Lines, result.Warnings);
+                crossings = CycleCrossings(anchors, sigma, result.Warnings);
+            }
             foreach (var band in crossings)
             {
                 set.Lines.Add(new OmsiMarkingLine { From = band[0].Key, To = band[2].Key, Style = OmsiMarkingStyle.CycleCrossing });
@@ -148,7 +161,7 @@ namespace OmsiMapEditor.OMSI
         /// back): the give-way marking as given; red cycle crossings on when the piece has a red area on the corners of a cycle crossing
         /// (so Auto does not take a red crossing set by hand away); the edge line cut as the piece stores it
         /// (<see cref="OmsiRoadPieceMouth.CutsEdgeLine"/>), or, for a piece whose choice was never made (no token), wherever the main profile draws an edge line of
-        /// its own. The edge line choice is never null, so a panel's switch is what the build uses.
+        /// its own, except over a sidewalk crossing, where it starts kept. The edge line choice is never null, so a panel's switch is what the build uses.
         /// </summary>
         /// <param name="model">The piece as built; it must have a marking frame (<see cref="OmsiRoadPieceMarkingFrame.Of"/>).</param>
         /// <param name="current">The piece's markings now; null for none. Not changed.</param>
@@ -162,8 +175,9 @@ namespace OmsiMapEditor.OMSI
             if (frame == null)
                 throw new ArgumentException("The piece was not built, so it has no anchors to suggest markings at.", nameof(model));
             var options = new OmsiPieceMarkingOptions { GiveWay = giveWay };
-            // What the piece stores wins (cut or keep); a choice never made starts as cut wherever the profile draws an edge line to cut.
-            options.CutEdgeLine = model.Mouth.CutsEdgeLine ?? HasProfileEdgeLine(model);
+            // What the piece stores wins (cut or keep); a choice never made starts as cut wherever the profile draws an edge line to cut,
+            // but kept over a sidewalk crossing, where the edge line runs on.
+            options.CutEdgeLine = model.Mouth.CutsEdgeLine ?? (model.Layout.Crossing == null && HasProfileEdgeLine(model));
             if (current != null && current.Areas.Count > 0 && model.Layout.Crossing == null)
             {
                 var sigma = model.Mouth.Side == OmsiRoadPieceSide.Right ? 1.0 : -1.0;
