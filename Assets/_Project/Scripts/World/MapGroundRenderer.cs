@@ -1264,6 +1264,20 @@ namespace OmsiMapEditor.World
                 : 0f;
         }
 
+        /// <summary>Like <see cref="TryHeightAt"/> using double-precision world coordinates directly.</summary>
+        public bool TryWorldHeightAt(double worldX, double worldY, out double height)
+        {
+            height = 0.0;
+            if (tileSize <= 0.0)
+                return false;
+            var tileX = (int)Math.Floor(worldX / tileSize);
+            var tileY = (int)Math.Floor(worldY / tileSize);
+            if (!terrains.TryGetValue(TileKey(tileX, tileY), out var terrain) || terrain == null)
+                return false;
+            height = terrain.HeightAt(worldX - tileX * tileSize, worldY - tileY * tileSize, tileSize);
+            return true;
+        }
+
         /// <summary>Like <see cref="HeightAt"/>, but false where no terrain was read (outside the tiles or on a tile without terrain).</summary>
         public bool TryHeightAt(Vector2 mapPosition, out float height)
         {

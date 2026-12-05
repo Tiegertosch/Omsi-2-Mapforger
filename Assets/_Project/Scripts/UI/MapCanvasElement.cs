@@ -487,7 +487,23 @@ namespace OmsiMapEditor.UI
             angleLabel.AddToClassList("map-angle-label");
             angleLabel.style.display = DisplayStyle.None;
             Add(angleLabel);
+
+            roadPreviewOverlay = new VisualElement { pickingMode = PickingMode.Ignore };
+            roadPreviewOverlay.style.position = Position.Absolute;
+            roadPreviewOverlay.style.left = 0f;
+            roadPreviewOverlay.style.top = 0f;
+            roadPreviewOverlay.style.right = 0f;
+            roadPreviewOverlay.style.bottom = 0f;
+            roadPreviewOverlay.generateVisualContent += DrawRoadPreviewOverlay;
+            Add(roadPreviewOverlay);
         }
+
+        // Dedicated overlay for pointer-driven tool previews (terrain brush ring, road/marking previews) so pointer
+        // movement repaints only the preview geometry instead of the entire map vector layer.
+        private readonly VisualElement roadPreviewOverlay;
+
+        private bool HasRoadPreviewContent => roadPreview.Count > 0 || roadAccent.Count > 0 || roadGuides.Count > 0 ||
+                                              markingAnchors.Count > 0 || roadIssues.Count > 0 || roadSnap.HasValue || roadStart.HasValue;
 
         // A tool icon that follows the pointer, for modes where a click acts on what is under it (a paint bucket for covering a tile).
         // The round badge holds the icon as a child that fills its padded content, so the icon sits in the middle of the circle.
@@ -1233,7 +1249,7 @@ namespace OmsiMapEditor.UI
             roadPreviewValid = valid;
             roadSnap = snap.HasValue ? WorldToMap(snap.Value) : (Vector2?)null;
             roadStart = start.HasValue ? WorldToMap(start.Value) : (Vector2?)null;
-            MarkDirtyRepaint();
+            roadPreviewOverlay.MarkDirtyRepaint();
         }
 
         /// <summary>The connection points of junction objects to draw, replacing those drawn before.</summary>
@@ -1272,7 +1288,7 @@ namespace OmsiMapEditor.UI
                 }
             hoveredAnchor = hovered;
             pickedAnchor = picked;
-            MarkDirtyRepaint();
+            roadPreviewOverlay.MarkDirtyRepaint();
         }
 
         /// <summary>Dashed construction lines for the road tool as world polylines, replacing those drawn before; null clears them.</summary>
@@ -1296,7 +1312,7 @@ namespace OmsiMapEditor.UI
                     roadGuides.Add(points);
                     roadGuideHeights.Add(pointHeights);
                 }
-            MarkDirtyRepaint();
+            roadPreviewOverlay.MarkDirtyRepaint();
         }
 
         /// <summary>Pieces of the road preview to draw in the accent colour instead of the preview colour (such as the selected stop of the line tool); null for none. Call after <see cref="SetRoadPreview"/>, which clears them.</summary>
@@ -1311,7 +1327,7 @@ namespace OmsiMapEditor.UI
                         points[index] = WorldToMap(piece[index]);
                     roadAccent.Add(points);
                 }
-            MarkDirtyRepaint();
+            roadPreviewOverlay.MarkDirtyRepaint();
         }
 
         public void ClearRoadPreview()
@@ -1325,7 +1341,7 @@ namespace OmsiMapEditor.UI
             roadIssues.Clear();
             roadSnap = null;
             roadStart = null;
-            MarkDirtyRepaint();
+            roadPreviewOverlay.MarkDirtyRepaint();
         }
 
         /// <summary>The spline drawn as selected, or null.</summary>
@@ -2097,6 +2113,8 @@ namespace OmsiMapEditor.UI
                 {
                     Draw3D(context.painter2D);
                     DrawSwitchTexts3D(context);
+                    if (HasRoadPreviewContent)
+                        roadPreviewOverlay.MarkDirtyRepaint();
                     return;
                 }
 
@@ -2160,6 +2178,8 @@ namespace OmsiMapEditor.UI
                 DrawArrows(painter);
                 DrawPlacement(painter);
                 DrawBox(painter);
+                if (HasRoadPreviewContent)
+                    roadPreviewOverlay.MarkDirtyRepaint();
 
                 // Report slow redraws once per new maximum, so large maps can be diagnosed from the player log.
                 var milliseconds = (float)watch.Elapsed.TotalMilliseconds;
@@ -2503,13 +2523,11 @@ namespace OmsiMapEditor.UI
         }
 
         /// <summary>
-        /// While building roads: the free spline ends a road can join, the planned road in the placement colour or red
-        /// when it cannot be built, its issues as dots and the end it would snap to as a ring.
+        /// While building roads: the free spline ends a road can join. Dynamic pointer previews are drawn on
+        /// <see cref="roadPreviewOverlay"/> so moving the cursor does not repaint the whole map.
         /// </summary>
         private void DrawRoad(Painter2D painter, Rect? visible, TileVisibilityWindow window)
         {
-            if (!roadMode && roadPreview.Count == 0 && roadAccent.Count == 0)
-                return;
             if (visible is Rect area && roadMode && ShowSplineEnds && metersPerPixel <= FreeEndMetersPerPixel)
             {
                 painter.strokeColor = splineColor;
@@ -2526,7 +2544,20 @@ namespace OmsiMapEditor.UI
                 }
                 painter.Stroke();
             }
+        }
 
+        private void DrawRoadPreviewOverlay(MeshGenerationContext context)
+        {
+            if (summary == null || !hasView || !HasRoadPreviewContent)
+                return;
+            var painter = context.painter2D;
+            if (ThreeDimensional)
+            {
+                if (ObjectRenderer == null || layout.width < 1f || layout.height < 1f)
+                    return;
+                DrawRoadPreviewOverlay3D(painter, OrbitCamera());
+                return;
+            }
             var guides = new List<List<Vector2>>();
             foreach (var line in roadGuides)
                 guides.Add(new List<Vector2>(Array.ConvertAll(line, MapToScreen)));
@@ -2595,34 +2626,35 @@ namespace OmsiMapEditor.UI
             }
         }
 
-        /// <summary>The road tool in 3D: free spline ends, the planned road at its heights, its issues and the snap ring.</summary>
+        /// <summary>The road tool in 3D: free spline ends. Dynamic previews are drawn on <see cref="roadPreviewOverlay"/>.</summary>
         private void DrawRoad3D(Painter2D painter, MapOrbitCamera camera)
         {
-            if (!roadMode && roadPreview.Count == 0 && roadAccent.Count == 0)
+            if (!roadMode)
                 return;
             const float lift = 0.3f;
-            if (roadMode)
+            painter.strokeColor = splineColor;
+            painter.lineWidth = 1.5f;
+            painter.BeginPath();
+            var target = OrbitTarget;
+            var reach = OrbitDistance * 3f;
+            var window = CurrentVisibilityWindow();
+            foreach (var spline in QuerySplines(new Rect(target.x - reach, target.y - reach, reach * 2f, reach * 2f), window))
             {
-                painter.strokeColor = splineColor;
-                painter.lineWidth = 1.5f;
-                painter.BeginPath();
-                var target = OrbitTarget;
-                var reach = OrbitDistance * 3f;
-                var window = CurrentVisibilityWindow();
-                foreach (var spline in QuerySplines(new Rect(target.x - reach, target.y - reach, reach * 2f, reach * 2f), window))
-                {
-                    if (!window.ContainsTile(spline.Tile.X, spline.Tile.Y) || spline.LineKind != OmsiSplineLineKind.None ||
-                        Vector2.Distance(spline.Points[0], target) > reach)
-                        continue;
-                    if (spline.Record.PreviousId == 0 && camera.TryProject(new Vector3(spline.Points[0].x, spline.StartHeight + lift, spline.Points[0].y), out var start))
-                        AddCircle(painter, start, 4f);
-                    var last = spline.Points[spline.Points.Length - 1];
-                    if (spline.Record.NextId == 0 && camera.TryProject(new Vector3(last.x, spline.EndHeight + lift, last.y), out var end))
-                        AddCircle(painter, end, 4f);
-                }
-                painter.Stroke();
+                if (!window.ContainsTile(spline.Tile.X, spline.Tile.Y) || spline.LineKind != OmsiSplineLineKind.None ||
+                    Vector2.Distance(spline.Points[0], target) > reach)
+                    continue;
+                if (spline.Record.PreviousId == 0 && camera.TryProject(new Vector3(spline.Points[0].x, spline.StartHeight + lift, spline.Points[0].y), out var start))
+                    AddCircle(painter, start, 4f);
+                var last = spline.Points[spline.Points.Length - 1];
+                if (spline.Record.NextId == 0 && camera.TryProject(new Vector3(last.x, spline.EndHeight + lift, last.y), out var end))
+                    AddCircle(painter, end, 4f);
             }
+            painter.Stroke();
+        }
 
+        private void DrawRoadPreviewOverlay3D(Painter2D painter, MapOrbitCamera camera)
+        {
+            const float lift = 0.3f;
             var guides = new List<List<Vector2>>();
             for (var lineIndex = 0; lineIndex < roadGuides.Count; lineIndex++)
             {

@@ -6331,8 +6331,7 @@ namespace OmsiMapEditor.UI
             var pointer = roadPointer.Value;
             var radius = terrainOptions.Radius;
             var marks = new List<OmsiMapPoint[]> { Circle(pointer, radius) };
-            var sampler = new OmsiTerrainSampler(currentSummary, session.Source);
-            var here = sampler.TryGetHeight(pointer.X, pointer.Y, out var height) ? Loc.T("terrain.here_height", ("height", height)) : Loc.T("terrain.no_terrain");
+            var here = TryGetTerrainHeight(pointer.X, pointer.Y, out var height) ? Loc.T("terrain.here_height", ("height", height)) : Loc.T("terrain.no_terrain");
             if (terrainOptions.Mode.HasValue || terrainOptions.Painting)
             {
                 mapCanvas.SetRoadPreview(marks, true, null, null, null);
@@ -6351,9 +6350,33 @@ namespace OmsiMapEditor.UI
             mapCanvas.SetRoadPreview(marks, true, null, null, null);
             var length = Math.Sqrt((pointer.X - start.X) * (pointer.X - start.X) + (pointer.Y - start.Y) * (pointer.Y - start.Y));
             var text = Loc.T("terrain.ramp_over", ("length", length));
-            if (sampler.TryGetHeight(start.X, start.Y, out var from) && sampler.TryGetHeight(pointer.X, pointer.Y, out var to) && length > 0.01)
+            if (TryGetTerrainHeight(start.X, start.Y, out var from) && TryGetTerrainHeight(pointer.X, pointer.Y, out var to) && length > 0.01)
                 text += Loc.T("terrain.ramp_gradient", ("gradient", (to - from) / length * 100.0));
             terrainOptions.ShowPlan(text + Loc.T("terrain.ramp_end"), false);
+        }
+
+        /// <summary>Reads terrain height from memory (active stroke, loaded ground renderer, or cached sampler) without per-move disk I/O.</summary>
+        private bool TryGetTerrainHeight(double x, double y, out double height)
+        {
+            if (terrainStroke != null)
+            {
+                var live = terrainStroke.HeightAt(x, y);
+                if (live.HasValue)
+                {
+                    height = live.Value;
+                    return true;
+                }
+            }
+            if (groundRenderer != null && groundRenderer.TryWorldHeightAt(x, y, out height))
+                return true;
+            if (currentSummary == null || session == null)
+            {
+                height = 0.0;
+                return false;
+            }
+            if (roadTerrain == null)
+                roadTerrain = new OmsiTerrainSampler(currentSummary, session.Source);
+            return roadTerrain.TryGetHeight(x, y, out height);
         }
 
         private static OmsiMapPoint[] Circle(OmsiMapPoint centre, double radius)
