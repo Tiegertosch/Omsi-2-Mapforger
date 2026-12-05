@@ -604,6 +604,8 @@
 .signal-timeline-axis > .signal-timeline-name { width: 94px; min-width: 94px; }
 .signal-timeline-bar { flex-grow: 1; height: 22px; border-radius: 2px; background-color: var(--mf-color-field); }
 .signal-issues { white-space: normal; }
+.signal-loading-row { flex-direction: row; align-items: center; }
+.signal-loading-spinner { width: 14px; height: 14px; margin-right: 6px; }
 .signal-shared-hint { margin: 0 0 4px 20px; color: var(--mf-color-text-muted); }
 .content-folders-toggle .unity-toggle__text { color: var(--mf-color-text-primary); margin-left: 6px; }
 .content-folders-list { max-height: 420px; min-height: 120px; flex-shrink: 1; margin: var(--mf-space-2) 0; border-width: 1px; border-color: var(--mf-color-border-subtle); border-radius: var(--mf-radius-sm); padding: var(--mf-space-2); }

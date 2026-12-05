@@ -43,6 +43,10 @@ namespace OmsiMapEditor.UI
         }
 
         // The height map: export and import, and the settings of a picture about to be laid on the map.
+        private readonly Button exportButton;
+        private readonly Button importButton;
+        private readonly Button layButton;
+        private readonly Button cancelImportButton;
         private readonly VisualElement importBox;
         private readonly Label importName;
         private readonly Label importInfo;
@@ -138,8 +142,8 @@ namespace OmsiMapEditor.UI
             heightMapPage.Add(heightMapHint);
             var buttons = OptionControls.Group(heightMapPage);
             buttons.AddToClassList("option-icons-block");
-            var exportButton = LocBindings.WithTooltip(LocBindings.NewButton("terrain.export", () => ExportRequested?.Invoke()), "terrain.export.tooltip");
-            var importButton = LocBindings.WithTooltip(LocBindings.NewButton("terrain.import", () => ImportRequested?.Invoke()), "terrain.import.tooltip");
+            exportButton = LocBindings.WithTooltip(LocBindings.NewButton("terrain.export", () => ExportRequested?.Invoke()), "terrain.export.tooltip");
+            importButton = LocBindings.WithTooltip(LocBindings.NewButton("terrain.import", () => ImportRequested?.Invoke()), "terrain.import.tooltip");
             foreach (var button in new[] { exportButton, importButton })
             {
                 OptionControls.AsTextChoice(button);
@@ -202,14 +206,14 @@ namespace OmsiMapEditor.UI
             importBox.Add(coarseLabel);
             var actions = OptionControls.Group(importBox);
             actions.AddToClassList("option-icons-block");
-            var lay = LocBindings.NewButton("terrain.lay", () => ImportConfirmed?.Invoke());
-            var cancel = LocBindings.NewButton("terrain.cancel", HideImport);
-            foreach (var button in new[] { lay, cancel })
+            layButton = LocBindings.NewButton("terrain.lay", () => ImportConfirmed?.Invoke());
+            cancelImportButton = LocBindings.NewButton("terrain.cancel", HideImport);
+            foreach (var button in new[] { layButton, cancelImportButton })
             {
                 OptionControls.AsTextChoice(button);
                 actions.Add(button);
             }
-            lay.AddToClassList("option-icon-primary");
+            layButton.AddToClassList("option-icon-primary");
 
             radiusSlider.SetValueWithoutNotify(RadiusToSlider(25.0));
             strengthSlider.SetValueWithoutNotify(0.5f);
@@ -343,6 +347,16 @@ namespace OmsiMapEditor.UI
         public void HideImport()
         {
             importBox.style.display = DisplayStyle.None;
+        }
+
+        /// <summary>Disables height-map actions while an import or export runs on a worker thread.</summary>
+        public void SetBusy(bool busy)
+        {
+            var enabled = !busy;
+            exportButton?.SetEnabled(enabled);
+            importButton?.SetEnabled(enabled);
+            layButton?.SetEnabled(enabled);
+            cancelImportButton?.SetEnabled(enabled);
         }
 
         /// <summary>Sets the import's way and smoothing as a user would; for command-line checks.</summary>

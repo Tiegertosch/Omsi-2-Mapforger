@@ -1521,14 +1521,19 @@ namespace OmsiMapEditor.UI
             groundRenderer?.ClearImagery();
             geoSettings = session?.Workspace != null ? session.ReadGeoSettings() : null;
             // Compressed pictures that an earlier version kept in the project go; they are kept in the cache folder now.
-            try
-            {
-                session?.RemoveLegacySharpCopies();
-            }
-            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
-            {
-                Debug.LogWarning("Old compressed pictures could not be taken out of the project: " + exception.Message);
-            }
+            var cleanupSession = session;
+            if (cleanupSession?.Workspace != null)
+                Task.Run(() =>
+                {
+                    try
+                    {
+                        cleanupSession.RemoveLegacySharpCopies();
+                    }
+                    catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+                    {
+                        aerialMainThread.Enqueue(() => Debug.LogWarning("Old compressed pictures could not be taken out of the project: " + exception.Message));
+                    }
+                });
             if (groundRenderer != null)
             {
                 groundRenderer.ImageryVisible = geoSettings?.ShowImagery ?? true;
@@ -1785,6 +1790,9 @@ namespace OmsiMapEditor.UI
                     LoadOwnPicture(pictureWest, pictureSouth, pictureEast, pictureNorth, pictureFile);
                 else
                     LoadOwnPicture(0, 0, 0, 0, pictureFile);
+                var pictureWait = Time.realtimeSinceStartup;
+                while (ownPictureLoadCount > 0 && Time.realtimeSinceStartup - pictureWait < 30f)
+                    yield return null;
                 if (double.TryParse(Argument("-pictureFit", 1), NumberStyles.Float, CultureInfo.InvariantCulture, out var turn) &&
                     double.TryParse(Argument("-pictureFit", 2), NumberStyles.Float, CultureInfo.InvariantCulture, out var east) &&
                     double.TryParse(Argument("-pictureFit", 3), NumberStyles.Float, CultureInfo.InvariantCulture, out var north) &&

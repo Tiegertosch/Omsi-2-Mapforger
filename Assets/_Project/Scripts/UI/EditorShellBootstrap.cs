@@ -264,8 +264,17 @@ namespace OmsiMapEditor.UI
 
         private bool EditingVariant => editedVariant != null && chronoDate != null && session != null && session.EditedVariant != null;
 
-        /// <summary>A map check, a chrono overlay or the opening of a map is reading on a worker thread; editing waits (label fields included).</summary>
-        private bool ReadingMapInBackground => chronoTask != null || checkTask != null || OpeningMap;
+        /// <summary>A map check, a chrono overlay, an export, a terrain job, a new map creation, a reference index build, a junction terrain refit or the opening of a map is running on a worker thread; editing waits (label fields included).</summary>
+        private bool ReadingMapInBackground => chronoTask != null || checkTask != null || OpeningMap || exportingMap || terrainJobRunning || creatingNewMap || referenceIndexLoading || junctionTerrainRefitting;
+
+        private bool exportingMap;
+        private bool terrainJobRunning;
+        private int terrainJobGeneration;
+        private bool creatingNewMap;
+        private bool referenceIndexLoading;
+        private int referenceIndexGeneration;
+        private bool junctionTerrainRefitting;
+        private int junctionTerrainRefitGeneration;
 
         // A routes build after edits waits for a pause, so a burst of edits or undos starts only one.
         private IVisualElementScheduledItem routesRebuild;
@@ -312,6 +321,7 @@ namespace OmsiMapEditor.UI
         private OmsiContentOrigins contentOrigins;
         private string installationScanRoot;
         private string placementAsset;
+        private int placementLoadGeneration;
         private bool placementHasAbsoluteHeight;
         // How the junction being placed would sit in the road under the pointer; null when it places freely.
         private OmsiJunctionInsertionPlan placementPlan;
@@ -326,6 +336,7 @@ namespace OmsiMapEditor.UI
 
         // Object outlines are computed in the background and kept per OMSI installation.
         private readonly Dictionary<string, OmsiObjectOutline> outlineCache = new Dictionary<string, OmsiObjectOutline>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, MapCanvasElement.Footprint> preparedOutlineCache = new Dictionary<string, MapCanvasElement.Footprint>(StringComparer.OrdinalIgnoreCase);
         private string outlineInstallationRoot;
         private int outlineBuildGeneration;
         private bool outlinesBuilding;
@@ -807,6 +818,7 @@ namespace OmsiMapEditor.UI
                 StartRoadPortsWarmup();
             };
             objectRenderer = groundRenderer.gameObject.AddComponent<MapObjectRenderer>();
+            groundRenderer.TerrainParsed += parsed => objectRenderer?.ApplyParsedTerrain(parsed);
             objectRenderer.SetCamera(groundRenderer.ViewCamera);
             objectRenderer.SetGround(groundRenderer);
             objectRenderer.Loaded += ReportLoaded;
@@ -1203,7 +1215,7 @@ namespace OmsiMapEditor.UI
             if (createTemplate != null)
             {
                 CreateNewMap(createTemplate, Argument("-createMap", 2), Argument("-createMap", 3), OmsiNewMapOptions.FromTemplate(createTemplate));
-                while (OpeningMap)
+                while (creatingNewMap || OpeningMap)
                     yield return null;
                 Debug.Log("Create map: " + statusLabel?.text);
             }
@@ -1437,6 +1449,8 @@ namespace OmsiMapEditor.UI
                         BankDegrees = item.Record.BankDegrees
                     });
                 CommitEdits(edits);
+                while (referenceIndexLoading)
+                    yield return null;
                 Debug.Log("Move selection: " + statusLabel?.text);
             }
 
@@ -1458,6 +1472,8 @@ namespace OmsiMapEditor.UI
             if (Array.IndexOf(args, "-deleteSelection") >= 0 && selection.Count > 0)
             {
                 DeleteSelectedObjects();
+                while (referenceIndexLoading)
+                    yield return null;
                 Debug.Log("Delete selection: " + statusLabel?.text);
             }
 
@@ -1568,7 +1584,11 @@ namespace OmsiMapEditor.UI
             {
                 OpenExportDialog();
                 if (session != null && session.CanEdit)
+                {
                     ExportMap();
+                    while (exportingMap)
+                        yield return null;
+                }
                 Debug.Log("Export: " + statusLabel?.text);
             }
 
@@ -1691,6 +1711,8 @@ namespace OmsiMapEditor.UI
                     var chosenBefore = signalRouteSelected;
                     var cardsBefore = signalRouteButtons.Count;
                     DeleteSelectedObjects();
+                    while (referenceIndexLoading)
+                        yield return null;
                     var readingSeen = signalRouteBody != null && signalRouteBody.Q<Label>(className: "muted") != null;
                     var scrollBefore = signalRouteScroll;
                     var bodyBefore = signalRouteBody?.childCount ?? 0;
@@ -1720,6 +1742,8 @@ namespace OmsiMapEditor.UI
                             BankDegrees = item.Record.BankDegrees
                         });
                     CommitEdits(routeEdits);
+                    while (referenceIndexLoading)
+                        yield return null;
                     var afterStarted = Time.realtimeSinceStartup;
                     yield return null;
                     var readingShown = signalRouteBody != null && signalRouteBody.Q<Label>(className: "muted") != null;
@@ -1903,12 +1927,20 @@ namespace OmsiMapEditor.UI
             }
 
             if (int.TryParse(Argument("-addTile", 1), out var addX) && int.TryParse(Argument("-addTile", 2), out var addY))
+            {
                 AddTile(addX, addY);
+                while (OpeningMap)
+                    yield return null;
+            }
             if (int.TryParse(Argument("-deleteTile", 1), out var deleteX) && int.TryParse(Argument("-deleteTile", 2), out var deleteY))
             {
                 var doomed = currentSummary.Tiles.Find(tile => tile.X == deleteX && tile.Y == deleteY);
                 if (doomed != null)
+                {
                     DeleteTile(doomed);
+                    while (OpeningMap)
+                        yield return null;
+                }
             }
             if (int.TryParse(Argument("-hoverTileAdder", 1), out var hoverX) && int.TryParse(Argument("-hoverTileAdder", 2), out var hoverY))
                 mapCanvas?.HoverTileAdder(hoverX, hoverY);
@@ -2019,6 +2051,8 @@ namespace OmsiMapEditor.UI
                     yield return null;
                 SetTool(EditorTool.Terrain);
                 ChooseHeightMap(heightmapShow);
+                while (terrainJobRunning)
+                    yield return null;
             }
             if (heightmapExport != null || heightmapImport != null)
             {
@@ -2029,11 +2063,15 @@ namespace OmsiMapEditor.UI
                 if (heightmapExport != null)
                 {
                     ExportHeightMap(heightmapExport);
+                    while (terrainJobRunning)
+                        yield return null;
                     Debug.Log("Height map: " + statusLabel?.text);
                 }
                 if (heightmapImport != null)
                 {
                     ChooseHeightMap(heightmapImport);
+                    while (terrainJobRunning)
+                        yield return null;
                     terrainOptions?.ApplyImport(Array.IndexOf(args, "-heightmapAdd") >= 0,
                         int.TryParse(Argument("-heightmapSmooth", 1), out var smoothPasses) ? smoothPasses : (int?)null);
                     if (terrainOptions != null && pendingHeightMap != null &&
@@ -2049,6 +2087,8 @@ namespace OmsiMapEditor.UI
                             int.TryParse(Argument("-heightmapSmooth", 1), out var smoothAgain) ? smoothAgain : (int?)null);
                     }
                     LayHeightMap();
+                    while (terrainJobRunning)
+                        yield return null;
                     Debug.Log("Height map: " + statusLabel?.text);
                 }
             }
@@ -2485,9 +2525,12 @@ namespace OmsiMapEditor.UI
                 };
                 File.WriteAllText(fullProjectPath, JsonUtility.ToJson(project, true), new System.Text.UTF8Encoding(false));
                 // From now on the map is read through the project's workspace, which also receives the edits.
-                LoadMap(currentSummary.GlobalConfigPath, project.projectName, fullProjectPath, true);
-                RememberCurrent();
-                SetStatusT("map.project_saved", ("path", fullProjectPath), ("workspace", session.Workspace.WorkspacePath));
+                var globalConfigPath = currentSummary.GlobalConfigPath;
+                OpenMapInBackground(globalConfigPath, project.projectName, fullProjectPath, string.Empty, () =>
+                {
+                    RememberCurrent();
+                    SetStatusT("map.project_saved", ("path", fullProjectPath), ("workspace", session.Workspace.WorkspacePath));
+                }, keepView: true, failed: exception => SetStatusT("map.save_failed", ("reason", exception?.Message)), promptSignal: false);
             }
             catch (Exception exception)
             {
@@ -2525,6 +2568,16 @@ namespace OmsiMapEditor.UI
             chronoDate = null;
             chronoGeneration++;
             chronoTask = null;
+            terrainJobGeneration++;
+            if (terrainJobRunning)
+            {
+                terrainJobRunning = false;
+                terrainOptions?.SetBusy(false);
+            }
+            referenceIndexGeneration++;
+            referenceIndexLoading = false;
+            junctionTerrainRefitGeneration++;
+            junctionTerrainRefitting = false;
             editedVariant = null;
             newVariantFormOpen = false;
             variantToDelete = null;
@@ -2891,26 +2944,38 @@ namespace OmsiMapEditor.UI
             if (mapCanvas == null)
                 return;
 
+            var canvas = mapCanvas;
+            var generation = ++outlineBuildGeneration;
+            var openingGeneration = mapOpeningGeneration;
             var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(summary.RootPath);
             if (!string.Equals(root, outlineInstallationRoot, StringComparison.OrdinalIgnoreCase))
             {
                 outlineCache.Clear();
+                preparedOutlineCache.Clear();
                 outlineInstallationRoot = root;
             }
 
             var missing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var kinds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var tile in summary.Tiles)
+            {
                 foreach (var item in tile.Objects)
+                {
                     if (kinds.Add(item.AssetPath) && !outlineCache.ContainsKey(item.AssetPath))
                         missing.Add(item.AssetPath);
-            if (missing.Count == 0)
+                }
+            }
+
+            // Workers own these copies; placement can add an outline while this build is running.
+            var outlines = new Dictionary<string, OmsiObjectOutline>(outlineCache, StringComparer.OrdinalIgnoreCase);
+            var footprints = new Dictionary<string, MapCanvasElement.Footprint>(preparedOutlineCache, StringComparer.OrdinalIgnoreCase);
+            if (missing.Count == 0 && outlines.Count == footprints.Count)
             {
-                mapCanvas.SetOutlines(outlineCache);
+                outlinesBuilding = false;
+                canvas.SetPreparedOutlines(preparedOutlineCache);
                 return;
             }
 
-            var generation = ++outlineBuildGeneration;
             outlinesBuilding = true;
             // In folder order, so a hard disk reads the files with shorter seeks.
             var paths = new List<string>(missing);
@@ -2918,22 +2983,27 @@ namespace OmsiMapEditor.UI
             var task = Task.Run(() =>
             {
                 var catalog = new OmsiObjectOutlineCatalog(root);
-                var result = new Dictionary<string, OmsiObjectOutline>(StringComparer.OrdinalIgnoreCase);
                 foreach (var assetPath in paths)
-                    result[assetPath] = catalog.Get(assetPath);
-                return result;
+                    outlines[assetPath] = catalog.Get(assetPath);
+                foreach (var pair in outlines)
+                {
+                    if (!footprints.ContainsKey(pair.Key))
+                        footprints[pair.Key] = MapCanvasElement.BuildFootprint(pair.Value);
+                }
+                return (Outlines: outlines, Footprints: footprints);
             });
 
             IVisualElementScheduledItem poll = null;
-            poll = mapCanvas.schedule.Execute(() =>
+            poll = canvas.schedule.Execute(() =>
             {
                 if (!task.IsCompleted)
                     return;
                 poll.Pause();
-                // A newer map replaced this one while the outlines were computed.
                 if (generation != outlineBuildGeneration)
                     return;
                 outlinesBuilding = false;
+                if (openingGeneration != mapOpeningGeneration || !ReferenceEquals(summary, currentSummary) || !ReferenceEquals(canvas, mapCanvas))
+                    return;
                 if (task.IsFaulted)
                 {
                     Debug.LogException(task.Exception);
@@ -2941,13 +3011,17 @@ namespace OmsiMapEditor.UI
                     return;
                 }
 
-                foreach (var pair in task.Result)
+                foreach (var pair in task.Result.Outlines)
                     outlineCache[pair.Key] = pair.Value;
-                mapCanvas.SetOutlines(outlineCache);
+                foreach (var pair in task.Result.Footprints)
+                    preparedOutlineCache[pair.Key] = pair.Value;
+                canvas.SetPreparedOutlines(preparedOutlineCache);
                 var withOutline = 0;
                 foreach (var kind in kinds)
+                {
                     if (outlineCache.TryGetValue(kind, out var outline) && outline.Points.Length >= 2)
                         withOutline++;
+                }
                 SetStatusT("outlines.ready", ("count", withOutline), ("total", kinds.Count));
             }).Every(150);
         }
@@ -3118,8 +3192,14 @@ namespace OmsiMapEditor.UI
             foreach (var pair in moreSplines)
                 if (!ids.Contains(pair.Value.Id))
                     ids.Add(pair.Value.Id);
+            WithReferenceIndex(references => DeleteSelectedSplineWithReferences(ids, references));
+        }
+
+        private void DeleteSelectedSplineWithReferences(List<int> ids, OmsiReferenceIndex references)
+        {
+            if (!CanEdit || currentSummary == null)
+                return;
             using var deleteScope = PerformanceProfiler.Active.Scope(ProfilerScopeId.SplineDelete);
-            var references = session.GetReferenceIndex();
             var steps = new List<ObjectEditStep>();
             var changedTiles = new List<OmsiTileSummary>();
             var changedTerrainTiles = new List<OmsiTileSummary>();
@@ -3646,8 +3726,10 @@ namespace OmsiMapEditor.UI
                 SetStatusT("terrain.all.fits");
                 return;
             }
-            groundRenderer?.RefreshTerrain(tiles);
-            objectRenderer?.RefreshTerrain(tiles, session.Source);
+            if (groundRenderer != null)
+                groundRenderer.RefreshTerrain(tiles);
+            else
+                objectRenderer?.RefreshTerrain(tiles, session.Source);
             if (roadTerrain != null)
                 roadTerrain = new OmsiTerrainSampler(currentSummary, session.Source);
             foreach (var tile in tiles)
@@ -3714,8 +3796,10 @@ namespace OmsiMapEditor.UI
             }
             if (terrainTiles.Count > 0)
             {
-                groundRenderer?.RefreshTerrain(terrainTiles);
-                objectRenderer?.RefreshTerrain(terrainTiles, session.Source);
+                if (groundRenderer != null)
+                    groundRenderer.RefreshTerrain(terrainTiles);
+                else
+                    objectRenderer?.RefreshTerrain(terrainTiles, session.Source);
                 // The road tool follows the fitted terrain from now on.
                 if (roadTerrain != null)
                     roadTerrain = new OmsiTerrainSampler(currentSummary, session.Source);
@@ -5672,7 +5756,42 @@ namespace OmsiMapEditor.UI
         /// by values are saved together, all or none, as one write of each file they change (<see cref="OmsiMapSession.UpdateObjects"/>);
         /// a move into another tile or a copy in a chrono variant first saves those before it, so the files change in the order of the edits.
         /// </summary>
+        private bool EditsNeedReferenceIndex(List<MapObjectEdit> edits)
+        {
+            if (edits == null || session == null)
+                return false;
+            foreach (var edit in edits)
+            {
+                if (EditingVariant && !session.IsInEditedVariant(edit.Record))
+                {
+                    if (!SameValues(edit.Record, edit))
+                        return true;
+                    continue;
+                }
+                if (!EditingVariant && OtherTileAt(edit.Tile, edit.LocalX, edit.LocalY, out _, out _) != null)
+                    return true;
+            }
+            return false;
+        }
+
         private void CommitEdits(List<MapObjectEdit> edits)
+        {
+            if (edits == null || edits.Count == 0)
+                return;
+            if (!CanEditObjects)
+            {
+                SetStatus(ReadOnlyMessage("readonly.action.edit_it"));
+                return;
+            }
+            if (EditsNeedReferenceIndex(edits))
+            {
+                WithReferenceIndex(references => CommitEditsWithReferences(edits, references));
+                return;
+            }
+            CommitEditsWithReferences(edits, null);
+        }
+
+        private void CommitEditsWithReferences(List<MapObjectEdit> edits, OmsiReferenceIndex initialReferences)
         {
             if (edits == null || edits.Count == 0)
                 return;
@@ -5688,7 +5807,7 @@ namespace OmsiMapEditor.UI
             var transfers = new List<string>();
             var copies = new Dictionary<OmsiObjectRecord, OmsiObjectRecord>();
             var stale = new List<OmsiReference>();
-            OmsiReferenceIndex references = null;
+            OmsiReferenceIndex references = initialReferences;
             string failure = null;
             foreach (var edit in edits)
             {
@@ -6070,6 +6189,8 @@ namespace OmsiMapEditor.UI
                 // So does the signals tool.
                 if (activeTool == EditorTool.Signals)
                     RefreshSignalTarget();
+                // Keep the reference index incrementally warm in the background after edits so the next delete or transfer does not wait.
+                session?.WarmUpReferenceIndex();
             }
             finally
             {
@@ -6078,6 +6199,71 @@ namespace OmsiMapEditor.UI
                         "RefreshAfterChange",
                         (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
             }
+        }
+
+        /// <summary>
+        /// Runs <paramref name="action"/> with the current reference index immediately when it is already warm, or builds it
+        /// on a worker thread while locking editing so the main thread does not stall.
+        /// </summary>
+        private void WithReferenceIndex(Action<OmsiReferenceIndex> action)
+        {
+            if (action == null || session == null || currentSummary == null)
+                return;
+            if (session.TryGetReadyReferenceIndex(out var ready))
+            {
+                action(ready);
+                return;
+            }
+            if (referenceIndexLoading)
+                return;
+            var generation = ++referenceIndexGeneration;
+            var sessionSnapshot = session;
+            var summarySnapshot = currentSummary;
+            var started = PerformanceProfiler.Active.IsEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+            referenceIndexLoading = true;
+            RenderInspector();
+            UpdateToolbar();
+            Task<OmsiReferenceIndex> task;
+            try
+            {
+                task = sessionSnapshot.GetReferenceIndexAsync();
+            }
+            catch (Exception exception)
+            {
+                referenceIndexLoading = false;
+                RenderInspector();
+                UpdateToolbar();
+                Debug.LogException(exception);
+                SetStatus(exception.Message);
+                return;
+            }
+            StartCoroutine(FinishWithReferenceIndex(task, generation, sessionSnapshot, summarySnapshot, started, action));
+        }
+
+        private IEnumerator FinishWithReferenceIndex(Task<OmsiReferenceIndex> task, int generation, OmsiMapSession sessionSnapshot,
+            OmsiMapSummary summarySnapshot, long started, Action<OmsiReferenceIndex> action)
+        {
+            while (!task.IsCompleted)
+                yield return null;
+            if (generation != referenceIndexGeneration)
+                yield break;
+            referenceIndexLoading = false;
+            if (started != 0)
+                PerformanceProfiler.Active.RecordEvent(
+                    "BuildReferenceIndex",
+                    (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+            RenderInspector();
+            UpdateToolbar();
+            if (!ReferenceEquals(session, sessionSnapshot) || !ReferenceEquals(currentSummary, summarySnapshot))
+                yield break;
+            if (task.IsFaulted)
+            {
+                var exception = task.Exception?.GetBaseException();
+                Debug.LogException(exception);
+                SetStatus(exception?.Message ?? string.Empty);
+                yield break;
+            }
+            action(task.Result);
         }
 
         private OmsiReferenceIndex BuildReferenceIndexProfiled()
@@ -6330,178 +6516,309 @@ namespace OmsiMapEditor.UI
             SetStatusT("terrain.status.ramp_laid", ("gradient", gradient), ("length", length));
         }
 
+        private sealed class HeightMapLoadResult
+        {
+            public OmsiGeoDem GeoDem;
+            public OmsiGreyPicture Picture;
+            public OmsiHeightRange Range;
+            public OmsiCrsSpec? DetectedCrs;
+        }
+
+        private sealed class HeightMapLayResult
+        {
+            public OmsiTerrainChange Change;
+            public int SampledVertices;
+            public double? MeasuredBase;
+            public bool IsGeoreferenced;
+        }
+
+        private int BeginTerrainJob(string statusText)
+        {
+            var generation = ++terrainJobGeneration;
+            terrainJobRunning = true;
+            terrainOptions?.SetBusy(true);
+            RenderInspector();
+            UpdateToolbar();
+            if (!string.IsNullOrEmpty(statusText))
+                SetStatus(statusText);
+            return generation;
+        }
+
+        private void EndTerrainJob()
+        {
+            terrainJobRunning = false;
+            terrainOptions?.SetBusy(false);
+            RenderInspector();
+            UpdateToolbar();
+        }
+
         /// <summary>
         /// Writes the ground as a height map (ADR 040, stage 3): a 16-bit grey PNG and a .txt beside it with its lowest and
         /// highest height, where the user chooses, or at the path given.
         /// </summary>
         private void ExportHeightMap(string path)
         {
-            if (currentSummary == null || session == null)
+            if (currentSummary == null || session == null || terrainJobRunning || ReadingMapInBackground)
                 return;
             var name = string.IsNullOrWhiteSpace(currentSummary.FriendlyName) ? currentSummary.Name : currentSummary.FriendlyName;
             path = path ?? WindowsFileDialog.SaveFile(Loc.T("filedialog.export_heights"), WindowsFileDialog.PngFilter, "png", SanitizeFileName(name) + "_heights.png");
             if (string.IsNullOrEmpty(path))
                 return;
-            try
+            var sessionSnapshot = session;
+            var summarySnapshot = currentSummary;
+            var generation = BeginTerrainJob(Loc.T("terrain.export") + "...");
+            var task = Task.Run(() =>
             {
-                var export = session.ExportHeightMap(currentSummary);
+                var export = sessionSnapshot.ExportHeightMap(summarySnapshot);
                 File.WriteAllBytes(path, export.Png);
                 File.WriteAllText(Path.ChangeExtension(path, ".txt"), export.Note);
-                SetStatusT("heightmap.status.written", ("width", export.Width), ("height", export.Height), ("lowest", export.Range.Lowest), ("highest", export.Range.Highest), ("file", Path.GetFileName(Path.ChangeExtension(path, ".txt"))));
-            }
-            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidOperationException ||
-                                              exception is InvalidDataException)
+                return export;
+            });
+            StartCoroutine(FinishExportHeightMap(task, generation, path));
+        }
+
+        private IEnumerator FinishExportHeightMap(Task<OmsiHeightMapExport> task, int generation, string path)
+        {
+            while (!task.IsCompleted)
+                yield return null;
+            if (generation != terrainJobGeneration)
+                yield break;
+            EndTerrainJob();
+            if (task.IsFaulted)
             {
+                var exception = task.Exception?.GetBaseException();
                 Debug.LogException(exception);
-                SetStatusT("heightmap.status.write_failed", ("reason", exception.Message));
+                SetStatusT("heightmap.status.write_failed", ("reason", exception?.Message));
+                yield break;
             }
+            var export = task.Result;
+            SetStatusT("heightmap.status.written", ("width", export.Width), ("height", export.Height), ("lowest", export.Range.Lowest), ("highest", export.Range.Highest), ("file", Path.GetFileName(Path.ChangeExtension(path, ".txt"))));
+        }
+
+        /// <summary>Reads and normalizes a height map or georeferenced DEM off the main thread.</summary>
+        private static HeightMapLoadResult LoadHeightMapFile(string path)
+        {
+            var bytes = File.ReadAllBytes(path);
+            OmsiHeightRange? fromPicture = null;
+            OmsiGeoDem geoDem = null;
+            OmsiGreyPicture picture;
+            if (OmsiGeoDem.IsAsciiGrid(bytes) || OmsiTiff.IsTiff(bytes))
+            {
+                var prj = Path.ChangeExtension(path, ".prj");
+                geoDem = OmsiGeoDem.Load(bytes, path, File.Exists(prj) ? File.ReadAllText(prj) : null);
+                if (double.IsNaN(geoDem.Lowest) || double.IsInfinity(geoDem.Lowest) ||
+                    double.IsNaN(geoDem.Highest) || double.IsInfinity(geoDem.Highest))
+                    throw new InvalidDataException("The elevation file contains no valid height samples.");
+                if (OmsiTiff.IsTiff(bytes))
+                {
+                    if (geoDem.IsRealHeights)
+                    {
+                        var scaleLow = geoDem.Lowest;
+                        var scaleHigh = Math.Max(geoDem.Highest, scaleLow + 0.01);
+                        var values = new float[geoDem.Metres.Length];
+                        var span = scaleHigh - scaleLow;
+                        for (var index = 0; index < values.Length; index++)
+                        {
+                            var sample = geoDem.Metres[index];
+                            values[index] = float.IsNaN(sample) ? 0f : (float)Math.Max(0.0, Math.Min(1.0, (sample - scaleLow) / span));
+                        }
+                        picture = new OmsiGreyPicture(geoDem.Width, geoDem.Height, values, false);
+                        fromPicture = new OmsiHeightRange { Lowest = scaleLow, Highest = scaleHigh };
+                    }
+                    else
+                    {
+                        picture = OmsiTiff.Decode(bytes, out fromPicture);
+                    }
+                }
+                else
+                {
+                    var values = new float[geoDem.Metres.Length];
+                    var span = geoDem.Highest - geoDem.Lowest;
+                    for (var index = 0; index < values.Length; index++)
+                        values[index] = float.IsNaN(geoDem.Metres[index]) || span == 0 ? 0f : (float)((geoDem.Metres[index] - geoDem.Lowest) / span);
+                    picture = new OmsiGreyPicture(geoDem.Width, geoDem.Height, values, false);
+                    fromPicture = new OmsiHeightRange { Lowest = geoDem.Lowest, Highest = geoDem.Highest };
+                }
+            }
+            else
+                picture = OmsiPng.DecodeGrey(bytes);
+
+            var note = Path.ChangeExtension(path, ".txt");
+            // The heights in the .txt beside it, as openMapper writes them; else a TIFF's own heights in metres; else 0 to 100 m.
+            var range = (File.Exists(note) ? OmsiHeightMap.ReadRange(File.ReadAllText(note)) : null) ?? fromPicture ?? new OmsiHeightRange { Lowest = 0, Highest = 100 };
+            var detected = geoDem?.Crs;
+            if (!detected.HasValue && geoDem != null && geoDem.OriginX >= 800000 && geoDem.OriginX <= 870000 &&
+                geoDem.OriginY >= 800000 && geoDem.OriginY <= 870000 && OmsiCrs.TryFromEpsg(2326, out var hk1980))
+                detected = hk1980;
+            return new HeightMapLoadResult
+            {
+                GeoDem = geoDem,
+                Picture = picture,
+                Range = range,
+                DetectedCrs = detected
+            };
         }
 
         /// <summary>Reads a picture to lay over the map and shows its settings: the heights from the .txt beside it, or 0 to 100 m.</summary>
         private void ChooseHeightMap(string path)
         {
-            if (currentSummary == null || terrainOptions == null)
+            if (currentSummary == null || terrainOptions == null || terrainJobRunning || ReadingMapInBackground)
                 return;
             path = path ?? WindowsFileDialog.OpenFile(Loc.T("filedialog.open_heights"), WindowsFileDialog.HeightMapFilter);
             if (string.IsNullOrEmpty(path))
                 return;
-            try
+            var summarySnapshot = currentSummary;
+            var generation = BeginTerrainJob(Loc.T("terrain.import") + "...");
+            var task = Task.Run(() => LoadHeightMapFile(path));
+            StartCoroutine(FinishChooseHeightMap(task, generation, path, summarySnapshot));
+        }
+
+        private IEnumerator FinishChooseHeightMap(Task<HeightMapLoadResult> task, int generation, string path, OmsiMapSummary summarySnapshot)
+        {
+            while (!task.IsCompleted)
+                yield return null;
+            if (generation != terrainJobGeneration)
+                yield break;
+            EndTerrainJob();
+            if (task.IsFaulted)
             {
-                var bytes = File.ReadAllBytes(path);
-                OmsiHeightRange? fromPicture = null;
-                pendingGeoDem = null;
-                if (OmsiGeoDem.IsAsciiGrid(bytes) || OmsiTiff.IsTiff(bytes))
-                {
-                    var prj = Path.ChangeExtension(path, ".prj");
-                    pendingGeoDem = OmsiGeoDem.Load(bytes, path, File.Exists(prj) ? File.ReadAllText(prj) : null);
-                    if (double.IsNaN(pendingGeoDem.Lowest) || double.IsInfinity(pendingGeoDem.Lowest) ||
-                        double.IsNaN(pendingGeoDem.Highest) || double.IsInfinity(pendingGeoDem.Highest))
-                        throw new InvalidDataException("The elevation file contains no valid height samples.");
-                    if (OmsiTiff.IsTiff(bytes))
-                    {
-                        if (pendingGeoDem.IsRealHeights)
-                        {
-                            var scaleLow = pendingGeoDem.Lowest;
-                            var scaleHigh = Math.Max(pendingGeoDem.Highest, scaleLow + 0.01);
-                            var values = new float[pendingGeoDem.Metres.Length];
-                            var span = scaleHigh - scaleLow;
-                            for (var index = 0; index < values.Length; index++)
-                            {
-                                var sample = pendingGeoDem.Metres[index];
-                                values[index] = float.IsNaN(sample) ? 0f : (float)Math.Max(0.0, Math.Min(1.0, (sample - scaleLow) / span));
-                            }
-                            pendingHeightMap = new OmsiGreyPicture(pendingGeoDem.Width, pendingGeoDem.Height, values, false);
-                            fromPicture = new OmsiHeightRange { Lowest = scaleLow, Highest = scaleHigh };
-                        }
-                        else
-                        {
-                            pendingHeightMap = OmsiTiff.Decode(bytes, out fromPicture);
-                        }
-                    }
-                    else
-                    {
-                        var values = new float[pendingGeoDem.Metres.Length];
-                        var span = pendingGeoDem.Highest - pendingGeoDem.Lowest;
-                        for (var index = 0; index < values.Length; index++)
-                            values[index] = float.IsNaN(pendingGeoDem.Metres[index]) || span == 0 ? 0f : (float)((pendingGeoDem.Metres[index] - pendingGeoDem.Lowest) / span);
-                        pendingHeightMap = new OmsiGreyPicture(pendingGeoDem.Width, pendingGeoDem.Height, values, false);
-                        fromPicture = new OmsiHeightRange { Lowest = pendingGeoDem.Lowest, Highest = pendingGeoDem.Highest };
-                    }
-                }
-                else
-                    pendingHeightMap = OmsiPng.DecodeGrey(bytes);
-                var note = Path.ChangeExtension(path, ".txt");
-                // The heights in the .txt beside it, as openMapper writes them; else a TIFF's own heights in metres; else 0 to 100 m.
-                var range = (File.Exists(note) ? OmsiHeightMap.ReadRange(File.ReadAllText(note)) : null) ?? fromPicture ?? new OmsiHeightRange { Lowest = 0, Highest = 100 };
-                var info = string.Empty;
-                if (OmsiHeightMap.Extent(currentSummary, out var minX, out var minY, out var maxX, out var maxY))
-                {
-                    var width = (maxX - minX + 1) * currentSummary.TileSizeMeters;
-                    var height = (maxY - minY + 1) * currentSummary.TileSizeMeters;
-                    info = Loc.T("heightmap.info", ("width", pendingHeightMap.Width), ("height", pendingHeightMap.Height), ("meterWidth", width), ("meterHeight", height),
-                        ("pixel", width / Math.Max(1, pendingHeightMap.Width - 1)));
-                }
-                var detected = pendingGeoDem?.Crs;
-                if (!detected.HasValue && pendingGeoDem != null && pendingGeoDem.OriginX >= 800000 && pendingGeoDem.OriginX <= 870000 &&
-                    pendingGeoDem.OriginY >= 800000 && pendingGeoDem.OriginY <= 870000 && OmsiCrs.TryFromEpsg(2326, out var hk1980))
-                    detected = hk1980;
-                terrainOptions.ShowImport(Path.GetFileName(path), info, range, pendingHeightMap.Coarse,
-                    pendingGeoDem != null && pendingGeoDem.HasGeoTransform && Georeference() != null, detected,
-                    detected?.DefaultVerticalOffsetMetres ?? 0);
-                SetStatusT("heightmap.status.choose", ("file", Path.GetFileName(path)));
-            }
-            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException ||
-                                              exception is ArgumentException)
-            {
+                var exception = task.Exception?.GetBaseException();
                 Debug.LogException(exception);
                 pendingHeightMap = null;
                 pendingGeoDem = null;
-                terrainOptions.HideImport();
-                SetStatusT("pictures.unreadable", ("reason", exception.Message));
+                terrainOptions?.HideImport();
+                SetStatusT("pictures.unreadable", ("reason", exception?.Message));
+                yield break;
             }
+            if (!ReferenceEquals(summarySnapshot, currentSummary) || terrainOptions == null)
+                yield break;
+
+            var loaded = task.Result;
+            pendingGeoDem = loaded.GeoDem;
+            pendingHeightMap = loaded.Picture;
+            var info = string.Empty;
+            if (OmsiHeightMap.Extent(currentSummary, out var minX, out var minY, out var maxX, out var maxY))
+            {
+                var width = (maxX - minX + 1) * currentSummary.TileSizeMeters;
+                var height = (maxY - minY + 1) * currentSummary.TileSizeMeters;
+                info = Loc.T("heightmap.info", ("width", pendingHeightMap.Width), ("height", pendingHeightMap.Height), ("meterWidth", width), ("meterHeight", height),
+                    ("pixel", width / Math.Max(1, pendingHeightMap.Width - 1)));
+            }
+            terrainOptions.ShowImport(Path.GetFileName(path), info, loaded.Range, pendingHeightMap.Coarse,
+                pendingGeoDem != null && pendingGeoDem.HasGeoTransform && Georeference() != null, loaded.DetectedCrs,
+                loaded.DetectedCrs?.DefaultVerticalOffsetMetres ?? 0);
+            SetStatusT("heightmap.status.choose", ("file", Path.GetFileName(path)));
         }
 
         /// <summary>Lays the chosen height map over all tiles with the settings shown, as one step.</summary>
         private void LayHeightMap()
         {
-            if (pendingHeightMap == null || terrainOptions == null || !CanEdit)
+            if (pendingHeightMap == null || terrainOptions == null || !CanEdit || terrainJobRunning)
                 return;
-            OmsiTerrainChange change;
-            try
+
+            var sessionSnapshot = session;
+            var summarySnapshot = currentSummary;
+            var useCoordinates = pendingGeoDem != null && terrainOptions.UseCoordinates;
+            Task<HeightMapLayResult> task;
+            if (useCoordinates)
             {
-                if (pendingGeoDem != null && terrainOptions.UseCoordinates)
+                var geo = Georeference();
+                var verticalOffset = terrainOptions.VerticalOffset;
+                if (geo == null || !verticalOffset.HasValue)
                 {
-                    var geo = Georeference();
-                    if (geo == null || !terrainOptions.VerticalOffset.HasValue)
-                    {
-                        SetStatusT("heightmap.status.numbers");
-                        return;
-                    }
-                    change = session.ImportGeoreferencedDem(currentSummary, geo, pendingGeoDem, terrainOptions.ChosenCrs,
-                        terrainOptions.VerticalOffset.Value, geoSettings?.Heights.Relative ?? false, geoSettings?.Heights.Base,
-                        terrainOptions.ImportSmoothing * 5.0, terrainOptions.ImportAdds, out var sampledVertices, out var measuredBase);
-                    if (sampledVertices == 0)
-                    {
-                        SetStatusT("terrain.import.no_overlap");
-                        return;
-                    }
-                    if (measuredBase.HasValue && geoSettings != null && geoSettings.Heights.Relative)
-                    {
-                        geoSettings.Heights.Base = measuredBase;
-                        SaveGeo();
-                        ShowGeo();
-                    }
+                    SetStatusT("heightmap.status.numbers");
+                    return;
                 }
-                else
+                var geoDem = pendingGeoDem;
+                var chosenCrs = terrainOptions.ChosenCrs;
+                var offset = verticalOffset.Value;
+                var relative = geoSettings?.Heights.Relative ?? false;
+                var baseHeight = geoSettings?.Heights.Base;
+                var smoothingMetres = terrainOptions.ImportSmoothing * 5.0;
+                var adds = terrainOptions.ImportAdds;
+                var generation = BeginTerrainJob(Loc.T("terrain.lay") + "...");
+                task = Task.Run(() =>
                 {
-                    var range = terrainOptions.ImportRange;
-                    if (!range.HasValue)
+                    var change = sessionSnapshot.ImportGeoreferencedDem(summarySnapshot, geo, geoDem, chosenCrs,
+                        offset, relative, baseHeight, smoothingMetres, adds, out var sampledVertices, out var measuredBase);
+                    return new HeightMapLayResult
                     {
-                        SetStatusT("heightmap.status.numbers");
-                        return;
-                    }
-                    var picture = new OmsiGreyPicture(pendingHeightMap.Width, pendingHeightMap.Height, (float[])pendingHeightMap.Values.Clone(), pendingHeightMap.Coarse);
-                    picture.Smooth(terrainOptions.ImportSmoothing);
-                    change = session.ImportHeightMap(currentSummary, picture, range.Value, terrainOptions.ImportAdds);
-                }
+                        Change = change,
+                        SampledVertices = sampledVertices,
+                        MeasuredBase = measuredBase,
+                        IsGeoreferenced = true
+                    };
+                });
+                StartCoroutine(FinishLayHeightMap(task, generation, summarySnapshot));
             }
-            catch (Exception exception) when (exception is InvalidOperationException || exception is IOException || exception is InvalidDataException)
+            else
             {
+                var range = terrainOptions.ImportRange;
+                if (!range.HasValue)
+                {
+                    SetStatusT("heightmap.status.numbers");
+                    return;
+                }
+                var heightMap = pendingHeightMap;
+                var smoothing = terrainOptions.ImportSmoothing;
+                var adds = terrainOptions.ImportAdds;
+                var heightRange = range.Value;
+                var generation = BeginTerrainJob(Loc.T("terrain.lay") + "...");
+                task = Task.Run(() =>
+                {
+                    var picture = new OmsiGreyPicture(heightMap.Width, heightMap.Height, (float[])heightMap.Values.Clone(), heightMap.Coarse);
+                    picture.Smooth(smoothing);
+                    var change = sessionSnapshot.ImportHeightMap(summarySnapshot, picture, heightRange, adds);
+                    return new HeightMapLayResult
+                    {
+                        Change = change,
+                        IsGeoreferenced = false
+                    };
+                });
+                StartCoroutine(FinishLayHeightMap(task, generation, summarySnapshot));
+            }
+        }
+
+        private IEnumerator FinishLayHeightMap(Task<HeightMapLayResult> task, int generation, OmsiMapSummary summarySnapshot)
+        {
+            while (!task.IsCompleted)
+                yield return null;
+            if (generation != terrainJobGeneration)
+                yield break;
+            EndTerrainJob();
+            if (task.IsFaulted)
+            {
+                var exception = task.Exception?.GetBaseException();
                 Debug.LogException(exception);
-                SetStatusT("heightmap.status.lay_failed", ("reason", exception.Message));
-                return;
+                SetStatusT("heightmap.status.lay_failed", ("reason", exception?.Message));
+                yield break;
+            }
+            if (!ReferenceEquals(summarySnapshot, currentSummary))
+                yield break;
+
+            var result = task.Result;
+            if (result.IsGeoreferenced && result.SampledVertices == 0)
+            {
+                SetStatusT("terrain.import.no_overlap");
+                yield break;
+            }
+            if (result.IsGeoreferenced && result.MeasuredBase.HasValue && geoSettings != null && geoSettings.Heights.Relative)
+            {
+                geoSettings.Heights.Base = result.MeasuredBase;
+                SaveGeo();
+                ShowGeo();
             }
             pendingHeightMap = null;
             pendingGeoDem = null;
-            terrainOptions.HideImport();
-            if (change == null)
+            terrainOptions?.HideImport();
+            if (result.Change == null)
             {
                 SetStatusT("heightmap.status.nothing");
-                return;
+                yield break;
             }
-            PushHistory(new ObjectEditStep { TerrainChange = change, Description = Loc.T("heightmap.step") });
-            RefreshGround(change.Tiles);
-            SetStatusT("heightmap.status.laid", ("count", change.Tiles.Count));
+            PushHistory(new ObjectEditStep { TerrainChange = result.Change, Description = Loc.T("heightmap.step") });
+            RefreshGround(result.Change.Tiles);
+            SetStatusT("heightmap.status.laid", ("count", result.Change.Tiles.Count));
         }
 
         /// <summary>
@@ -6659,9 +6976,13 @@ namespace OmsiMapEditor.UI
             var list = new List<OmsiTileSummary>(tiles);
             if (list.Count == 0)
                 return;
-            groundRenderer?.RefreshTerrain(list);
-            groundRenderer?.RefreshWater(currentSummary);
-            objectRenderer?.RefreshTerrain(list, session.Source);
+            if (groundRenderer != null)
+            {
+                groundRenderer.RefreshTerrain(list);
+                groundRenderer.RefreshWater(currentSummary);
+            }
+            else
+                objectRenderer?.RefreshTerrain(list, session.Source);
             if (roadTerrain != null)
                 roadTerrain = new OmsiTerrainSampler(currentSummary, session.Source);
             UpdateMapStateLabel();
@@ -7148,17 +7469,43 @@ namespace OmsiMapEditor.UI
                 junctionTerrainPlaces = null;
                 return;
             }
-            List<OmsiTileSummary> tiles;
+            IReadOnlyList<OmsiJunctionTerrainPlace> places;
+            IReadOnlyList<OmsiJunctionTerrainPlace> before;
             try
             {
-                var places = session.JunctionTerrainPlaces(currentSummary);
+                places = session.JunctionTerrainPlaces(currentSummary);
                 var state = JunctionStateText(places);
                 if (state == junctionTerrainState)
                     return;
                 junctionTerrainState = state;
-                var before = junctionTerrainPlaces;
+                before = junctionTerrainPlaces;
                 // Known again only once the fit succeeded; a failed fit leaves the next one to fit the whole map.
                 junctionTerrainPlaces = null;
+            }
+            catch (Exception exception) when (exception is IOException || exception is InvalidDataException || exception is UnauthorizedAccessException)
+            {
+                Debug.LogException(exception);
+                SetStatusT("terrain.junctions_failed", ("reason", exception.Message));
+                return;
+            }
+
+            if (before == null)
+            {
+                var sessionSnapshot = session;
+                var summarySnapshot = currentSummary;
+                var placesSnapshot = places;
+                var generation = ++junctionTerrainRefitGeneration;
+                junctionTerrainRefitting = true;
+                RenderInspector();
+                UpdateToolbar();
+                var task = Task.Run(() => sessionSnapshot.RefitTerrainAtJunctions(summarySnapshot, null, placesSnapshot));
+                StartCoroutine(FinishRefitTerrainAtJunctions(task, generation, sessionSnapshot, summarySnapshot, placesSnapshot));
+                return;
+            }
+
+            List<OmsiTileSummary> tiles;
+            try
+            {
                 tiles = session.RefitTerrainAtJunctions(currentSummary, before, places);
                 junctionTerrainPlaces = places;
             }
@@ -7168,10 +7515,41 @@ namespace OmsiMapEditor.UI
                 SetStatusT("terrain.junctions_failed", ("reason", exception.Message));
                 return;
             }
-            if (tiles.Count == 0)
+            ApplyRefittedJunctionTerrain(tiles);
+        }
+
+        private IEnumerator FinishRefitTerrainAtJunctions(Task<List<OmsiTileSummary>> task, int generation, OmsiMapSession sessionSnapshot,
+            OmsiMapSummary summarySnapshot, IReadOnlyList<OmsiJunctionTerrainPlace> placesSnapshot)
+        {
+            while (!task.IsCompleted)
+                yield return null;
+            if (generation != junctionTerrainRefitGeneration)
+                yield break;
+            junctionTerrainRefitting = false;
+            RenderInspector();
+            UpdateToolbar();
+            if (!ReferenceEquals(session, sessionSnapshot) || !ReferenceEquals(currentSummary, summarySnapshot))
+                yield break;
+            if (task.IsFaulted)
+            {
+                var exception = task.Exception?.GetBaseException();
+                Debug.LogException(exception);
+                SetStatusT("terrain.junctions_failed", ("reason", exception?.Message));
+                yield break;
+            }
+            junctionTerrainPlaces = placesSnapshot;
+            ApplyRefittedJunctionTerrain(task.Result);
+            session?.WarmUpReferenceIndex();
+        }
+
+        private void ApplyRefittedJunctionTerrain(List<OmsiTileSummary> tiles)
+        {
+            if (tiles == null || tiles.Count == 0 || session == null || currentSummary == null)
                 return;
-            groundRenderer?.RefreshTerrain(tiles);
-            objectRenderer?.RefreshTerrain(tiles, session.Source);
+            if (groundRenderer != null)
+                groundRenderer.RefreshTerrain(tiles);
+            else
+                objectRenderer?.RefreshTerrain(tiles, session.Source);
             if (roadTerrain != null)
                 roadTerrain = new OmsiTerrainSampler(currentSummary, session.Source);
         }
@@ -7536,10 +7914,9 @@ namespace OmsiMapEditor.UI
                 // clears the history. A move by values is all or none like every other step, so it needs no exception here.
                 if (exception is OmsiRollBackFailedException || !SameAppliedStates(step, applied))
                 {
-                    if (ReloadAfterFailedRollBack())
-                        SetStatus(message);
-                    else
-                        SetStatusT("history.rollback_failed_reload_failed", ("reason", exception.Message));
+                    ReloadAfterFailedRollBackInBackground(
+                        () => SetStatus(message),
+                        _ => SetStatusT("history.rollback_failed_reload_failed", ("reason", exception.Message)));
                     timetableStepPending = false;
                     return;
                 }
@@ -7815,10 +8192,9 @@ namespace OmsiMapEditor.UI
             {
                 Debug.LogException(exception);
                 var description = DescribeStep(step);
-                if (ReloadAfterFailedRollBack())
-                    SetStatus(Loc.T(undo ? "history.undo_failed" : "history.redo_failed", ("step", description), ("reason", exception.Message))) /* i18n:keys */;
-                else
-                    SetStatusT("history.rollback_failed_reload_failed", ("reason", exception.Message));
+                ReloadAfterFailedRollBackInBackground(
+                    () => SetStatus(Loc.T(undo ? "history.undo_failed" : "history.redo_failed", ("step", description), ("reason", exception.Message))) /* i18n:keys */,
+                    _ => SetStatusT("history.rollback_failed_reload_failed", ("reason", exception.Message)));
                 return;
             }
             catch (Exception exception)
@@ -7833,21 +8209,18 @@ namespace OmsiMapEditor.UI
             }
             // The step is done: the tiles changed, so the map is read again. When that fails, what is shown no longer matches the files.
             var stepDescription = DescribeStep(step);
-            try
+            ReloadMapInBackground(() =>
             {
-                ReloadMap();
-            }
-            catch (Exception exception)
+                to.Add(step);
+                UpdateToolbar();
+                SetStatus(Loc.T(undo ? "history.undid" : "history.redid", ("step", stepDescription))) /* i18n:keys */;
+            }, exception =>
             {
-                Debug.LogException(exception);
                 undoSteps.Clear();
                 redoSteps.Clear();
                 UpdateToolbar();
-                SetStatusT("history.rollback_failed_reload_failed", ("reason", exception.Message));
-                return;
-            }
-            to.Add(step);
-            SetStatus(Loc.T(undo ? "history.undid" : "history.redid", ("step", stepDescription))) /* i18n:keys */;
+                SetStatusT("history.rollback_failed_reload_failed", ("reason", exception?.Message));
+            });
         }
 
         /// <summary>
@@ -7879,10 +8252,9 @@ namespace OmsiMapEditor.UI
             {
                 Debug.LogException(exception);
                 var description = DescribeStep(step);
-                if (ReloadAfterFailedRollBack())
-                    SetStatus(Loc.T(undo ? "history.undo_failed" : "history.redo_failed", ("step", description), ("reason", exception.Message))) /* i18n:keys */;
-                else
-                    SetStatusT("history.rollback_failed_reload_failed", ("reason", exception.Message));
+                ReloadAfterFailedRollBackInBackground(
+                    () => SetStatus(Loc.T(undo ? "history.undo_failed" : "history.redo_failed", ("step", description), ("reason", exception.Message))) /* i18n:keys */,
+                    _ => SetStatusT("history.rollback_failed_reload_failed", ("reason", exception.Message)));
                 return;
             }
             catch (Exception exception)
@@ -7927,6 +8299,32 @@ namespace OmsiMapEditor.UI
             {
                 pendingRollBackFailure = null;
             }
+        }
+
+        /// <summary>Reads the map again on a worker thread after a step whose roll-back failed, clearing pending roll-back notes and history.</summary>
+        private void ReloadAfterFailedRollBackInBackground(Action onReloaded, Action<Exception> onFailed)
+        {
+            pendingRollBackFailure = null;
+            if (session == null)
+            {
+                undoSteps.Clear();
+                redoSteps.Clear();
+                UpdateToolbar();
+                onFailed?.Invoke(null);
+                return;
+            }
+            ReloadMapInBackground(() =>
+            {
+                pendingRollBackFailure = null;
+                onReloaded?.Invoke();
+            }, exception =>
+            {
+                pendingRollBackFailure = null;
+                undoSteps.Clear();
+                redoSteps.Clear();
+                UpdateToolbar();
+                onFailed?.Invoke(exception);
+            }, discardLabelEdits: true);
         }
 
         /// <summary>
@@ -8008,13 +8406,15 @@ namespace OmsiMapEditor.UI
                 SetStatusT("tile.status.add_failed", ("x", x), ("y", y), ("reason", exception.Message));
                 return;
             }
-            ReloadMap();
-            PushHistory(new ObjectEditStep { TileChange = change });
-            var tile = currentSummary.Tiles.Find(candidate => candidate.X == x && candidate.Y == y);
-            if (tile != null)
-                SelectTile(tile, false);
-            SetStatusT("tile.status.added", ("x", x), ("y", y));
-            TileAddedForImagery(x, y);
+            ReloadMapInBackground(() =>
+            {
+                PushHistory(new ObjectEditStep { TileChange = change });
+                var tile = currentSummary.Tiles.Find(candidate => candidate.X == x && candidate.Y == y);
+                if (tile != null)
+                    SelectTile(tile, false);
+                SetStatusT("tile.status.added", ("x", x), ("y", y));
+                TileAddedForImagery(x, y);
+            }, exception => SetStatusT("tile.status.add_failed", ("x", x), ("y", y), ("reason", exception?.Message)));
         }
 
         /// <summary>Takes a tile out of the map, as long as nothing outside it needs it; otherwise says what does.</summary>
@@ -8044,9 +8444,11 @@ namespace OmsiMapEditor.UI
                 SetStatus(Loc.T("tile.status.stays", ("x", tile.X), ("y", tile.Y), ("list", JoinLimited(new List<string>(result.Blockers)))));
                 return;
             }
-            ReloadMap();
-            PushHistory(new ObjectEditStep { TileChange = result.Change });
-            SetStatusT("tile.status.deleted", ("x", tile.X), ("y", tile.Y));
+            ReloadMapInBackground(() =>
+            {
+                PushHistory(new ObjectEditStep { TileChange = result.Change });
+                SetStatusT("tile.status.deleted", ("x", tile.X), ("y", tile.Y));
+            }, exception => SetStatusT("tile.status.delete_failed", ("x", tile.X), ("y", tile.Y), ("reason", exception?.Message)));
         }
 
         private static void Touch(List<MapSelectionItem> touched, OmsiTileSummary tile, OmsiObjectRecord item)
@@ -8153,6 +8555,13 @@ namespace OmsiMapEditor.UI
             }
 
             var targets = new List<MapSelectionItem>(selection);
+            WithReferenceIndex(references => DeleteSelectedObjectsWithReferences(targets, references));
+        }
+
+        private void DeleteSelectedObjectsWithReferences(List<MapSelectionItem> targets, OmsiReferenceIndex references)
+        {
+            if (!CanEditObjects || currentSummary == null)
+                return;
             var parts = new List<ObjectEditStep>();
             var kept = new List<MapSelectionItem>();
             var reasons = new List<string>();
@@ -8161,7 +8570,6 @@ namespace OmsiMapEditor.UI
             try
             {
                 // One index for all objects; deleting objects does not add references.
-                var references = BuildReferenceIndexProfiled();
                 foreach (var entry in targets)
                 {
                     var result = session.DeleteObject(currentSummary, entry.Tile, entry.Record, references);
@@ -8360,56 +8768,135 @@ namespace OmsiMapEditor.UI
                 SetStatus(ReadOnlyMessage("readonly.action.place_objects"));
                 return;
             }
+
+            mapCanvas?.EndPlacement();
             clipboardPlacing = false;
-            placementIsEntryPoint = string.Equals(assetPath, OmsiNewMap.EntryPointObject, StringComparison.OrdinalIgnoreCase);
-            var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath);
+            placementIsEntryPoint = false;
+            placementPlan = null;
+            placementAttach = null;
+            placementSnapMessage = null;
+            var generation = ++placementLoadGeneration;
+            var summarySnapshot = currentSummary;
+            var sessionSnapshot = session;
+            var openingGeneration = mapOpeningGeneration;
+            var canvas = mapCanvas;
+            var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(summarySnapshot.RootPath);
+            var readOutline = !outlineCache.ContainsKey(assetPath) && string.Equals(root, outlineInstallationRoot, StringComparison.OrdinalIgnoreCase);
+            // Reserve the request so Escape, a tool change or another choice can cancel it before its files are ready.
+            placementAsset = assetPath;
             placementHasAbsoluteHeight = false;
-            var problem = (string)null;
-            try
+
+            (bool AbsoluteHeight, bool EntryPoint, bool Missing, string Error, OmsiObjectOutline Outline, MapCanvasElement.Footprint Footprint) ReadPlacement()
             {
-                var scoPath = OmsiRelativePath.Resolve(root, assetPath);
-                if (File.Exists(scoPath))
+                var absoluteHeight = false;
+                var entryPoint = string.Equals(assetPath, OmsiNewMap.EntryPointObject, StringComparison.OrdinalIgnoreCase);
+                var missing = false;
+                string error = null;
+                OmsiObjectOutline outline = null;
+                MapCanvasElement.Footprint footprint = null;
+                try
                 {
-                    var sceneryObject = OmsiSceneryObject.Parse(File.ReadAllBytes(scoPath));
-                    placementHasAbsoluteHeight = sceneryObject.HasAbsoluteHeight || sceneryObject.HasSplineHelper;
-                    placementIsEntryPoint |= sceneryObject.IsEntryPoint;
+                    var scoPath = OmsiRelativePath.Resolve(root, assetPath);
+                    if (File.Exists(scoPath))
+                    {
+                        var sceneryObject = OmsiSceneryObject.Parse(File.ReadAllBytes(scoPath));
+                        absoluteHeight = sceneryObject.HasAbsoluteHeight || sceneryObject.HasSplineHelper;
+                        entryPoint |= sceneryObject.IsEntryPoint;
+                    }
+                    else
+                    {
+                        missing = true;
+                    }
+
+                    if (readOutline)
+                    {
+                        outline = new OmsiObjectOutlineCatalog(root).Get(assetPath);
+                        footprint = MapCanvasElement.BuildFootprint(outline);
+                    }
                 }
-                else
+                catch (Exception exception) when (exception is IOException || exception is InvalidDataException ||
+                                                  exception is UnauthorizedAccessException || exception is ArgumentException)
                 {
-                    problem = " " + Loc.T("place.problem_missing");
+                    error = exception.Message;
+                }
+                return (absoluteHeight, entryPoint, missing, error, outline, footprint);
+            }
+
+            bool IsCurrentRequest()
+            {
+                return generation == placementLoadGeneration && openingGeneration == mapOpeningGeneration &&
+                    ReferenceEquals(summarySnapshot, currentSummary) && ReferenceEquals(sessionSnapshot, session) &&
+                    ReferenceEquals(canvas, mapCanvas) && placementAsset == assetPath && !clipboardPlacing && CanEditObjects;
+            }
+
+            void ApplyPlacement((bool AbsoluteHeight, bool EntryPoint, bool Missing, string Error, OmsiObjectOutline Outline, MapCanvasElement.Footprint Footprint) result)
+            {
+                if (!IsCurrentRequest())
+                    return;
+
+                placementHasAbsoluteHeight = result.AbsoluteHeight;
+                placementIsEntryPoint = result.EntryPoint;
+                if (result.Outline != null && string.Equals(root, outlineInstallationRoot, StringComparison.OrdinalIgnoreCase))
+                {
+                    outlineCache[assetPath] = result.Outline;
+                    preparedOutlineCache[assetPath] = result.Footprint;
+                    canvas?.AddOutline(assetPath, result.Footprint);
                 }
 
-                // One outline is quick to compute; the preview needs it right away.
-                if (!outlineCache.ContainsKey(assetPath) && string.Equals(root, outlineInstallationRoot, StringComparison.OrdinalIgnoreCase))
+                // Reject entry points that the current chrono variant or map cannot accept.
+                var entryProblem = placementIsEntryPoint ? EntryPlacementProblem() : null;
+                if (entryProblem != null)
                 {
-                    outlineCache[assetPath] = new OmsiObjectOutlineCatalog(root).Get(assetPath);
-                    mapCanvas?.SetOutlines(outlineCache);
+                    StopPlacement();
+                    SetStatus(entryProblem);
+                    return;
                 }
-            }
-            catch (Exception exception) when (exception is IOException || exception is InvalidDataException ||
-                                              exception is UnauthorizedAccessException || exception is ArgumentException)
-            {
-                problem = " " + Loc.T("place.problem_unreadable", ("reason", exception.Message));
+
+                canvas?.BeginPlacement(assetPath, canvas.PlacementHeading);
+                if (RandomHeadingOn && !placementIsEntryPoint)
+                    RollPlacementHeading();
+                if (canvas != null)
+                    objectsPanel?.ShowHeading(canvas.PlacementHeading);
+                UpdateToolbar();
+                canvas?.Focus();
+                var problem = result.Error != null ? " " + Loc.T("place.problem_unreadable", ("reason", result.Error))
+                    : result.Missing ? " " + Loc.T("place.problem_missing") : string.Empty;
+                SetStatus(Loc.T("place.status.placing", ("path", assetPath), ("problem", problem)));
             }
 
-            // An entry point that cannot be made here (chrono variant, no [entrypoints] list) is not carried around: say why right away.
-            var entryProblem = placementIsEntryPoint ? EntryPlacementProblem() : null;
-            if (entryProblem != null)
+            // Command-line edits immediately use the selected asset and its metadata.
+            var placementArguments = Environment.GetCommandLineArgs();
+            if (Application.isBatchMode || Array.IndexOf(placementArguments, "-screenshot") >= 0 || Array.IndexOf(placementArguments, "-place") >= 0)
             {
-                StopPlacement();
-                SetStatus(entryProblem);
+                ApplyPlacement(ReadPlacement());
                 return;
             }
 
-            placementAsset = assetPath;
-            mapCanvas?.BeginPlacement(assetPath, mapCanvas.PlacementHeading);
-            if (RandomHeadingOn && !placementIsEntryPoint)
-                RollPlacementHeading();
-            if (mapCanvas != null)
-                objectsPanel?.ShowHeading(mapCanvas.PlacementHeading);
             UpdateToolbar();
-            mapCanvas?.Focus();
-            SetStatus(Loc.T("place.status.placing", ("path", assetPath), ("problem", problem ?? string.Empty)));
+            canvas?.Focus();
+            var task = Task.Run(ReadPlacement);
+            IVisualElementScheduledItem poll = null;
+            poll = (canvas ?? rootElement).schedule.Execute(() =>
+            {
+                if (!task.IsCompleted)
+                    return;
+                poll.Pause();
+                if (task.IsFaulted)
+                    Debug.LogException(task.Exception);
+                if (!IsCurrentRequest())
+                {
+                    if (generation == placementLoadGeneration && placementAsset == assetPath && !clipboardPlacing)
+                        StopPlacement();
+                    return;
+                }
+                if (task.IsFaulted)
+                {
+                    StopPlacement();
+                    SetStatus(Loc.T("place.problem_unreadable", ("reason", task.Exception?.GetBaseException().Message ?? string.Empty)));
+                    return;
+                }
+                ApplyPlacement(task.Result);
+            }).Every(50);
         }
 
         private void PlaceChosenObject(MapPlacement placement)
@@ -8723,10 +9210,9 @@ namespace OmsiMapEditor.UI
             {
                 // Part of the revert may have stayed in the files: the map is read again, then the reason is shown.
                 Debug.LogException(exception);
-                if (ReloadAfterFailedRollBack())
-                    SetStatusT("tile.status.revert_failed", ("file", tile.FileName), ("reason", exception.Message));
-                else
-                    SetStatusT("history.rollback_failed_reload_failed", ("reason", exception.Message));
+                ReloadAfterFailedRollBackInBackground(
+                    () => SetStatusT("tile.status.revert_failed", ("file", tile.FileName), ("reason", exception.Message)),
+                    _ => SetStatusT("history.rollback_failed_reload_failed", ("reason", exception.Message)));
                 return;
             }
             catch (Exception exception)
@@ -8748,6 +9234,8 @@ namespace OmsiMapEditor.UI
 
         private void OpenExportDialog()
         {
+            if (exportingMap)
+                return;
             if (session == null)
             {
                 SetStatusT("export.status.open_first");
@@ -8806,23 +9294,50 @@ namespace OmsiMapEditor.UI
         }
 
         /// <summary>
-        /// Creates the map and opens it for editing with the project MapWorks keeps for its own maps (ADR 052), without
-        /// asking where to save one.
+        /// Creates the map on a worker thread and opens it for editing with the project MapWorks keeps for its own maps (ADR 052),
+        /// without asking where to save one.
         /// </summary>
         private void CreateNewMap(string templatePath, string folderName, string friendlyName, OmsiNewMapOptions options)
         {
-            OmsiNewMapReport report;
-            try
-            {
-                report = OmsiNewMap.Create(templatePath, folderName, friendlyName, options, DateTime.Now);
-            }
-            catch (Exception exception)
-            {
-                Debug.LogException(exception);
-                SetStatusT("export.status.create_failed", ("reason", exception.Message));
+            if (creatingNewMap)
                 return;
+            creatingNewMap = true;
+            SetNewMapDialogEnabled(false);
+            RenderInspector();
+            UpdateToolbar();
+            SetStatus(Loc.T("newmap.create") + "...");
+            var now = DateTime.Now;
+            var task = Task.Run(() => OmsiNewMap.Create(templatePath, folderName, friendlyName, options, now));
+            StartCoroutine(FinishCreateNewMap(task, folderName, friendlyName));
+        }
+
+        private void SetNewMapDialogEnabled(bool enabled)
+        {
+            newMapForm?.SetEnabled(enabled);
+            if (newMapDialog != null)
+                foreach (var button in newMapDialog.Buttons)
+                    button.SetEnabled(enabled);
+        }
+
+        private IEnumerator FinishCreateNewMap(Task<OmsiNewMapReport> task, string folderName, string friendlyName)
+        {
+            while (!task.IsCompleted)
+                yield return null;
+            creatingNewMap = false;
+            SetNewMapDialogEnabled(true);
+            if (task.IsFaulted)
+            {
+                var exception = task.Exception?.GetBaseException();
+                Debug.LogException(exception);
+                RenderInspector();
+                UpdateToolbar();
+                SetStatusT("export.status.create_failed", ("reason", exception?.Message));
+                yield break;
             }
-            newMapDialog.Hide();
+            var report = task.Result;
+            newMapDialog?.Hide();
+            RenderInspector();
+            UpdateToolbar();
 
             var failure = Loc.T("export.created_open_prefix", ("folder", report.MapFolder));
             try
@@ -8880,11 +9395,24 @@ namespace OmsiMapEditor.UI
             exportTargetLabel.text = problem ?? Loc.T("export.target", ("kind", OmsiMapExporter.IsInPlace(session.Workspace, target) ? "inplace" : Directory.Exists(target) ? "replace" : "create"),
                                          ("target", target), ("count", editedCount));
             exportTargetLabel.EnableInClassList("export-problem", problem != null);
-            exportConfirmButton?.SetEnabled(problem == null);
+            exportConfirmButton?.SetEnabled(!exportingMap && problem == null);
+        }
+
+        private void SetExportDialogEnabled(bool enabled)
+        {
+            exportFolderField?.SetEnabled(enabled);
+            exportNameField?.SetEnabled(enabled);
+            if (exportDialog != null)
+                foreach (var button in exportDialog.Buttons)
+                    button.SetEnabled(enabled);
+            if (enabled)
+                UpdateExportTarget();
         }
 
         private void ExportMap()
         {
+            if (exportingMap || session == null || !session.CanEdit)
+                return;
             var target = ExportTargetFolder(out var problem);
             if (problem != null)
             {
@@ -8892,24 +9420,47 @@ namespace OmsiMapEditor.UI
                 return;
             }
 
-            try
+            FlushLabelEdits();
+            var workspace = session.Workspace;
+            var friendlyName = exportNameField.value;
+            var trimmedName = (friendlyName ?? string.Empty).Trim();
+            var sessionSnapshot = session;
+            exportingMap = true;
+            SetExportDialogEnabled(false);
+            RenderInspector();
+            UpdateToolbar();
+            SetStatus(Loc.T("export.confirm") + "...");
+            var task = Task.Run(() => OmsiMapExporter.Export(workspace, target, friendlyName));
+            StartCoroutine(FinishExportMap(task, sessionSnapshot, trimmedName));
+        }
+
+        private IEnumerator FinishExportMap(Task<OmsiMapExportReport> task, OmsiMapSession sessionSnapshot, string trimmedName)
+        {
+            while (!task.IsCompleted)
+                yield return null;
+            exportingMap = false;
+            SetExportDialogEnabled(true);
+            if (task.IsFaulted)
             {
-                var report = OmsiMapExporter.Export(session.Workspace, target, exportNameField.value);
-                exportDialog.Hide();
-                if (report.InPlace)
-                {
-                    // The map holds the edits now and the workspace is empty again; what the view shows stays the same.
-                    RefreshAfterChange(null);
-                    SetStatusT("export.status.wrote", ("count", report.EditedFiles.Count), ("folder", report.TargetFolder), ("name", exportNameField.value.Trim()));
-                    return;
-                }
-                SetStatusT("export.status.exported", ("folder", report.TargetFolder), ("files", report.CopiedFileCount), ("edited", report.EditedFiles.Count), ("name", exportNameField.value.Trim()));
-            }
-            catch (Exception exception)
-            {
+                var exception = task.Exception?.GetBaseException();
                 Debug.LogException(exception);
-                SetStatusT("export.status.failed", ("reason", exception.Message));
+                RenderInspector();
+                UpdateToolbar();
+                SetStatusT("export.status.failed", ("reason", exception?.Message));
+                yield break;
             }
+            var report = task.Result;
+            exportDialog?.Hide();
+            if (report.InPlace && ReferenceEquals(session, sessionSnapshot))
+            {
+                // The map holds the edits now and the workspace is empty again; what the view shows stays the same.
+                RefreshAfterChange(null);
+                SetStatusT("export.status.wrote", ("count", report.EditedFiles.Count), ("folder", report.TargetFolder), ("name", trimmedName));
+                yield break;
+            }
+            RenderInspector();
+            UpdateToolbar();
+            SetStatusT("export.status.exported", ("folder", report.TargetFolder), ("files", report.CopiedFileCount), ("edited", report.EditedFiles.Count), ("name", trimmedName));
         }
 
         private void UpdateMapStateLabel()

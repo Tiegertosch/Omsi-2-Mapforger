@@ -32,6 +32,11 @@ namespace OmsiMapEditor.UI
         // A road type being deleted once the search for maps and junctions naming it is done.
         private Task<string> roadTypeUsers;
 
+        // A road type replacement batch running off the main thread, and its monotonic generation to drop stale completions.
+        private Task<RoadTypeReplaceResult> roadTypeReplaceTask;
+        private int roadTypeReplaceGeneration;
+        private bool replacingRoadType;
+
         // While true, the object library stands in for the road builder to choose the object of a lane's row.
         private bool pickingRowObject;
         private VisualElement rowPickOptions;
@@ -70,7 +75,7 @@ namespace OmsiMapEditor.UI
         /// <summary>Shows the object library in place of the road builder, to choose the object of the picked lane's row.</summary>
         private void PickRowObject()
         {
-            if (objectsPanel == null || roadBuilder == null || roadBuilder.SelectedLane < 0 || currentSummary == null)
+            if (replacingRoadType || objectsPanel == null || roadBuilder == null || roadBuilder.SelectedLane < 0 || currentSummary == null)
                 return;
             UpdateObjectsCatalog();
             StartInstallationScan();
@@ -168,8 +173,18 @@ namespace OmsiMapEditor.UI
         /// </summary>
         private List<OmsiAttachmentChange> TakeRows(HashSet<int> touched, string previousPath, OmsiRoadType previous, HashSet<string> kept)
         {
+            var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath);
+            var loggedExceptions = new List<Exception>();
+            var changes = TakeRows(currentSummary, session, root, touched, previousPath, previous, kept, loggedExceptions);
+            foreach (var exception in loggedExceptions)
+                Debug.LogException(exception);
+            return changes;
+        }
+
+        private static List<OmsiAttachmentChange> TakeRows(OmsiMapSummary summary, OmsiMapSession targetSession, string root, HashSet<int> touched, string previousPath, OmsiRoadType previous, HashSet<string> kept, List<Exception> loggedExceptions)
+        {
             var changes = new List<OmsiAttachmentChange>();
-            foreach (var stretch in Stretches(touched, previousPath, previous))
+            foreach (var stretch in Stretches(summary, root, touched, previousPath, previous))
                 foreach (var segment in stretch.Segments)
                     foreach (var record in new List<OmsiSplineAttachmentRecord>(segment.Tile.SplineAttachments))
                     {
@@ -182,7 +197,7 @@ namespace OmsiMapEditor.UI
                             continue;
                         try
                         {
-                            var result = session.DeleteAttachmentRow(currentSummary, segment.Tile, record);
+                            var result = targetSession.DeleteAttachmentRow(summary, segment.Tile, record);
                             if (result.Succeeded)
                                 changes.Add(result.Change);
                             else
@@ -190,7 +205,7 @@ namespace OmsiMapEditor.UI
                         }
                         catch (Exception exception) when (exception is InvalidOperationException || exception is IOException || exception is ArgumentException)
                         {
-                            Debug.LogException(exception);
+                            loggedExceptions.Add(exception);
                             kept.Add(row.AssetPath + "|" + row.X);
                         }
                     }
@@ -200,10 +215,20 @@ namespace OmsiMapEditor.UI
         /// <summary>Lays the rows the road types ask for along the stretches through the given splines, but none that had to stay.</summary>
         private List<OmsiAttachmentChange> LayRows(HashSet<int> touched, HashSet<string> kept, List<string> failed, out int objects)
         {
+            var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath);
+            var loggedExceptions = new List<Exception>();
+            var changes = LayRows(currentSummary, session, root, touched, kept, failed, loggedExceptions, out objects);
+            foreach (var exception in loggedExceptions)
+                Debug.LogException(exception);
+            return changes;
+        }
+
+        private static List<OmsiAttachmentChange> LayRows(OmsiMapSummary summary, OmsiMapSession targetSession, string root, HashSet<int> touched, HashSet<string> kept, List<string> failed, List<Exception> loggedExceptions, out int objects)
+        {
             objects = 0;
             var changes = new List<OmsiAttachmentChange>();
-            var layout = new OmsiSplineAttachmentLayout(currentSummary);
-            foreach (var stretch in Stretches(touched, null, null))
+            var layout = new OmsiSplineAttachmentLayout(summary);
+            foreach (var stretch in Stretches(summary, root, touched, null, null))
                 foreach (var row in stretch.Type.Rows())
                 {
                     if (kept.Contains(row.AssetPath + "|" + row.X))
@@ -218,7 +243,7 @@ namespace OmsiMapEditor.UI
                     {
                         AssetPath = row.AssetPath, LateralOffset = row.X, Height = row.Height, HeadingDegrees = row.HeadingDegrees, Interval = row.Interval
                     };
-                    var plan = OmsiAttachmentRows.Plan(currentSummary, layout, stretch.Tile, stretch.Spline, request, first, first + (count - 1) * row.Interval);
+                    var plan = OmsiAttachmentRows.Plan(summary, layout, stretch.Tile, stretch.Spline, request, first, first + (count - 1) * row.Interval);
                     if (plan.Problem != null)
                     {
                         failed.Add(Path.GetFileNameWithoutExtension(row.AssetPath) + " (" + plan.Problem + ")");
@@ -226,12 +251,12 @@ namespace OmsiMapEditor.UI
                     }
                     try
                     {
-                        changes.Add(session.AddAttachmentRow(currentSummary, plan));
+                        changes.Add(targetSession.AddAttachmentRow(summary, plan));
                         objects += plan.Objects.Count;
                     }
                     catch (Exception exception) when (exception is InvalidOperationException || exception is IOException || exception is ArgumentException)
                     {
-                        Debug.LogException(exception);
+                        loggedExceptions.Add(exception);
                         failed.Add(Path.GetFileNameWithoutExtension(row.AssetPath) + " (" + exception.Message + ")");
                     }
                 }
@@ -242,9 +267,8 @@ namespace OmsiMapEditor.UI
         /// The stretches through the given splines whose road type has rows, or had as <paramref name="previous"/>: each chain
         /// through such a spline over its splines of that type, from junction or free end to junction or free end.
         /// </summary>
-        private List<RowStretch> Stretches(HashSet<int> touched, string previousPath, OmsiRoadType previous)
+        private static List<RowStretch> Stretches(OmsiMapSummary summary, string root, HashSet<int> touched, string previousPath, OmsiRoadType previous)
         {
-            var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath);
             var types = new Dictionary<string, OmsiRoadType>(StringComparer.OrdinalIgnoreCase);
             OmsiRoadType TypeOf(string path)
             {
@@ -266,10 +290,10 @@ namespace OmsiMapEditor.UI
                 return type;
             }
 
-            var layout = new OmsiSplineAttachmentLayout(currentSummary);
+            var layout = new OmsiSplineAttachmentLayout(summary);
             var stretches = new List<RowStretch>();
             var covered = new HashSet<OmsiSplineRecord>();
-            foreach (var tile in currentSummary.Tiles)
+            foreach (var tile in summary.Tiles)
                 foreach (var spline in tile.Splines)
                 {
                     if (!touched.Contains(spline.Id) || covered.Contains(spline))
@@ -301,9 +325,24 @@ namespace OmsiMapEditor.UI
         private OmsiSplineChange KeepBusLanes(HashSet<int> splineIds, string previousPath, OmsiRoadType previous)
         {
             var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath);
+            var change = KeepBusLanesCore(currentSummary, session, root, splineIds, previousPath, previous, out var error);
+            if (error != null)
+            {
+                Debug.LogException(error);
+                SetStatus((statusLabel?.text ?? string.Empty) + " " + Loc.T("roadbuilder.bus_failed", ("reason", error.Message)));
+                return null;
+            }
+            if (change != null)
+                RefreshSplineViews(change);
+            return change;
+        }
+
+        private static OmsiSplineChange KeepBusLanesCore(OmsiMapSummary summary, OmsiMapSession targetSession, string root, HashSet<int> splineIds, string previousPath, OmsiRoadType previous, out Exception error)
+        {
+            error = null;
             var types = new Dictionary<string, OmsiRoadType>(StringComparer.OrdinalIgnoreCase);
             var edits = new List<OmsiSplinePathRules>();
-            foreach (var tile in currentSummary.Tiles)
+            foreach (var tile in summary.Tiles)
                 foreach (var spline in tile.Splines)
                 {
                     if (!splineIds.Contains(spline.Id) || !OmsiRoadTypeStore.IsMade(spline.AssetPath))
@@ -338,15 +377,11 @@ namespace OmsiMapEditor.UI
                 return null;
             try
             {
-                var change = session.SetSplinePathRules(currentSummary, edits);
-                if (change != null)
-                    RefreshSplineViews(change);
-                return change;
+                return targetSession.SetSplinePathRules(summary, edits);
             }
             catch (Exception exception) when (exception is InvalidOperationException || exception is IOException || exception is ArgumentException)
             {
-                Debug.LogException(exception);
-                SetStatus((statusLabel?.text ?? string.Empty) + " " + Loc.T("roadbuilder.bus_failed", ("reason", exception.Message)));
+                error = exception;
                 return null;
             }
         }
@@ -425,7 +460,7 @@ namespace OmsiMapEditor.UI
         /// </summary>
         private void RequestCloseRoadBuilder()
         {
-            if (!RoadBuilderShown)
+            if (replacingRoadType || !RoadBuilderShown)
                 return;
             if (!RoadBuilderMayYield(new SignalExit { Kind = SignalExitKind.Action, Payload = (Action)CloseRoadBuilder }))
                 return;
@@ -444,6 +479,8 @@ namespace OmsiMapEditor.UI
         /// </summary>
         private bool RoadBuilderMayYield(SignalExit exit)
         {
+            if (replacingRoadType)
+                return false;
             if (roadBuilder == null)
                 return true;
             if (roadGuard.Request(RoadBuilderShown && roadBuilder.HasUnsavedChanges, exit))
@@ -509,6 +546,8 @@ namespace OmsiMapEditor.UI
         /// </summary>
         private RoadSaveResult SaveRoadType(string name, OmsiRoadType type)
         {
+            if (replacingRoadType)
+                return RoadSaveResult.Failed(Loc.T("roadbuilder.window.error.invalid", ("reason", string.Empty)));
             if (currentSummary == null)
                 return RoadSaveResult.Failed(Loc.T("roadbuilder.window.error.invalid", ("reason", string.Empty)));
             if (!CanEdit)
@@ -563,7 +602,7 @@ namespace OmsiMapEditor.UI
         /// <summary>Opens a road type the builder made, as the pencil on its tile in My roads does.</summary>
         private void EditRoadType(string path)
         {
-            if (currentSummary == null || string.IsNullOrWhiteSpace(path))
+            if (replacingRoadType || currentSummary == null || string.IsNullOrWhiteSpace(path))
                 return;
             // Opening another road type replaces the draft: with changes not saved the window asks first and opens it after the answer.
             if (RoadBuilderShown && !RoadBuilderMayYield(new SignalExit { Kind = SignalExitKind.Action, Payload = (Action)(() => EditRoadType(path)) }))
@@ -611,115 +650,265 @@ namespace OmsiMapEditor.UI
             return OmsiWholeRoad.SameAsset(a, b);
         }
 
+        private sealed class RoadTypeReplaceInput
+        {
+            public OmsiMapSummary Summary;
+            public OmsiMapSession Session;
+            public string Root;
+            public string ProjectName;
+            public string Path;
+            public string Name;
+            public OmsiRoadType Type;
+        }
+
+        private sealed class RoadTypeReplaceResult
+        {
+            public OmsiRoadTypeChange Change;
+            public Exception ReplaceException;
+            public readonly List<ObjectEditStep> Parts = new List<ObjectEditStep>();
+            public readonly List<OmsiSplineChange> SplineChangesToRefresh = new List<OmsiSplineChange>();
+            public readonly List<string> Stayed = new List<string>();
+            public readonly List<string> RowsFailed = new List<string>();
+            public readonly List<Exception> LoggedExceptions = new List<Exception>();
+            public readonly List<IReadOnlyList<string>> LostSignalWays = new List<IReadOnlyList<string>>();
+            public Exception BusRulesException;
+            public int JunctionCount;
+            public int RowObjectCount;
+            public bool KeepConnections;
+        }
+
         /// <summary>
-        /// Writes the road type being edited anew (ADR 049, stage 3): every spline of it changes, and the junctions of the
+        /// Captures the immutable inputs for a road type replacement on the main thread, or returns a failure result
+        /// when the map is closed, read-only, or no road type is being edited.
+        /// </summary>
+        private bool TryPrepareReplaceRoadType(OmsiRoadType type, out RoadTypeReplaceInput input, out RoadSaveResult failure)
+        {
+            input = null;
+            failure = null;
+            var path = roadBuilder.EditingPath;
+            if (currentSummary == null || path == null)
+            {
+                failure = RoadSaveResult.Failed(Loc.T("roadbuilder.window.error.invalid", ("reason", string.Empty)));
+                return false;
+            }
+            if (!CanEdit)
+            {
+                var message = ReadOnlyMessage("readonly.action.change_road_types");
+                SetStatus(message);
+                failure = RoadSaveResult.Failed(message);
+                return false;
+            }
+            input = new RoadTypeReplaceInput
+            {
+                Summary = currentSummary,
+                Session = session,
+                Root = OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath),
+                ProjectName = currentProjectName,
+                Path = path,
+                Name = Path.GetFileNameWithoutExtension(path),
+                Type = type
+            };
+            return true;
+        }
+
+        /// <summary>
+        /// Writes the road type being edited anew (ADR 049, stage 3) off the main thread: every spline of it changes, and the junctions of the
         /// map made with it are made again for its new cross-section, keeping their markings; their lane connections stay
         /// while the road type keeps its traffic lanes each way. All of it is one undo step.
         /// </summary>
         private RoadSaveResult ReplaceRoadType(OmsiRoadType type)
         {
-            var path = roadBuilder.EditingPath;
-            if (currentSummary == null || path == null)
-                return RoadSaveResult.Failed(Loc.T("roadbuilder.window.error.invalid", ("reason", string.Empty)));
-            if (!CanEdit)
+            if (replacingRoadType)
+                return RoadSaveResult.Saved(null);
+            if (!TryPrepareReplaceRoadType(type, out var input, out var failure))
+                return failure;
+
+            replacingRoadType = true;
+            var generation = ++roadTypeReplaceGeneration;
+            var summary = input.Summary;
+            roadBuilder.BeginAsyncSave();
+            SetStatus("Updating road type " + input.Name + "...");
+            var task = Task.Run(() => ExecuteReplaceRoadTypeBatch(input));
+            roadTypeReplaceTask = task;
+
+            var host = rootElement ?? (VisualElement)roadBuilder;
+            IVisualElementScheduledItem poll = null;
+            poll = host.schedule.Execute(() =>
             {
-                var message = ReadOnlyMessage("readonly.action.change_road_types");
-                SetStatus(message);
-                return RoadSaveResult.Failed(message);
-            }
-            var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath);
-            var name = Path.GetFileNameWithoutExtension(path);
-            var junctions = OmsiRoadTypeUsage.Of(currentSummary, root, path).Junctions;
+                if (!task.IsCompleted)
+                    return;
+                poll.Pause();
+                if (generation != roadTypeReplaceGeneration || !ReferenceEquals(task, roadTypeReplaceTask))
+                    return;
+                roadTypeReplaceTask = null;
+                replacingRoadType = false;
+
+                if (!ReferenceEquals(summary, currentSummary))
+                {
+                    roadBuilder?.CancelAsyncSave();
+                    return;
+                }
+
+                if (task.IsFaulted)
+                {
+                    var error = task.Exception?.GetBaseException() ?? new InvalidOperationException("Road type replacement failed.");
+                    Debug.LogException(error);
+                    SetStatusT("roadbuilder.status.change_failed", ("name", input.Name), ("reason", error.Message));
+                    roadBuilder?.FinishAsyncSave(null, RoadSaveFailure(error));
+                    return;
+                }
+
+                var saveResult = ApplyReplaceRoadTypeResult(input, task.Result);
+                if (saveResult.Error != null)
+                    roadBuilder?.FinishAsyncSave(null, saveResult.Error);
+                else
+                    roadBuilder?.FinishAsyncSave(saveResult.Path, null);
+            }).Every(50);
+
+            return RoadSaveResult.Saved(null);
+        }
+
+        /// <summary>Synchronous road type replacement for command-line checks that expect immediate completion before subsequent arguments run.</summary>
+        private RoadSaveResult ReplaceRoadTypeSync(OmsiRoadType type)
+        {
+            if (!TryPrepareReplaceRoadType(type, out var input, out var failure))
+                return failure;
+            var batch = ExecuteReplaceRoadTypeBatch(input);
+            return ApplyReplaceRoadTypeResult(input, batch);
+        }
+
+        /// <summary>Pure Editor.OMSI batch work for replacing a road type, rebuilding affected junctions, relaying attachment rows, and updating bus lanes.</summary>
+        private static RoadTypeReplaceResult ExecuteReplaceRoadTypeBatch(RoadTypeReplaceInput input)
+        {
+            var result = new RoadTypeReplaceResult();
+            var junctions = OmsiRoadTypeUsage.Of(input.Summary, input.Root, input.Path).Junctions;
+            result.JunctionCount = junctions.Count;
+            var profiles = new OmsiSplineProfileCatalog(input.Root);
+            var junctionCatalog = new OmsiJunctionCatalog(input.Root);
+
             // The roads whose rows go before the junctions are made again: those of the road type and those joined to the
             // junctions, as rows on a road that is cut back to a moved connection point would keep it from moving.
             var rowRoads = new HashSet<int>();
-            foreach (var tile in currentSummary.Tiles)
+            foreach (var tile in input.Summary.Tiles)
                 foreach (var spline in tile.Splines)
-                    if (SameAsset(spline.AssetPath, path))
+                    if (SameAsset(spline.AssetPath, input.Path))
                         rowRoads.Add(spline.Id);
             foreach (var junction in junctions)
             {
-                var made = OmsiGeneratedJunction.Read(root, junction.Value.AssetPath, RoadProfiles().Get);
-                var rebuild = made != null ? OmsiJunctionRebuild.Prepare(currentSummary, Junctions(), made, junction.Key, junction.Value) : null;
+                var made = OmsiGeneratedJunction.Read(input.Root, junction.Value.AssetPath, profiles.Get);
+                var rebuild = made != null ? OmsiJunctionRebuild.Prepare(input.Summary, junctionCatalog, made, junction.Key, junction.Value) : null;
                 if (rebuild != null)
                     for (var arm = 0; arm < made.Arms.Count; arm++)
                         if (rebuild.JoinedAt(arm) != null)
                             rowRoads.Add(rebuild.JoinedAt(arm).Spline.Id);
             }
+
             OmsiRoadTypeChange change;
             try
             {
-                change = OmsiRoadTypeStore.Replace(root, path, type);
+                change = OmsiRoadTypeStore.Replace(input.Root, input.Path, input.Type);
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException)
             {
-                Debug.LogException(exception);
-                SetStatusT("roadbuilder.status.change_failed", ("name", name), ("reason", exception.Message));
-                return RoadSaveResult.Failed(RoadSaveFailure(exception));
+                result.ReplaceException = exception;
+                return result;
             }
-            var parts = new List<ObjectEditStep> { new ObjectEditStep { RoadTypeChange = change } };
-            AfterRoadTypeChange(change.AssetPath);
+            result.Change = change;
+            result.Parts.Add(new ObjectEditStep { RoadTypeChange = change });
+            input.Session?.ForgetProfiles();
+            profiles.Clear();
+
             var previous = OmsiRoadTypeStore.Read(change.Before);
             var keptRows = new HashSet<string>();
-            foreach (var rowChange in TakeRows(rowRoads, path, previous, keptRows))
-                parts.Add(new ObjectEditStep { AttachmentChange = rowChange });
+            foreach (var rowChange in TakeRows(input.Summary, input.Session, input.Root, rowRoads, input.Path, previous, keptRows, result.LoggedExceptions))
+                result.Parts.Add(new ObjectEditStep { AttachmentChange = rowChange });
 
-            var keepConnections = SameTrafficLanes(OmsiRoadTypeStore.Read(change.Before), type);
-            var stayed = new List<string>();
+            result.KeepConnections = SameTrafficLanes(previous, input.Type);
+            var plain = OmsiRelativePath.ResolveExistingAssetPath(input.Root, PlainAsphalt);
             foreach (var junction in junctions)
             {
-                var steps = RemakeJunction(junction.Key, junction.Value, keepConnections, out var problem);
+                var steps = RemakeJunction(input.Summary, input.Session, input.Root, input.ProjectName, profiles, junctionCatalog, plain,
+                    junction.Key, junction.Value, result.KeepConnections, result.LoggedExceptions, result.LostSignalWays, out var problem);
                 if (steps == null)
                 {
-                    stayed.Add("#" + junction.Value.Id + " (" + problem + ")");
+                    result.Stayed.Add("#" + junction.Value.Id + " (" + problem + ")");
                     continue;
                 }
                 foreach (var step in steps)
                 {
                     if (step is OmsiSplineChange spline)
                     {
-                        RefreshSplineViews(spline);
-                        parts.Add(new ObjectEditStep { SplineChange = spline });
+                        result.SplineChangesToRefresh.Add(spline);
+                        result.Parts.Add(new ObjectEditStep { SplineChange = spline });
                         rowRoads.UnionWith(spline.SplineIds);
                     }
                     else if (step is OmsiObjectChange item)
-                        parts.Add(new ObjectEditStep { TileX = item.Tile.X, TileY = item.Tile.Y, ObjectId = item.Record.Id, Change = item });
+                        result.Parts.Add(new ObjectEditStep { TileX = item.Tile.X, TileY = item.Tile.Y, ObjectId = item.Record.Id, Change = item });
                 }
             }
-            roadPorts = null;
 
             // The rows stand anew along every road of the type, at the new cross-section, and along the roads led to the junctions.
-            foreach (var tile in currentSummary.Tiles)
+            foreach (var tile in input.Summary.Tiles)
                 foreach (var spline in tile.Splines)
-                    if (SameAsset(spline.AssetPath, path))
+                    if (SameAsset(spline.AssetPath, input.Path))
                         rowRoads.Add(spline.Id);
-            var rowsFailed = new List<string>();
-            var rowChanges = LayRows(rowRoads, keptRows, rowsFailed, out var rowObjectCount);
+            var rowChanges = LayRows(input.Summary, input.Session, input.Root, rowRoads, keptRows, result.RowsFailed, result.LoggedExceptions, out result.RowObjectCount);
             foreach (var rowChange in rowChanges)
-                parts.Add(new ObjectEditStep { AttachmentChange = rowChange });
+                result.Parts.Add(new ObjectEditStep { AttachmentChange = rowChange });
+
             // Its bus lanes stay kept for buses where their paths are now.
             var ofType = new HashSet<int>();
-            foreach (var tile in currentSummary.Tiles)
+            foreach (var tile in input.Summary.Tiles)
                 foreach (var spline in tile.Splines)
-                    if (SameAsset(spline.AssetPath, path))
+                    if (SameAsset(spline.AssetPath, input.Path))
                         ofType.Add(spline.Id);
-            var busRules = KeepBusLanes(ofType, path, previous);
+            var busRules = KeepBusLanesCore(input.Summary, input.Session, input.Root, ofType, input.Path, previous, out result.BusRulesException);
             if (busRules != null)
-                parts.Add(new ObjectEditStep { SplineChange = busRules });
+            {
+                result.SplineChangesToRefresh.Add(busRules);
+                result.Parts.Add(new ObjectEditStep { SplineChange = busRules });
+            }
+            return result;
+        }
+
+        /// <summary>Applies the completed road type replacement batch to Unity renderers, undo history, and UI state on the main thread.</summary>
+        private RoadSaveResult ApplyReplaceRoadTypeResult(RoadTypeReplaceInput input, RoadTypeReplaceResult result)
+        {
+            foreach (var exception in result.LoggedExceptions)
+                Debug.LogException(exception);
+            foreach (var lost in result.LostSignalWays)
+                Debug.LogWarning("Signals: ways no longer in the junction lost their group: " + string.Join(" ", lost));
+            if (result.ReplaceException != null)
+            {
+                Debug.LogException(result.ReplaceException);
+                SetStatusT("roadbuilder.status.change_failed", ("name", input.Name), ("reason", result.ReplaceException.Message));
+                return RoadSaveResult.Failed(RoadSaveFailure(result.ReplaceException));
+            }
+
+            AfterRoadTypeChange(result.Change.AssetPath);
+            foreach (var spline in result.SplineChangesToRefresh)
+                RefreshSplineViews(spline);
+            if (result.BusRulesException != null)
+                Debug.LogException(result.BusRulesException);
+            roadPorts = null;
             rowLayout = null;
             rowObjects = null;
-            PushHistory(new ObjectEditStep { Group = parts, Description = Loc.T("roadbuilder.step.change", ("name", name)) });
+            PushHistory(new ObjectEditStep { Group = result.Parts, Description = Loc.T("roadbuilder.step.change", ("name", input.Name)) });
             StartInstallationScan(true);
             RefreshAfterChange(null);
-            roadPanel.ChooseProfile(path);
+            roadPanel.ChooseProfile(input.Path);
             // The window stays open and takes its draft as the saved state now.
             roadBuilder.SetChosenProfile(roadPanel.Profile);
-            var uses = SplinesUsing(path);
-            var remade = junctions.Count - stayed.Count;
-            SetStatus(Loc.T("roadbuilder.status.changed", ("name", name), ("width", type.Width), ("uses", uses), ("remade", remade), ("every", keepConnections ? "no" : "yes"),
-                ("hasStayed", stayed.Count > 0 ? "yes" : "no"), ("stayed", string.Join(", ", stayed)), ("rows", rowObjectCount),
-                ("hasFailed", rowsFailed.Count > 0 ? "yes" : "no"), ("failed", string.Join(", ", rowsFailed))));
-            return RoadSaveResult.Saved(path);
+            var uses = SplinesUsing(input.Path);
+            var remade = result.JunctionCount - result.Stayed.Count;
+            var status = Loc.T("roadbuilder.status.changed", ("name", input.Name), ("width", input.Type.Width), ("uses", uses), ("remade", remade),
+                ("every", result.KeepConnections ? "no" : "yes"),
+                ("hasStayed", result.Stayed.Count > 0 ? "yes" : "no"), ("stayed", string.Join(", ", result.Stayed)), ("rows", result.RowObjectCount),
+                ("hasFailed", result.RowsFailed.Count > 0 ? "yes" : "no"), ("failed", string.Join(", ", result.RowsFailed)));
+            if (result.BusRulesException != null)
+                status += " " + Loc.T("roadbuilder.bus_failed", ("reason", result.BusRulesException.Message));
+            SetStatus(status);
+            return RoadSaveResult.Saved(input.Path);
         }
 
         /// <summary>Whether two road types have as many lanes for traffic each way, so lane connections through junctions still fit.</summary>
@@ -737,23 +926,24 @@ namespace OmsiMapEditor.UI
         /// Makes a junction the editor made again with the profiles of its arms as they are now, as changing its markings does,
         /// and leads the roads joined to its moved connection points. Null with the reason when it stays as it was.
         /// </summary>
-        private List<object> RemakeJunction(OmsiTileSummary tile, OmsiObjectRecord record, bool keepConnections, out string problem)
+        private static List<object> RemakeJunction(OmsiMapSummary summary, OmsiMapSession targetSession, string root, string projectName,
+            OmsiSplineProfileCatalog profiles, OmsiJunctionCatalog junctionCatalog, string plain,
+            OmsiTileSummary tile, OmsiObjectRecord record, bool keepConnections,
+            List<Exception> loggedExceptions, List<IReadOnlyList<string>> lostSignalWays, out string problem)
         {
             problem = null;
-            var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath);
-            var made = OmsiGeneratedJunction.Read(root, record.AssetPath, RoadProfiles().Get);
+            var made = OmsiGeneratedJunction.Read(root, record.AssetPath, profiles.Get);
             if (made == null)
             {
                 problem = Loc.T("roadbuilder.problem.unreadable");
                 return null;
             }
-            var rebuild = OmsiJunctionRebuild.Prepare(currentSummary, Junctions(), made, tile, record);
+            var rebuild = OmsiJunctionRebuild.Prepare(summary, junctionCatalog, made, tile, record);
             if (rebuild == null)
             {
                 problem = Loc.T("roadbuilder.problem.mismatch");
                 return null;
             }
-            var plain = PlainRoadTexture();
             var turn = rebuild.PlanTurn(0, made.Arms[0].HeadingDegrees, plain);
             if (turn.HasErrors)
             {
@@ -763,23 +953,26 @@ namespace OmsiMapEditor.UI
             string assetPath;
             try
             {
-                assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, made.Name,
-                    WithSignalReport(OmsiJunctionGenerator.Junction(turn.Arms, plain, "Mapforge " + made.Name, made.Markings, made.Areas, made.Arrows, keepConnections ? made.Connections : null, made.Signals)));
+                var generated = OmsiJunctionGenerator.Junction(turn.Arms, plain, "Mapforge " + made.Name, made.Markings, made.Areas, made.Arrows,
+                    keepConnections ? made.Connections : null, made.Signals);
+                if (generated != null && generated.LostSignalWays.Count > 0)
+                    lostSignalWays.Add(new List<string>(generated.LostSignalWays));
+                assetPath = OmsiGeneratedObjectStore.Write(root, projectName, made.Name, generated);
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException)
             {
-                Debug.LogException(exception);
+                loggedExceptions.Add(exception);
                 problem = exception.Message;
                 return null;
             }
             OmsiJunctionInsertionResult result;
             try
             {
-                result = session.RebuildJunction(currentSummary, rebuild, turn, assetPath);
+                result = targetSession.RebuildJunction(summary, rebuild, turn, assetPath);
             }
             catch (Exception exception) when (exception is InvalidOperationException || exception is IOException || exception is ArgumentException)
             {
-                Debug.LogException(exception);
+                loggedExceptions.Add(exception);
                 problem = exception.Message;
                 return null;
             }
@@ -821,6 +1014,8 @@ namespace OmsiMapEditor.UI
         /// </summary>
         private void DeleteRoadType()
         {
+            if (replacingRoadType)
+                return;
             var path = roadBuilder.EditingPath;
             if (currentSummary == null || path == null)
                 return;
@@ -908,6 +1103,8 @@ namespace OmsiMapEditor.UI
         /// </summary>
         private void ReloadRoadType()
         {
+            if (replacingRoadType)
+                return;
             var path = roadBuilder.EditingPath;
             if (currentSummary == null || path == null)
                 return;
@@ -1094,7 +1291,7 @@ namespace OmsiMapEditor.UI
             }
             else if (replace && roadBuilder.EditingPath != null)
             {
-                var replaced = ReplaceRoadType(roadBuilder.Type);
+                var replaced = ReplaceRoadTypeSync(roadBuilder.Type);
                 if (replaced.Path != null)
                     roadBuilder.Saved(replaced.Path);
             }

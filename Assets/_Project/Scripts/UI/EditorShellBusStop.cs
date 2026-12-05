@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using OmsiMapEditor.Core.Localization;
 using OmsiMapEditor.OMSI;
 using UnityEngine;
@@ -205,13 +206,38 @@ namespace OmsiMapEditor.UI
         private void AfterBusStopRenamed()
         {
             StartRoutesBuild(currentSummary);
-            if (activeTool == EditorTool.Line)
+            if (activeTool != EditorTool.Line || session == null || currentSummary == null)
+                return;
+            var activeSession = session;
+            var summary = currentSummary;
+            if (rootElement == null)
             {
-                lineObjects = session.ListStopObjects(currentSummary);
-                lineTimetable = OmsiTimetable.Read(session.Workspace);
+                lineObjects = activeSession.ListStopObjects(summary);
+                lineTimetable = OmsiTimetable.Read(activeSession.Workspace);
                 ReplaceDraftStops();
                 LineChanged(true);
+                return;
             }
+            var generation = ++lineLoadGeneration;
+            var task = Task.Run(() => (Stops: activeSession.ListStopObjects(summary), Timetable: OmsiTimetable.Read(activeSession.Workspace)));
+            IVisualElementScheduledItem poll = null;
+            poll = rootElement.schedule.Execute(() =>
+            {
+                if (!task.IsCompleted)
+                    return;
+                poll.Pause();
+                if (generation != lineLoadGeneration || activeTool != EditorTool.Line || currentSummary != summary || session != activeSession)
+                    return;
+                if (task.IsFaulted)
+                {
+                    Debug.LogException(task.Exception?.GetBaseException() ?? task.Exception);
+                    return;
+                }
+                lineObjects = task.Result.Stops;
+                lineTimetable = task.Result.Timetable;
+                ReplaceDraftStops();
+                LineChanged(true);
+            }).Every(50);
         }
 
         /// <summary>For checks: -busStopName id Name (the object of that ID in a selected tile's map) names its stop.</summary>

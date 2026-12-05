@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Threading.Tasks;
 using OmsiMapEditor.Core;
 using OmsiMapEditor.Core.Localization;
@@ -23,7 +24,38 @@ namespace OmsiMapEditor.UI
 
         private Button pathsToggleButton;
         private List<OmsiMapPath> mapPaths;
-        private Task<List<OmsiMapPath>> pathsTask;
+        private Task<PathsBuildResult> pathsTask;
+        private PathsBuildResult preparedPaths;
+        private readonly List<OmsiMapPath> noElementPaths = new List<OmsiMapPath>();
+        private readonly List<KeyValuePair<OmsiMapPath, bool>> shownOpenEnds = new List<KeyValuePair<OmsiMapPath, bool>>();
+        private int shownOpenEndsMask = -1;
+
+        private sealed class PathsBuildResult
+        {
+            public List<OmsiMapPath> Paths;
+            public MapCanvasElement.PreparedPaths Geometry;
+            public readonly int[] KindCounts = new int[3];
+            public readonly int[] OpenPathCounts = new int[3];
+            public int OpenPathCount;
+            public readonly List<KeyValuePair<OmsiMapPath, bool>> OpenEnds = new List<KeyValuePair<OmsiMapPath, bool>>();
+            public readonly Dictionary<(int TileX, int TileY, int ElementId, bool OnSpline), List<OmsiMapPath>> ByElement =
+                new Dictionary<(int TileX, int TileY, int ElementId, bool OnSpline), List<OmsiMapPath>>();
+            public readonly List<KeyValuePair<OmsiTileSummary, OmsiSplineRecord>> TerrainSplines = new List<KeyValuePair<OmsiTileSummary, OmsiSplineRecord>>();
+        }
+
+        private sealed class PathTerrainCandidate
+        {
+            public string AssetPath;
+            public KeyValuePair<OmsiTileSummary, OmsiSplineRecord> Original;
+        }
+
+        // OMSI setters are assembly-internal. Clone scalars once and detach every list read by the worker.
+        private static readonly MethodInfo PathsCloneRecordMethod = typeof(object).GetMethod("MemberwiseClone", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo PathsTilesField = typeof(OmsiMapSummary).GetField("<Tiles>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo PathsObjectsField = typeof(OmsiTileSummary).GetField("<Objects>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo PathsSplinesField = typeof(OmsiTileSummary).GetField("<Splines>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo PathsObjectRulesField = typeof(OmsiObjectRecord).GetField("<Rules>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo PathsSplineRulesField = typeof(OmsiSplineRecord).GetField("<Rules>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic);
         private int pathsGeneration;
         private bool pathsShown;
         private readonly bool[] shownPathKinds = { true, true, true };
@@ -67,8 +99,7 @@ namespace OmsiMapEditor.UI
         {
             if (mapPaths == null)
                 return Loc.T("paths.reading");
-            var open = mapPaths.FindAll(path => path.OpenStart || path.OpenEnd).Count;
-            return Loc.T("paths.described", ("count", mapPaths.Count), ("open", open),
+            return Loc.T("paths.described", ("count", mapPaths.Count), ("open", preparedPaths.OpenPathCount),
                 ("zoom", mapCanvas != null && mapCanvas.MetersPerPixel > MapCanvasElement.PathMetersPerPixel ? "yes" : "no"));
         }
 
@@ -76,6 +107,9 @@ namespace OmsiMapEditor.UI
         private void ResetPaths(OmsiMapSummary summary)
         {
             mapPaths = null;
+            preparedPaths = null;
+            shownOpenEnds.Clear();
+            shownOpenEndsMask = -1;
             pathsTask = null;
             pathsGeneration++;
             openPathsGroupWhenRead = false;
@@ -96,7 +130,12 @@ namespace OmsiMapEditor.UI
             var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(summary.RootPath);
             var generation = ++pathsGeneration;
             var started = PerformanceProfiler.Active.IsEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
-            var task = Task.Run(() => BuildPaths(summary, root));
+            var profiles = RoadProfiles();
+            var candidates = new List<PathTerrainCandidate>();
+            var snapshot = CapturePathSummary(summary, candidates);
+            var mapOriginX = mapCanvas.OriginX;
+            var mapOriginY = mapCanvas.OriginY;
+            var task = Task.Run(() => BuildPaths(snapshot, root, profiles, mapOriginX, mapOriginY, candidates));
             pathsTask = task;
             IVisualElementScheduledItem poll = null;
             poll = mapCanvas.schedule.Execute(() =>
@@ -105,7 +144,7 @@ namespace OmsiMapEditor.UI
                     return;
                 poll.Pause();
                 // Another map or an edit started another build meanwhile.
-                if (generation != pathsGeneration)
+                if (generation != pathsGeneration || !ReferenceEquals(summary, currentSummary))
                     return;
                 pathsTask = null;
                 if (task.IsFaulted)
@@ -115,14 +154,17 @@ namespace OmsiMapEditor.UI
                     SetStatusT("paths.status.read_failed", ("reason", task.Exception?.GetBaseException().Message ?? string.Empty));
                     return;
                 }
-                mapPaths = task.Result;
+                preparedPaths = task.Result;
+                mapPaths = preparedPaths.Paths;
+                shownOpenEndsMask = -1;
+                shownOpenEnds.Clear();
                 if (started != 0)
                     PerformanceProfiler.Active.RecordEvent(
                         "PathsRebuild",
                         (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency,
                         (mapPaths?.Count ?? 0) + " paths");
                 openEndCursor = -1;
-                mapCanvas.SetPaths(mapPaths);
+                mapCanvas.SetPreparedPaths(preparedPaths.Geometry);
                 if (pathsShown)
                 {
                     if (announce)
@@ -139,14 +181,75 @@ namespace OmsiMapEditor.UI
             }).Every(150);
         }
 
-        private static List<OmsiMapPath> BuildPaths(OmsiMapSummary summary, string installationRoot)
+        private static T ClonePathRecord<T>(T record) where T : class
         {
-            var profiles = new OmsiSplineProfileCatalog(installationRoot);
-            var objects = new Dictionary<string, OmsiSceneryObject>(StringComparer.OrdinalIgnoreCase);
+            return (T)PathsCloneRecordMethod.Invoke(record, null);
+        }
+
+        private static List<OmsiPathRule> SnapshotPathRules(List<OmsiPathRule> rules)
+        {
+            var copy = new List<OmsiPathRule>(rules.Count);
+            foreach (var rule in rules)
+                copy.Add(ClonePathRecord(rule));
+            return copy;
+        }
+
+        private OmsiMapSummary CapturePathSummary(OmsiMapSummary summary, List<PathTerrainCandidate> candidates)
+        {
+            var snapshot = ClonePathRecord(summary);
+            var tiles = new List<OmsiTileSummary>(summary.Tiles.Count);
+            PathsTilesField.SetValue(snapshot, tiles);
+            foreach (var tile in summary.Tiles)
+            {
+                var copy = ClonePathRecord(tile);
+                tiles.Add(copy);
+                var objects = new List<OmsiObjectRecord>(tile.Objects.Count);
+                PathsObjectsField.SetValue(copy, objects);
+                foreach (var record in tile.Objects)
+                {
+                    var item = ClonePathRecord(record);
+                    PathsObjectRulesField.SetValue(item, SnapshotPathRules(record.Rules));
+                    objects.Add(item);
+                }
+                var splines = new List<OmsiSplineRecord>(tile.Splines.Count);
+                PathsSplinesField.SetValue(copy, splines);
+                foreach (var spline in tile.Splines)
+                {
+                    var item = ClonePathRecord(spline);
+                    PathsSplineRulesField.SetValue(item, SnapshotPathRules(spline.Rules));
+                    splines.Add(item);
+                    if (spline.AlignsTerrain && session != null && session.CanEdit && session.IsBuiltHere(spline))
+                        candidates.Add(new PathTerrainCandidate
+                        {
+                            AssetPath = spline.AssetPath,
+                            Original = new KeyValuePair<OmsiTileSummary, OmsiSplineRecord>(tile, spline)
+                        });
+                }
+            }
+            return snapshot;
+        }
+
+        private static PathsBuildResult BuildPaths(OmsiMapSummary summary, string installationRoot, OmsiSplineProfileCatalog profiles,
+            double mapOriginX, double mapOriginY, List<PathTerrainCandidate> candidates)
+        {
+            var profileOf = new Dictionary<string, OmsiSplineProfile>(StringComparer.Ordinal);
+            OmsiSplineProfile Profile(string assetPath)
+            {
+                if (!profileOf.TryGetValue(assetPath, out var profile))
+                    profileOf[assetPath] = profile = profiles.Get(assetPath);
+                return profile;
+            }
+            var objects = new Dictionary<string, OmsiSceneryObject>(StringComparer.Ordinal);
+            var objectsByAsset = new Dictionary<string, OmsiSceneryObject>(StringComparer.OrdinalIgnoreCase);
             OmsiSceneryObject Read(string assetPath)
             {
                 if (objects.TryGetValue(assetPath, out var cached))
                     return cached;
+                if (objectsByAsset.TryGetValue(assetPath, out cached))
+                {
+                    objects.Add(assetPath, cached);
+                    return cached;
+                }
                 OmsiSceneryObject sceneryObject = null;
                 try
                 {
@@ -160,35 +263,40 @@ namespace OmsiMapEditor.UI
                     // An unreadable object has no paths.
                 }
                 objects.Add(assetPath, sceneryObject);
+                objectsByAsset.Add(assetPath, sceneryObject);
                 return sceneryObject;
             }
 
             var paths = new List<OmsiMapPath>();
             foreach (var tile in summary.Tiles)
-                paths.AddRange(OmsiMapPaths.OfTile(summary, tile, Read, profiles.Get));
+                paths.AddRange(OmsiMapPaths.OfTile(summary, tile, Read, Profile));
             OmsiMapPaths.FindOpenEnds(paths);
-            return paths;
-        }
-
-        /// <summary>The project browser's list of paths by kind, each shown or hidden by a click, and a way to the open ends.</summary>
-        /// <summary>The splines built here with a path profile (invisible street or sidewalk) that the terrain is fitted to.</summary>
-        private List<KeyValuePair<OmsiTileSummary, OmsiSplineRecord>> PathSplinesFitting()
-        {
-            var result = new List<KeyValuePair<OmsiTileSummary, OmsiSplineRecord>>();
-            if (currentSummary == null || session == null || !session.CanEdit)
-                return result;
-            var profiles = RoadProfiles();
-            var isPath = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-            foreach (var tile in currentSummary.Tiles)
-                foreach (var spline in tile.Splines)
-                {
-                    if (!spline.AlignsTerrain || !session.IsBuiltHere(spline))
-                        continue;
-                    if (!isPath.TryGetValue(spline.AssetPath, out var path))
-                        isPath[spline.AssetPath] = path = OmsiPathSnapping.PathToolKind(profiles.Get(spline.AssetPath)).HasValue;
-                    if (path)
-                        result.Add(new KeyValuePair<OmsiTileSummary, OmsiSplineRecord>(tile, spline));
-                }
+            var result = new PathsBuildResult
+            {
+                Paths = paths,
+                Geometry = MapCanvasElement.PreparePaths(paths, mapOriginX, mapOriginY, summary.TileSizeMeters)
+            };
+            foreach (var path in paths)
+            {
+                var key = (path.TileX, path.TileY, path.ElementId, path.OnSpline);
+                if (!result.ByElement.TryGetValue(key, out var elementPaths))
+                    result.ByElement[key] = elementPaths = new List<OmsiMapPath>();
+                elementPaths.Add(path);
+                if (path.OpenStart || path.OpenEnd)
+                    result.OpenPathCount++;
+                if (path.Kind < 0 || path.Kind > 2)
+                    continue;
+                result.KindCounts[path.Kind]++;
+                if (path.OpenStart || path.OpenEnd)
+                    result.OpenPathCounts[path.Kind]++;
+                if (path.OpenStart)
+                    result.OpenEnds.Add(new KeyValuePair<OmsiMapPath, bool>(path, true));
+                if (path.OpenEnd)
+                    result.OpenEnds.Add(new KeyValuePair<OmsiMapPath, bool>(path, false));
+            }
+            foreach (var candidate in candidates)
+                if (OmsiPathSnapping.PathToolKind(Profile(candidate.AssetPath)).HasValue)
+                    result.TerrainSplines.Add(candidate.Original);
             return result;
         }
 
@@ -197,10 +305,19 @@ namespace OmsiMapEditor.UI
         {
             if (!CanEdit || splines.Count == 0)
                 return;
+            var current = new List<KeyValuePair<OmsiTileSummary, OmsiSplineRecord>>(splines.Count);
+            foreach (var pair in splines)
+            {
+                var spline = pair.Key.Splines.Find(candidate => candidate.Id == pair.Value.Id);
+                if (spline != null && spline.AlignsTerrain && session.IsBuiltHere(spline))
+                    current.Add(new KeyValuePair<OmsiTileSummary, OmsiSplineRecord>(pair.Key, spline));
+            }
+            if (current.Count == 0)
+                return;
             OmsiSplineChange change;
             try
             {
-                change = session.SetTerrainAlignment(currentSummary, splines, false);
+                change = session.SetTerrainAlignment(currentSummary, current, false);
             }
             catch (Exception exception)
             {
@@ -232,8 +349,8 @@ namespace OmsiMapEditor.UI
             for (var kind = 0; kind < 3; kind++)
             {
                 var captured = kind;
-                var ofKind = mapPaths.FindAll(path => path.Kind == captured);
-                var open = ofKind.FindAll(path => path.OpenStart || path.OpenEnd).Count;
+                var count = preparedPaths.KindCounts[kind];
+                var open = preparedPaths.OpenPathCounts[kind];
                 var entry = new Button(() =>
                 {
                     shownPathKinds[captured] = !shownPathKinds[captured];
@@ -242,15 +359,15 @@ namespace OmsiMapEditor.UI
                     RenderBarPopup();
                 })
                 {
-                    text = Loc.T("paths.entry", ("kind", Loc.T(PathKindNames[kind])), ("count", ofKind.Count), ("open", open)), // i18n:keys
+                    text = Loc.T("paths.entry", ("kind", Loc.T(PathKindNames[kind])), ("count", count), ("open", open)), // i18n:keys
                     tooltip = Loc.T("paths.entry.tooltip", ("kind", Loc.T(PathKindNames[kind]))) // i18n:keys
                 };
                 entry.AddToClassList("browser-tile-entry");
                 entry.EnableInClassList("browser-tile-entry-selected", shownPathKinds[kind]);
                 section.Add(entry);
             }
-            var aligned = PathSplinesFitting();
-            if (aligned.Count > 0)
+            var aligned = preparedPaths.TerrainSplines;
+            if (session != null && session.CanEdit && aligned.Count > 0)
             {
                 var release = new Button(() => ReleasePathTerrain(aligned))
                 {
@@ -275,19 +392,16 @@ namespace OmsiMapEditor.UI
         /// <summary>The open ends of the shown kinds of path: each path and whether its first point is open, else its last.</summary>
         private List<KeyValuePair<OmsiMapPath, bool>> OpenEnds()
         {
-            var ends = new List<KeyValuePair<OmsiMapPath, bool>>();
-            if (mapPaths == null)
-                return ends;
-            foreach (var path in mapPaths)
-            {
-                if (path.Kind < 0 || path.Kind > 2 || !shownPathKinds[path.Kind])
-                    continue;
-                if (path.OpenStart)
-                    ends.Add(new KeyValuePair<OmsiMapPath, bool>(path, true));
-                if (path.OpenEnd)
-                    ends.Add(new KeyValuePair<OmsiMapPath, bool>(path, false));
-            }
-            return ends;
+            var mask = (shownPathKinds[0] ? 1 : 0) | (shownPathKinds[1] ? 2 : 0) | (shownPathKinds[2] ? 4 : 0);
+            if (shownOpenEndsMask == mask)
+                return shownOpenEnds;
+            shownOpenEnds.Clear();
+            shownOpenEndsMask = mask;
+            if (preparedPaths != null)
+                foreach (var end in preparedPaths.OpenEnds)
+                    if (shownPathKinds[end.Key.Kind])
+                        shownOpenEnds.Add(end);
+            return shownOpenEnds;
         }
 
         /// <summary>Centres the view on the next open end and selects the spline or object it belongs to.</summary>
@@ -311,10 +425,17 @@ namespace OmsiMapEditor.UI
                 ("noun", PathKindNoun(path.Kind))));
         }
 
+        private List<OmsiMapPath> PathsOfElement(OmsiTileSummary tile, int elementId, bool onSpline)
+        {
+            return preparedPaths != null && preparedPaths.ByElement.TryGetValue((tile.X, tile.Y, elementId, onSpline), out var paths)
+                ? paths
+                : noElementPaths;
+        }
+
         /// <summary>The inspector's list of the paths of the selected object or spline, with their rules.</summary>
         private void AddPathDetails(VisualElement container, OmsiTileSummary tile, int elementId, bool onSpline)
         {
-            var paths = mapPaths.FindAll(path => path.TileX == tile.X && path.TileY == tile.Y && path.ElementId == elementId && path.OnSpline == onSpline);
+            var paths = PathsOfElement(tile, elementId, onSpline);
             if (CanEditRules && paths.Exists(path => path.Kind == 0))
                 AddInspectorGroup(container, "rules", Loc.T("paths.rules.heading"), true, body => AddPathRuleEditor(body, tile, elementId, onSpline, paths));
             AddInspectorGroup(container, "paths", Loc.T("paths.heading", ("count", paths.Count)), false, body => AddPathList(body, paths));
@@ -498,10 +619,20 @@ namespace OmsiMapEditor.UI
             container.Add(apply);
 
             // The lanes chosen, on every spline they apply to, marked on the map.
-            var marked = mapPaths.FindAll(path => path.Kind == 0 && ruleEditorPaths.Contains(path.PathIndex) && path.OnSpline == onSpline &&
-                                                  (onSpline
-                                                      ? targets.Exists(target => target.Key.X == path.TileX && target.Key.Y == path.TileY && target.Value.Id == path.ElementId)
-                                                      : path.TileX == tile.X && path.TileY == tile.Y && path.ElementId == elementId));
+            var marked = new List<OmsiMapPath>();
+            void Mark(List<OmsiMapPath> elementPaths)
+            {
+                foreach (var path in elementPaths)
+                    if (path.Kind == 0 && ruleEditorPaths.Contains(path.PathIndex))
+                        marked.Add(path);
+            }
+            if (onSpline)
+            {
+                foreach (var target in targets)
+                    Mark(PathsOfElement(target.Key, target.Value.Id, true));
+            }
+            else
+                Mark(paths);
             mapCanvas?.SetHighlightedPaths(marked);
         }
 
@@ -546,8 +677,7 @@ namespace OmsiMapEditor.UI
             }
             var onSpline = selectedObject == null;
             var id = selectedObject?.Id ?? selectedSpline.Id;
-            var lanes = mapPaths.Where(path => path.TileX == selectedTile.X && path.TileY == selectedTile.Y && path.ElementId == id && path.OnSpline == onSpline &&
-                                               path.Kind == 0).Select(path => path.PathIndex).Distinct().ToList();
+            var lanes = PathsOfElement(selectedTile, id, onSpline).Where(path => path.Kind == 0).Select(path => path.PathIndex).Distinct().ToList();
             if (args[at] != "all")
                 lanes = args[at].Split(',').Select(text => int.Parse(text, CultureInfo.InvariantCulture)).Where(lanes.Contains).ToList();
             double? Number(string text) => text == "-" ? (double?)null : double.Parse(text, CultureInfo.InvariantCulture);
@@ -586,6 +716,7 @@ namespace OmsiMapEditor.UI
             }
             var names = OmsiMapSession.TrafficRuleNames.ToList();
             var what = Loc.T("paths.what.element", ("lanes", lanes.Count), ("first", lanes[0]), ("kind", onSpline ? "spline" : "object"), ("id", elementId));
+            IReadOnlyList<OmsiTileSummary> changedTiles;
             try
             {
                 if (onSpline)
@@ -608,6 +739,7 @@ namespace OmsiMapEditor.UI
                         SetStatus(Loc.T("paths.status.same", ("what", what)));
                         return;
                     }
+                    changedTiles = change.Tiles;
                     // The splines are read again; the selection finds them by their IDs.
                     RefreshSplineViews(change);
                     PushHistory(new ObjectEditStep { SplineChange = change, Description = Loc.T("paths.step", ("what", what)) });
@@ -623,6 +755,7 @@ namespace OmsiMapEditor.UI
                         SetStatus(Loc.T("paths.status.same", ("what", what)));
                         return;
                     }
+                    changedTiles = new[] { tile };
                     PushHistory(new ObjectEditStep { TileX = tile.X, TileY = tile.Y, ObjectId = record.Id, Change = change, Description = Loc.T("paths.step", ("what", what)) });
                 }
             }
@@ -632,10 +765,31 @@ namespace OmsiMapEditor.UI
                 SetStatusT("paths.status.write_failed", ("reason", exception.Message));
                 return;
             }
-            RefreshAfterChange(null);
+            RefreshAfterChange(null, changedTiles, splinesAlreadyRefreshed: onSpline);
             SetStatus(Loc.T("paths.status.written", ("what", what), ("limit", limit.HasValue ? limit.Value.ToString("0.#", CultureInfo.InvariantCulture) : "none"),
                 ("density", density.HasValue ? density.Value.ToString("0.###", CultureInfo.InvariantCulture) : "none"), ("cars", cars ? "yes" : "no"),
                 ("buses", buses ? "yes" : "no"), ("trucks", trucks ? "yes" : "no"), ("overtaking", noOvertaking ? "yes" : "no")));
+        }
+
+        // Rule edits only change the supplied tiles; spline edits already went through RefreshSplineViews.
+        private void RefreshAfterChange(IEnumerable<MapSelectionItem> select, IReadOnlyList<OmsiTileSummary> changedTiles, bool splinesAlreadyRefreshed = false)
+        {
+            if (!splinesAlreadyRefreshed)
+            {
+                InvalidateRoadPorts(rebuildAsync: roadPorts != null || roadPortsTask != null || activeTool == EditorTool.Road);
+                mapCanvas?.RefreshObjects(changedTiles);
+                objectRenderer?.RefreshPlacements();
+                groundRenderer?.RefreshTerrainHoles(currentSummary, changedTiles);
+                ScheduleRoutesRebuild();
+                foreach (var tile in changedTiles)
+                    UpdateBrowserEntry(tile);
+                UpdateCounts();
+                UpdateObjectBadge();
+                ScheduleObjectListRebuild();
+                InvalidateSignalRoutes();
+                UpdateMapStateLabel();
+            }
+            RefreshAfterChange(select, splinesAlreadyRefreshed: true);
         }
 
         /// <summary>One path of a kind, as the status and the inspector name it.</summary>
