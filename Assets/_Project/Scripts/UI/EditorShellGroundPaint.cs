@@ -200,7 +200,7 @@ namespace OmsiMapEditor.UI
                 {
                     X = roadPointer.Value.X, Y = roadPointer.Value.Y, Radius = terrainOptions.Radius, Hardness = terrainOptions.Paint.Hardness,
                     Strength = terrainOptions.Strength
-                });
+                }, writeNow: false);
             }
             catch (Exception exception) when (exception is InvalidOperationException || exception is IOException || exception is InvalidDataException)
             {
@@ -209,8 +209,14 @@ namespace OmsiMapEditor.UI
                 ReleasePaint();
                 return;
             }
-            if (touched.Count > 0)
-                groundRenderer?.RefreshMasks(touched);
+            if (touched.Count > 0 && groundRenderer != null)
+            {
+                for (var index = 0; index < touched.Count; index++)
+                {
+                    var tile = touched[index];
+                    groundRenderer.ApplyLiveMasks(tile, paintStroke.GetTileMasks(tile));
+                }
+            }
         }
 
         /// <summary>The button let go: the stroke is kept as one step.</summary>

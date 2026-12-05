@@ -160,6 +160,8 @@ namespace OmsiMapEditor.World
             public List<KeyValuePair<int, string>> MaskPaths;
             public readonly List<GameObject> MaskLayers = new List<GameObject>();
             public readonly List<UnityEngine.Object> MaskResources = new List<UnityEngine.Object>();
+            public readonly Dictionary<int, Material> MaskMaterialsByLayer = new Dictionary<int, Material>();
+            public readonly Dictionary<int, Texture2D> MaskTexturesByLayer = new Dictionary<int, Texture2D>();
             public bool MasksLoaded;
             public bool MasksLoading;
             public float LastWanted;
@@ -1712,6 +1714,8 @@ namespace OmsiMapEditor.World
                     SetHoles(material, holeTexture);
                 state.MaskResources.Add(material);
                 state.MaskResources.Add(texture);
+                state.MaskMaterialsByLayer[pair.Key] = material;
+                state.MaskTexturesByLayer[pair.Key] = texture;
                 var meshRenderer = AddQuad("Tile " + state.X + ", " + state.Y + " layer " + pair.Key, state.Position, material, state.Mesh);
                 state.MaskLayers.Add(meshRenderer.gameObject);
                 renderers?.Add(meshRenderer);
@@ -1728,7 +1732,86 @@ namespace OmsiMapEditor.World
                 Destroy(resource);
             state.MaskLayers.Clear();
             state.MaskResources.Clear();
+            state.MaskMaterialsByLayer.Clear();
+            state.MaskTexturesByLayer.Clear();
             state.MasksLoaded = false;
+        }
+
+        /// <summary>
+        /// Updates the mask textures of a tile directly from in-memory <see cref="OmsiGroundMask"/> data during an
+        /// interactive paint stroke, avoiding disk round-trips and layer teardown.
+        /// </summary>
+        public void ApplyLiveMasks(OmsiTileSummary tile, IReadOnlyList<KeyValuePair<int, OmsiGroundMask>> masks)
+        {
+            if (tile == null || masks == null || masks.Count == 0 || groundRoot == null)
+                return;
+            var key = TileKey(tile.X, tile.Y);
+            if (!tileStates.TryGetValue(key, out var state))
+                return;
+            state.MaskVersion++;
+            state.MasksLoaded = true;
+            state.MasksLoading = false;
+            tileMaterials.TryGetValue(key, out var renderers);
+            holeTextures.TryGetValue(key, out var holeTexture);
+            for (var index = 0; index < masks.Count; index++)
+            {
+                var layerIndex = masks[index].Key;
+                var mask = masks[index].Value;
+                if (mask == null)
+                    continue;
+                var size = mask.Size;
+                var flipped = new byte[size * size];
+                for (var row = 0; row < size; row++)
+                    Buffer.BlockCopy(mask.Alpha, row * size, flipped, (size - 1 - row) * size, size);
+
+                if (state.MaskTexturesByLayer.TryGetValue(layerIndex, out var existingTexture) &&
+                    existingTexture != null && existingTexture.width == size && existingTexture.height == size &&
+                    existingTexture.format == TextureFormat.R8 && existingTexture.isReadable)
+                {
+                    existingTexture.SetPixelData(flipped, 0);
+                    existingTexture.Apply(true, false);
+                    continue;
+                }
+
+                var texture = new Texture2D(size, size, TextureFormat.R8, true)
+                {
+                    wrapMode = TextureWrapMode.Clamp,
+                    filterMode = FilterMode.Trilinear,
+                    anisoLevel = 4
+                };
+                texture.SetPixelData(flipped, 0);
+                texture.Apply(true, false);
+
+                if (state.MaskMaterialsByLayer.TryGetValue(layerIndex, out var existingMaterial) && existingMaterial != null)
+                {
+                    existingMaterial.SetTexture("_Mask", texture);
+                    if (existingTexture != null)
+                    {
+                        state.MaskResources.Remove(existingTexture);
+                        Destroy(existingTexture);
+                    }
+                    state.MaskResources.Add(texture);
+                    state.MaskTexturesByLayer[layerIndex] = texture;
+                    continue;
+                }
+
+                if (!layerMaterials.TryGetValue(layerIndex, out var layerMaterial))
+                {
+                    Destroy(texture);
+                    continue;
+                }
+                var material = new Material(layerMaterial);
+                material.SetTexture("_Mask", texture);
+                if (holeTexture != null)
+                    SetHoles(material, holeTexture);
+                state.MaskResources.Add(material);
+                state.MaskResources.Add(texture);
+                state.MaskMaterialsByLayer[layerIndex] = material;
+                state.MaskTexturesByLayer[layerIndex] = texture;
+                var meshRenderer = AddQuad("Tile " + state.X + ", " + state.Y + " layer " + layerIndex, state.Position, material, state.Mesh);
+                state.MaskLayers.Add(meshRenderer.gameObject);
+                renderers?.Add(meshRenderer);
+            }
         }
 
         /// <summary>A mask as a texture with mipmaps that its tile owns, so it can be dropped with the tile's masks.</summary>
