@@ -2432,3 +2432,31 @@ Die 3D-Ansicht zeichnet Kacheln in einem Quadrat von `2R + 1` Kacheln je Achse u
 **Grund und Folgen**
 
 Ein gemeinsames Kachelfenster hält Darstellung und Trefferauswahl bei großen Karten zusammen und spart Zeichenarbeit. Ausgeblendete Kacheln bleiben geladen; die Geländehöhen und die Karte als Ganzes bleiben bearbeitbar. Die Grenze blendet Kacheln ohne Übergang ein und aus. Ebenenschalter und Deckkraft bleiben unabhängig. Aktive Markierungen und Werkzeugvorschauen werden nicht ausgeblendet.
+
+## ADR 108: Regionale Luftbilder, austauschbare Höhenquellen und verortete DEMs
+
+**Status**
+
+Angenommen und implementiert (5. Dezember 2026, Tasks 1–7 des [Implementierungsplans](../docs/superpowers/plans/2026-12-05-hk-geospatial-terrain-integration.md)). Abschließende Prüfnachweise siehe `DevelopmentSetup.md`; Live-Dienste und visuelle Player-Prüfung stehen noch aus.
+
+**Entscheidung**
+
+Hong Kong LandsD Imagery und Basemap verwenden die neue Domain `mapapi.hkmapservice.gov.hk`; GSI Aerial Photo ergänzt Japan. Die regionalen Einträge werden ausschließlich an `OmsiImagerySource.Imagery` angehängt. Bestehende Indizes, insbesondere Berlin TrueDOP 2024 an Index 3, bleiben stabil. Hongkongs Luftbild und Japans GSI-Fotos nehmen an der regionalen automatischen Bildauswahl teil; die Basemap ist manuell wählbar und wird nicht als Orthofoto bevorzugt.
+
+Die Höhenquellen werden als eigene Registry geführt: Mapterhorn (512-Pixel-Terrarium in verlustfreiem WebP), USGS 3DEP Bare Earth (Float32-TIFF), AWS Terrain Tiles (dieselbe Instanz wie bisher `OmsiImagerySource.Terrain`), Mapbox Terrain-RGB und MapTiler Terrain-RGB. **Best here** prüft die nutzbaren Quellen in Registry-Reihenfolge und weicht bei fehlender Abdeckung oder unbrauchbaren Probedaten auf den nächsten Kandidaten aus. Eine ausdrücklich gewählte Quelle begrenzt den Lauf auf diese Quelle; innerhalb einer Quelle können gröbere Zoomstufen fehlende Kacheln ergänzen. Die Oberfläche nennt nach erfolgreichem Laden den tatsächlich verwendeten Anbieter. Anbieterbedingungen und Namensnennung bleiben Teil des Quellenvertrags.
+
+Mapbox/MapTiler-Höhenquellen übernehmen über `KeyAlias` vorhandene Satellite-Schlüssel, wenn kein eigener Höhenschlüssel vorliegt. Eigene Server unterstützen `terrarium`, `terrainrgb` und `demtiff` zusätzlich zu den Bildarten `xyz` und `wms`. Zugangsschlüssel und eigene Server bleiben in den lokalen Einstellungen; nur die gewählte Höhenquelle wird optional als `elevationsource` in `geo.txt` gespeichert. Nicht gesetzte neue Felder werden weggelassen. Die bestehenden `Terrain`-, `OmsiMosaic.Fetch`- und `OmsiTiff.Decode`-Verträge bleiben erhalten.
+
+Höhen werden früh in Float-Meter umgerechnet, damit Mosaikbildung und Ergänzung aus gröberen Kacheln die RGB-Kodierung nicht verfälschen. `OmsiWebp` dekodiert VP8L in reinem C#. Unterstützt sind nur verlustfreie Standbilder, höchstens 16 × 1024 × 1024 Pixel und 4.096 Präfixgruppen; verlustbehaftete oder animierte WebP-Dateien werden abgelehnt. `OmsiTiff.DecodeFloatGrid` liefert Meter und NoData unabhängig vom bisherigen Graustufenimport.
+
+Lokale GeoTIFFs und ArcInfo-ASCII-Raster (`.asc`) können mit optionaler `.prj` an ihren Koordinaten auf eine verortete Karte gelegt werden. Der ASC-Leser scannt Tokens fortlaufend ohne Millionen einzelner Zeichenketten; Quelldatei und Höhenraster bleiben im Speicher. GeoTIFFs unterstützen nordorientierte Skalierung/Bezugspunkte und entsprechende affine Matrizen; gedrehte und nicht affine Transformationen werden ausdrücklich abgelehnt. Pixelmittelpunkte, PixelIsArea/PixelIsPoint und NoData werden bei der Abtastung berücksichtigt.
+
+Unterstützte horizontale CRS sind WGS84 (EPSG:4326), Web Mercator (3857), HK1980 Grid (2326) und WGS84-UTM Zone 1–60 Nord/Süd (32601–32660/32701–32760). Andere CRS werden nicht als unterstützte Systeme erkannt; bei unbekannten Metadaten muss der Nutzer das tatsächliche unterstützte CRS manuell wählen oder die Datei vorher extern reprojizieren. Die Oberfläche schlägt bei unbekanntem CRS und Ursprungskoordinaten zwischen 800.000 und 870.000 auf beiden Achsen HK1980 vor. Diese Heuristik muss der Nutzer anhand des Datensatzes prüfen und bei Bedarf durch manuelle Auswahl ersetzen. Der editierbare vertikale Versatz ist für HK1980 mit −1,30 m (HKPD → MSL) vorbelegt; der Nutzer muss den Höhenbezug seines Datensatzes berücksichtigen.
+
+Der koordinatentreue Import unterstützt relative Höhen mit gemessener oder vorgegebener Basis, Glättung und Ersetzen/Hinzufügen. Gelände außerhalb der Abdeckung oder ohne gültigen DEM-Beitrag bleibt erhalten, auch bei Glättung. `OmsiMapSession.ImportGeoreferencedDem` führt den Import als einen Gelände-Schritt mit Undo/Redo und erneuter Anpassung der gebauten Straßen aus. Die klassische gestreckte Einfuhr bleibt verfügbar.
+
+**Grund und Folgen**
+
+Regionale Bilder und austauschbare Höhendienste erweitern die Abdeckung, ohne bestehende Quellen und Projektdateien umzudeuten. Lokale DEMs behalten ihre Lage und ihre Meterwerte, statt ungeachtet ihrer Ausdehnung auf die ganze Karte gestreckt zu werden. Decoder, Rasterleser und CRS-Mathematik bleiben in `Editor.OMSI` ohne Unity-Abhängigkeit und ohne neue externe Laufzeitabhängigkeiten; GDAL, PROJ oder native Bildbibliotheken werden für den Betrieb nicht benötigt.
+
+Die im Implementierungsplan genannten HK-Benchmark-Beispiele sind ungenau und teils widersprüchlich. Die Transformation wurde gegen PROJs EPSG-Datenbank und EPSG:1825 geprüft; die Referenzdaten wurden berichtigt, statt die CRS-Mathematik auf diese Beispiele abzustimmen. Beispielsweise ergibt WGS84 22,320278° N / 114,169444° E dort HK1980 E 835.502,460 m / N 820.141,233 m (im Plan ungefähr 835.531 / 820.124 m). PROJ dient dabei ausschließlich als unabhängige Prüfquelle. Automatisierte Prüfungen ersetzen keine Kontrolle der erreichbaren Live-Dienste, ihrer Bedingungen oder der Lage und Darstellung im Player. Der abschließende Teststand wird separat in `DevelopmentSetup.md` festgehalten.

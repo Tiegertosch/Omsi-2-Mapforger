@@ -37,6 +37,7 @@ Unter **Settings > General** wählt **Use FPS free-look in 3D** den FPS-Modus; d
 
 | Pruefung | Status |
 |---|---|
+| Hongkong- und Mehrregionen-Geodaten (ADR 108), 5. Dezember 2026 | Reines C# mit .NET SDK 9.0.316 und dem vorhandenen NUnit: **281 bestanden, 11 fehlgeschlagen, 0 übersprungen, 0 unentschieden** (292 Fälle, einschließlich benötigter Workspace-Hilfstests). Alle **55 neuen Fälle** bestanden: `OmsiGeospatialIntegrationTests` 10, `OmsiGeoDemTests` 22, `OmsiWebpTests` 23. Die verlangten sieben Klassen allein: **191 bestanden, 9 fehlgeschlagen** (200 Fälle). Unveränderte Originalversionen der fünf geänderten OMSI-Bestandsdateien reproduzierten dieselben elf alten Fehler: 226/237 bestanden; kein zusätzlicher Fehler durch die Integration. `LocaleCheck --strict`: 8 Sprachen, 3.153 Schlüssel, 0 Fehler, 0 Warnungen. Gesamte UI gegen installierte Unity-6.6-Managed-DLLs, URP und vorhandenes StbImageSharp kompiliert: 0 Fehler, 0 Warnungen. Weitere Decoder-Prüfung: 198 bytegleiche Vergleiche mit unabhängigen libwebp/Pillow-Dateien bestanden. Alle sechs neuen C#-Assets mit eindeutiger 32-Hex-GUID und `.meta`, LF/Leerzeichen geprüft; Feature-Diff ohne Whitespace-Fehler. Temporäre Harnesses außerhalb des Repos entfernt. Kein Unity-EditMode-/Player-Lauf, kein visueller Handtest und keine Live-Dienst-Prüfung; Details der Plattformfehler unten. |
 | FPS-/Orbit-Kameramodus | UI- und Test-Assembly mit Unitys gebündeltem Roslyn-Compiler kompiliert: 0 Fehler (vorhandene UI-Warnungen). Unity `6000.6.6f1` in separater Projektkopie mit lokalen UPM-/Cache-Verzeichnissen: alle 18 `MapCanvasPathsTests` bestanden, einschließlich Rechtsziehen mit Moduswechsel und drei Fällen für Standardwert, gespeicherte Wahl und synchronisierte Steuerelemente. `LocaleCheck --strict`: 8 Sprachen, 3.137 Schlüssel, 0 Fehler und 0 Warnungen. `git diff --check` für die Feature-Dateien sauber. Sichtprüfung und Handtest stehen aus. |
 | Anpassbare Tastenbelegungen und 3D-Eingabeschutz | UI- und Test-Assembly mit Unitys gebündeltem Roslyn-Compiler erfolgreich kompiliert (0 Fehler; vorhandene Warnungen außerhalb der neuen Logik). Separater .NET-Lauf gegen Unity-Referenzen: 46 neue Keybind-Fälle und alle 26 unveränderten `ShortcutMapTests` bestanden. `LocaleCheck --strict`: 8 Sprachen, 3.132 Schlüssel, 0 Fehler und 0 Warnungen. `git diff --check` für alle Feature-Dateien sauber; vorhandenes nachgestelltes Leerzeichen in `CLAUDE.md` unverändert. Unity `6000.6.6f1` in separater Projektkopie: 133 von 134 gezielten Prüfungen bestanden (Keybinds, Panel-Ereignisrouting, unveränderte Standardkürzel, Lokalisierungsverwendung und Layout); die verbleibende Coroutine-Prüfung wurde durch den Fehler beim Anlegen des globalen GI-Caches unterbrochen. Versuche mit eigenem GI-Cache endeten beim Start mit Exit 137, ohne neue Testergebnisse. Die zusätzliche Stilprüfung `DialogCodeRulesTests.InlineSizesInScriptsUiDoNotGrow` meldet zwei unveränderte Zuweisungen in `ToolCatalog.cs` (beide in `HEAD` belegt). Sichtprüfung und Handtest der Tastatur stehen aus. |
 | Freier 3D-Kameraflug (WASD) | UI- und Test-Assembly mit Unitys Roslyn-Compiler gegen die vorhandenen Unity-Referenzen erfolgreich kompiliert. Sieben neue EditMode-Fälle in `MapCanvasPathsTests` decken negative Neigung, freie Höhe/Bewegung, CameraStamp, Kameraposition und Geländehöhe bei Zielsprüngen ab. Ausführung mit Unity `6000.6.6f1` versucht, vor Kompilierung und Tests wegen fehlender Editor-Lizenz abgebrochen (Exit 198). EditMode-Ausführung, Handtest der Tastatur und Sichtprüfung stehen aus. |
@@ -369,6 +370,41 @@ Für den Linux-Smoke-Test das Archiv entpacken und `OMSIMapWorks.x86_64` im Ordn
 **Setup prüfen:** `OMSI-MapWorks-<Version>-Setup.exe --screenshot bild.png --page choose|working|done|failed|message` speichert das Fenster als Bild, `--silent --dir <Ordner> [--no-startmenu] [--no-desktop] --log <Datei>` installiert ohne Fenster; der Deinstaller kennt dieselben Schalter. Prüfläufe schreiben echte Verknüpfungen und den Eintrag unter `HKCU`, also danach deinstallieren. Durchlauf-Skripte im Scratchpad: `setup_e2e.py`, `release_e2e.py` (nicht im Repo).
 
 **Player-Log:** Der gebaute Player schreibt nach `%USERPROFILE%\AppData\LocalLow\OMSI MapWorks\OMSI MapWorks\Player.log`. Die Kartenansicht meldet dort Neuzeichnungen über 50 ms.
+
+## Geodaten-Prüflauf vom 5. Dezember 2026 (ADR 108)
+
+Befehl aus dem Repository: `dotnet run --project /tmp/mapforge-geo-tests/Check.csproj`. Der temporäre Runner nutzte NUnit selbst (`NUnitTestAssemblyRunner`), alle Core-/OMSI-Laufzeitdateien ohne Unity sowie die verlangten Testklassen und ihre bestehenden Hilfsdateien. Ergebnis: Exit 1, 281/292 bestanden. Der Vergleichslauf mit den ursprünglichen fünf OMSI-Dateien aus `HEAD` ergab Exit 1, 226/237 bestanden; exakt dieselben elf Bestandsfehler. Die temporären Projekte wurden anschließend entfernt. Kein Fall wurde übersprungen oder seine Erwartung für diese Umgebung abgeschwächt.
+
+| Testklasse | Bestanden | Fehlgeschlagen |
+|---|---:|---:|
+| OmsiGeospatialIntegrationTests | 10 | 0 |
+| OmsiHeightDespikeTests | 6 | 0 |
+| OmsiWaterTests | 11 | 0 |
+| OmsiGeoPlacementTests | 25 | 0 |
+| OmsiRoadTests | 104 | 8 |
+| LocalizationKeyUsageTests | 7 | 0 |
+| LocalizationTests | 28 | 1 |
+| OmsiGeoDemTests (zusätzlich) | 22 | 0 |
+| OmsiWebpTests (zusätzlich) | 23 | 0 |
+| OmsiMapWorkspaceTests (eingebundene Hilfsklasse) | 45 | 2 |
+
+Die elf reproduzierten Bestandsfehler:
+
+- `LocalizationTests.NumbersAndDatesAreWrittenInTheCultureOfTheLanguage`: ICU unter .NET 9 schreibt vor `PM` U+202F statt des erwarteten U+0020.
+- `OmsiRoadTests.TheMapCheckSumsUpTheConnectionPointsOfJunctions`: Windows-Rückstriche bleiben unter Linux Teil des Dateinamens im Anzeigetext.
+- `OmsiRoadTests.TurningAnArmOfAMadeJunctionMakesItAgainAndLeadsEveryJoinedRoadToItsPoint`: der Einfügeplan ist bereits im Ausgangsstand null; Ursache nicht abschließend isoliert.
+- `OmsiRoadTests.ADraggedTerrainStrokeWhoseGroundCanNeitherBeFittedNorPutBackReportsTheFailedRollBackOnce`
+- `OmsiRoadTests.AnUndoOfARoadWhoseRollBackFailsReportsBothFailuresTheStepsFirst`
+- `OmsiRoadTests.AnUndoOfARoadWhoseWriteFailsHalfWayPutsTheFilesBackAndCanBeDoneLater`
+- `OmsiRoadTests.APasteWhoseRollBackFailsInsideTheUndoOfAnObjectReportsTheFailedRollBackOnce`
+- `OmsiRoadTests.APasteWhoseRollBackFailsReportsBothFailuresThePastesFirst`
+- `OmsiRoadTests.ARoadWhoseTerrainCannotBeFittedNorPutBackReportsTheFailedRollBackOnce`
+- `OmsiMapWorkspaceTests.ARedoOfARevertWhoseRollBackFailsReportsBothFailuresTheStepsFirst`
+- `OmsiMapWorkspaceTests.ARedoOfARevertWhoseWriteFailsHalfWayPutsTheFilesBackAndCanBeDoneLater`
+
+Die letzten acht Fälle erwarten Windows-Dateisperren beziehungsweise bestimmte Schreib-/Rollback-Fehler. Unter Linux verhindert `FileShare.Read` das Entfernen einer geöffneten Datei nicht; ein Verzeichnishindernis am temporären Dateipfad liefert in einem Fall `UnauthorizedAccessException` statt der erwarteten Rollback-Ausnahme. Alle acht Ergebnisse sind gegen den Ausgangsstand belegt. Ein vollständig grüner Gesamtlauf bleibt damit offen; diese Änderung hat keinen zusätzlichen fehlgeschlagenen Fall.
+
+`dotnet run --project Tools/LocaleCheck -- locales --strict` lieferte Exit 0: `8 language(s), 3153 key(s) in the reference, 0 error(s), 0 warning(s).` Der separate UI-Compilecheck mit Unity `6000.6.6f1`-Managed-Referenzen lieferte 0 Fehler und 0 Warnungen. Live-Dienste, Unity EditMode/Player, die sichtbaren neuen Steuerelemente und ein Handtest mit realen HK-Datensätzen sind noch zu prüfen.
 
 ## Naechste Schritte
 
