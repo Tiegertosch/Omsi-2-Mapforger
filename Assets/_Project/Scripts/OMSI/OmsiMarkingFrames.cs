@@ -637,7 +637,7 @@ namespace OmsiMapEditor.OMSI
             mainMost = mainPlaces.Count > 0 ? mainPlaces[mainPlaces.Count - 1].Key : mainSections.RoadRight;
             sideLeast = sidePlaces.Count > 0 ? sidePlaces[0].Key : -sideSections.RoadLeft;
             sideMost = sidePlaces.Count > 0 ? sidePlaces[sidePlaces.Count - 1].Key : sideSections.RoadRight;
-            EdgeOnAsphalt(mainPlaces, sigma, roadEdge);
+            EdgeOnAsphalt(mainPlaces, sigma, roadEdge, mainLayers);
             MakeMouthOutline();
             MakeAnchors();
         }
@@ -706,12 +706,14 @@ namespace OmsiMapEditor.OMSI
 
         /// <summary>
         /// Moves the main road's edge on the mouth's side (its outermost place, an "edge") in to the asphalt's edge
-        /// <paramref name="roadEdge"/> where a verge, shoulder or cycle path at carriageway height lies beyond it, which the profile's
-        /// sections count as road: the broken edge line and lines drawn to that edge belong on the asphalt's edge. Only where no other place
-        /// lies at or beyond the asphalt's edge, so the places keep their number and order and the anchors their keys; otherwise the places
-        /// stay as they are. The free points' reach (<c>mainLeast</c>, <c>mainMost</c>) is not changed.
+        /// <paramref name="roadEdge"/> where only a verge or shoulder at carriageway height lies beyond it, which the profile's sections
+        /// count as road: the broken edge line and lines drawn to that edge belong on the asphalt's edge. Not where a parking lane, a cycle
+        /// lane or anything else of <paramref name="layers"/> lies between the asphalt's edge and the outer edge (review of 5dc205a: such a
+        /// strip at carriageway height is part of the road the edge line closes off), nor without layers. Only where no other place lies at
+        /// or beyond the asphalt's edge, so the places keep their number and order and the anchors their keys; otherwise the places stay as
+        /// they are. The free points' reach (<c>mainLeast</c>, <c>mainMost</c>) is not changed.
         /// </summary>
-        internal static void EdgeOnAsphalt(List<KeyValuePair<double, string>> places, double sigma, double roadEdge)
+        internal static void EdgeOnAsphalt(List<KeyValuePair<double, string>> places, double sigma, double roadEdge, OmsiCrossSectionLayers layers)
         {
             if (places.Count < 2)
                 return;
@@ -719,7 +721,31 @@ namespace OmsiMapEditor.OMSI
             var inner = sigma > 0.0 ? outer - 1 : 1;
             if (places[outer].Value != "edge" || sigma * places[outer].Key <= roadEdge + SamePlace || sigma * places[inner].Key >= roadEdge - SamePlace)
                 return;
+            if (!OnlyVergesBetween(layers, sigma, roadEdge, sigma * places[outer].Key))
+                return;
             places[outer] = new KeyValuePair<double, string>(sigma * roadEdge, "edge");
+        }
+
+        /// <summary>
+        /// Whether every layer reaching into the band from <paramref name="near"/> to <paramref name="far"/> (in t as seen on the side
+        /// <paramref name="sigma"/>) is a verge or shoulder, and at least one does; false without layers.
+        /// </summary>
+        internal static bool OnlyVergesBetween(OmsiCrossSectionLayers layers, double sigma, double near, double far)
+        {
+            if (layers == null)
+                return false;
+            var any = false;
+            foreach (var layer in layers.Layers)
+            {
+                var low = sigma > 0.0 ? layer.Left : -layer.Right;
+                var high = sigma > 0.0 ? layer.Right : -layer.Left;
+                if (high <= near + SamePlace || low >= far - SamePlace)
+                    continue;
+                if (layer.Kind != OmsiLayerKind.Verge && layer.Kind != OmsiLayerKind.Shoulder)
+                    return false;
+                any = true;
+            }
+            return any;
         }
 
         /// <summary>The places of an arm in its own lateral, left to right: the main road's turned round for arm 0.</summary>
@@ -872,7 +898,7 @@ namespace OmsiMapEditor.OMSI
         /// </summary>
         private double GiveWayClearLine()
         {
-            var behindEdgeLine = OmsiRoadPieceMarkings.EdgeMarkingOuter(mainShown, mainLayers, sigma) +
+            var behindEdgeLine = OmsiRoadPieceMarkings.EdgeMarkingOuter(mainShown, mainLayers, sigma, mainPlaces) +
                                  OmsiMarkingStyleInfo.Of(OmsiMarkingStyle.GiveWayLine).Width / 2.0;
             behindEdgeLine += ChordDip(behindEdgeLine);
             return Math.Max(behindEdgeLine, ClearLine());

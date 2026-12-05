@@ -601,5 +601,98 @@ namespace OmsiMapEditor.Tests
             Assert.AreEqual(0.0, DistanceToLine(new[] { new[] { row[0].X, row[0].Y }, new[] { row[1].X, row[1].Y } }, snap.X, snap.Y), 1e-6,
                 "on the give-way line between the row's anchors");
         }
+
+        // ---- Rows measured in the plane (review of 0b621c1) ----
+
+        [TestCase(OmsiRoadPieceSide.Right, 60.0)]
+        [TestCase(OmsiRoadPieceSide.Left, 120.0)]
+        public void TheSlantingGiveWayRowIsMeasuredSquareToItAndBeatsAFartherLine(OmsiRoadPieceSide side, double angle)
+        {
+            var model = Build(Street, Side, angle, side);
+            var frame = FrameOf(model);
+            var row = frame.ArmAnchors.Where(anchor => anchor.Arm == 2 && anchor.Row == 1).OrderBy(anchor => anchor.Lateral).ToList();
+            var places = frame.Places(2).Select(place => place.Lateral).ToList();
+            // Between the lane boundary and the edge right of it, off both by more than the reach.
+            var right = places.First(lateral => lateral > 0.5);
+            var across = right / 2.0;
+            const double reach = 0.45;
+            Assert.IsTrue(places.All(lateral => Math.Abs(lateral - across) > reach));
+            var first = row.Last(anchor => anchor.Lateral <= across);
+            var second = row.First(anchor => anchor.Lateral > across);
+            frame.LocateOn(2, first.X, first.Y, out var firstAlong, out _);
+            frame.LocateOn(2, second.X, second.Y, out var secondAlong, out _);
+            var rowAlong = firstAlong + (secondAlong - firstAlong) * (across - first.Lateral) / (second.Lateral - first.Lateral);
+
+            // 0.4 m along the arm behind the row, which slants at 30° to the arm's across: square to it the row is about 0.35 m away.
+            const double behind = 0.4;
+            Assert.IsTrue(frame.Place(2, rowAlong + behind, across, out var x, out var y, out _));
+            var square = DistanceToLine(new[] { new[] { first.X, first.Y }, new[] { second.X, second.Y } }, x, y);
+            Assert.Less(square, behind - 0.03, "the row slants");
+            Assert.IsTrue(frame.Locate(x, y, out var locatedArm, out _, out _));
+            Assert.AreEqual(2, locatedArm);
+            Assert.IsFalse(frame.NearestEdge(x, y, reach, out _, out _, out _, out _), "no edge within reach");
+
+            // A line along the arm between the two: farther than the row square to it, nearer than the row along the arm.
+            var lineOff = (square + behind) / 2.0;
+            var set = new OmsiMarkingSet();
+            foreach (var offset in new[] { -1.5, 1.5 })
+                set.Points.Add(new OmsiMarkingPoint { Key = set.NextPointKey(), Arm = 2, Along = rowAlong + behind + offset, Across = across + lineOff });
+            set.Lines.Add(new OmsiMarkingLine { From = set.Points[0].Key, To = set.Points[1].Key, Style = OmsiMarkingStyle.LaneLine });
+
+            var snap = OmsiJunctionMarkings.Snap(frame, set, x, y, false, reach);
+            Assert.IsTrue(snap.Valid);
+            Assert.AreEqual("row", snap.SnappedTo, "the row square to it beats the line");
+            Assert.AreEqual(2, snap.Arm);
+            Assert.AreEqual(across, snap.Across, 1e-9);
+            Assert.AreEqual(rowAlong, snap.Along, 1e-6);
+            var withTargets = OmsiJunctionMarkings.Snap(OmsiJunctionMarkings.SnapTargets(frame, set), x, y, false, reach);
+            Assert.AreEqual("row", withTargets.SnappedTo);
+            Assert.AreEqual(snap.Along, withTargets.Along, 1e-12);
+
+            // The line nearer still than the row square to it: the line.
+            var nearer = new OmsiMarkingSet();
+            foreach (var offset in new[] { -1.5, 1.5 })
+                nearer.Points.Add(new OmsiMarkingPoint { Key = nearer.NextPointKey(), Arm = 2, Along = rowAlong + behind + offset, Across = across + square - 0.03 });
+            nearer.Lines.Add(new OmsiMarkingLine { From = nearer.Points[0].Key, To = nearer.Points[1].Key, Style = OmsiMarkingStyle.LaneLine });
+            Assert.AreEqual("marking", OmsiJunctionMarkings.Snap(frame, nearer, x, y, false, reach).SnappedTo);
+        }
+
+        [Test]
+        public void AtAStarJunctionALineBeatsAFartherKerbAndANearerKerbBeatsTheLine()
+        {
+            const string path = @"Splines\Test\road.sli";
+            var profile = OmsiSplineProfile.Parse(Sli(Street), path);
+            var layout = OmsiJunctionLayout.Build(new[] { 90.0, 270.0, 0.0 }.Select(heading => new OmsiJunctionArm
+            {
+                HeadingDegrees = heading, ProfilePath = path, Profile = profile
+            }), null);
+            var frame = new OmsiJunctionMarkingFrame(layout);
+            var kerb = layout.CornerKerbs.First(each => each.Count > 2 && each.All(point => point[0] > 0.0 && point[1] > 0.0));
+            var middle = AtShare(kerb, 0.5, out var alongX, out var alongY);
+            var inward = TowardsCarriageway(kerb, middle, alongX, alongY);
+
+            // A line 0.3 m off the kerb round the corner, along its tangent there, between two free points 1 m either side.
+            var set = new OmsiMarkingSet();
+            foreach (var offset in new[] { -1.0, 1.0 })
+            {
+                var x = middle[0] + inward[0] * 0.3 + alongX * offset;
+                var y = middle[1] + inward[1] * 0.3 + alongY * offset;
+                Assert.IsTrue(frame.Locate(x, y, out var arm, out var along, out var across));
+                set.Points.Add(new OmsiMarkingPoint { Key = set.NextPointKey(), Arm = arm, Along = along, Across = across });
+            }
+            set.Lines.Add(new OmsiMarkingLine { From = set.Points[0].Key, To = set.Points[1].Key, Style = OmsiMarkingStyle.LaneLine });
+            var line = OmsiJunctionMarkings.Path(frame, OmsiJunctionMarkings.AllAnchors(frame, set), set.Lines[0]);
+
+            // 0.2 m off the kerb, 0.1 m off the line: onto the line.
+            var nearLine = OmsiJunctionMarkings.Snap(frame, set, middle[0] + inward[0] * 0.2, middle[1] + inward[1] * 0.2, false, Reach);
+            Assert.IsTrue(nearLine.Valid);
+            Assert.AreEqual("marking", nearLine.SnappedTo);
+            Assert.AreEqual(0.0, DistanceToLine(line, nearLine.X, nearLine.Y), 1e-6);
+            // 0.1 m off the kerb, 0.2 m off the line: onto the kerb.
+            var nearKerb = OmsiJunctionMarkings.Snap(frame, set, middle[0] + inward[0] * 0.1, middle[1] + inward[1] * 0.1, false, Reach);
+            Assert.IsTrue(nearKerb.Valid);
+            Assert.AreEqual("edge", nearKerb.SnappedTo);
+            Assert.AreEqual(0.0, DistanceToLine(kerb, nearKerb.X, nearKerb.Y), 1e-6);
+        }
     }
 }

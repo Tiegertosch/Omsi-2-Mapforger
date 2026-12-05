@@ -236,5 +236,6 @@
   "markings.warning.texture_edge_line": "Textura hlavní silnice nese její okrajovou čáru; běží přes ústí.",
   "markings.warning.no_edge_anchor": "Hlavní silnice nemá na straně ústí u svého okraje žádnou kotvu; přerušovaná okrajová čára se nenavrhuje.",
   "markings.warning.unmatched_cycle_crossing": "Okraje cyklostezky přes ústí se nepodařilo přiřadit na obou stranách; přejezd pro cyklisty se nenavrhuje.",
-  "markings.warning.no_give_way_lane": "Vedlejší silnice nemá pruh vjíždějící do hlavní silnice; čára pro dání přednosti se nenavrhuje."
+  "markings.warning.no_give_way_lane": "Vedlejší silnice nemá pruh vjíždějící do hlavní silnice; čára pro dání přednosti se nenavrhuje.",
+  "markings.warning.cut_at_sidewalk_crossing": "Okrajová čára je přes přejezd chodníku přerušena a žádná přerušovaná čára se tam neklade."
 }

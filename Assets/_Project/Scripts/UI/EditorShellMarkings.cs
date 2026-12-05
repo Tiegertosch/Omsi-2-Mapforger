@@ -1525,6 +1525,8 @@ namespace OmsiMapEditor.UI
                 return Loc.T("markings.warning.unmatched_cycle_crossing");
             if (warning == OmsiRoadPieceMarkings.NoGiveWayLaneWarning)
                 return Loc.T("markings.warning.no_give_way_lane");
+            if (warning == OmsiRoadPieceMarkings.CutAtSidewalkCrossingWarning)
+                return Loc.T("markings.warning.cut_at_sidewalk_crossing");
             return warning;
         }
 

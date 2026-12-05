@@ -236,5 +236,6 @@
   "markings.warning.texture_edge_line": "A textura da via principal traz a sua linha de bordo; ela continua sobre a embocadura.",
   "markings.warning.no_edge_anchor": "A via principal não tem âncora no seu bordo do lado da embocadura; não se sugere linha de bordo descontínua.",
   "markings.warning.unmatched_cycle_crossing": "Os bordos da ciclovia sobre a embocadura não puderam ser emparelhados dos dois lados; não se sugere travessia ciclável.",
-  "markings.warning.no_give_way_lane": "A via secundária não tem faixa a entrar na principal; não se sugere linha de cedência de passagem."
+  "markings.warning.no_give_way_lane": "A via secundária não tem faixa a entrar na principal; não se sugere linha de cedência de passagem.",
+  "markings.warning.cut_at_sidewalk_crossing": "A linha de bordo está cortada sobre o rebaixamento do passeio e ali não se traça nenhuma linha descontínua."
 }

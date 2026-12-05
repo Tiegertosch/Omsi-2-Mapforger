@@ -78,6 +78,12 @@ namespace OmsiMapEditor.OMSI
         /// <summary>The warning when neither arm 0 nor arm 1 has an anchor for the broken edge line; the profile's edge line is kept then.</summary>
         public const string NoEdgeAnchorWarning = "The main road has no anchor at its edge on the mouth's side; no broken edge line is suggested.";
 
+        /// <summary>
+        /// The warning when the edge line is cut (stored or chosen) over a sidewalk crossing, where Auto lays no broken edge line, so the
+        /// main road's edge has a gap there (review of 5dc205a).
+        /// </summary>
+        public const string CutAtSidewalkCrossingWarning = "The edge line is cut across the sidewalk crossing and no broken line is laid there.";
+
         /// <summary>The warning when the side road has no lane coming into the main road, so no give-way line is suggested.</summary>
         public const string NoGiveWayLaneWarning = "The side road has no lane coming into the main road; no give-way line is suggested.";
 
@@ -116,6 +122,8 @@ namespace OmsiMapEditor.OMSI
                 // A sidewalk crossing is a way in to a property (Grundstückszufahrt, § 10 StVO): the main road's edge line runs on, with
                 // neither a give-way line nor a broken edge line; only a cut the user chose stays cut.
                 result.CutEdgeLine = options.CutEdgeLine == true;
+                if (result.CutEdgeLine && HasProfileEdgeLine(model))
+                    result.Warnings.Add(CutAtSidewalkCrossingWarning);
                 crossings = new List<OmsiMarkingAnchor[]>();
             }
             else
@@ -366,14 +374,22 @@ namespace OmsiMapEditor.OMSI
         /// edge line strips (<see cref="EdgeLineStrips"/>), which run across the mouth where they are kept; the farthest of them. The
         /// give-way row of a road piece lies just beyond it (<see cref="OmsiRoadPieceMarkingFrame"/>).
         /// </summary>
-        internal static double EdgeMarkingOuter(OmsiSplineProfile mainShown, OmsiCrossSectionLayers mainLayers, double sigma)
+        /// <param name="places">
+        /// The main road's places across in its t, as the frame's anchors of row 1 lie (after <see cref="OmsiRoadPieceMarkingFrame.EdgeOnAsphalt"/>);
+        /// null to take the broken edge line where it is looked for. With them it is taken where <see cref="LayBrokenEdgeLine"/> lays it:
+        /// on the place nearest the profile's line within <see cref="SamePlace"/> (an edge up to 5 cm beyond the line's middle, when the
+        /// frame merged the line into it), else on the place at the carriageway's edge (review of 0b621c1).
+        /// </param>
+        internal static double EdgeMarkingOuter(OmsiSplineProfile mainShown, OmsiCrossSectionLayers mainLayers, double sigma,
+            IReadOnlyList<KeyValuePair<double, string>> places = null)
         {
             if (mainShown == null)
                 throw new ArgumentNullException(nameof(mainShown));
             var half = OmsiMarkingStyleInfo.Of(OmsiMarkingStyle.BrokenEdgeLine).Width / 2.0;
+            var edge = MouthEdge(mainShown, mainLayers, sigma);
             var strips = EdgeLineStrips(mainShown, mainLayers, sigma > 0.0 ? OmsiRoadPieceSide.Right : OmsiRoadPieceSide.Left);
             if (strips.Count == 0)
-                return MouthEdge(mainShown, mainLayers, sigma) + half;
+                return (LaidAt(places, sigma, edge) ?? edge) + half;
             var outer = double.MinValue;
             var line = double.MinValue;
             foreach (var index in strips)
@@ -383,7 +399,26 @@ namespace OmsiMapEditor.OMSI
                     outer = Math.Max(outer, sigma * point.X);
                 line = Math.Max(line, sigma * Middle(strip));
             }
-            return Math.Max(outer, line + half);
+            var broken = places == null ? line : LaidAt(places, sigma, line) ?? LaidAt(places, sigma, edge) ?? line;
+            return Math.Max(outer, broken + half);
+        }
+
+        /// <summary>
+        /// Where on the mouth's side, in t times <paramref name="sigma"/>, the place nearest <paramref name="wanted"/> (also in t times
+        /// sigma) lies, within <see cref="SamePlace"/>, as <see cref="RowAnchor"/> picks its anchor; null without places or without one there.
+        /// </summary>
+        private static double? LaidAt(IReadOnlyList<KeyValuePair<double, string>> places, double sigma, double wanted)
+        {
+            if (places == null)
+                return null;
+            double? best = null;
+            foreach (var place in places)
+            {
+                var at = sigma * place.Key;
+                if (Math.Abs(at - wanted) <= SamePlace && (best == null || Math.Abs(at - wanted) < Math.Abs(best.Value - wanted)))
+                    best = at;
+            }
+            return best;
         }
 
         private static double Middle(OmsiProfileStrip strip)

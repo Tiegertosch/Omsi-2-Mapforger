@@ -236,5 +236,6 @@
   "markings.warning.texture_edge_line": "La textura de la vía principal lleva su línea de borde; sigue por la embocadura.",
   "markings.warning.no_edge_anchor": "La vía principal no tiene ningún ancla en su borde del lado de la embocadura; no se sugiere línea de borde discontinua.",
   "markings.warning.unmatched_cycle_crossing": "Los bordes de la vía ciclista sobre la embocadura no se pudieron emparejar a ambos lados; no se sugiere cruce ciclista.",
-  "markings.warning.no_give_way_lane": "La vía secundaria no tiene carril que entre en la principal; no se sugiere línea de ceda el paso."
+  "markings.warning.no_give_way_lane": "La vía secundaria no tiene carril que entre en la principal; no se sugiere línea de ceda el paso.",
+  "markings.warning.cut_at_sidewalk_crossing": "La línea de borde está cortada sobre el paso por la acera y allí no se traza ninguna línea discontinua."
 }

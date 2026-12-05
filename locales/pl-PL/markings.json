@@ -236,5 +236,6 @@
   "markings.warning.texture_edge_line": "Tekstura drogi głównej niesie jej linię krawędziową; biegnie ona w poprzek wylotu.",
   "markings.warning.no_edge_anchor": "Droga główna nie ma kotwicy na swojej krawędzi po stronie wylotu; nie proponuje się przerywanej linii krawędziowej.",
   "markings.warning.unmatched_cycle_crossing": "Krawędzi drogi rowerowej w poprzek wylotu nie udało się dopasować po obu stronach; nie proponuje się przejazdu dla rowerzystów.",
-  "markings.warning.no_give_way_lane": "Droga boczna nie ma pasa wjeżdżającego na główną; nie proponuje się linii ustąpienia pierwszeństwa."
+  "markings.warning.no_give_way_lane": "Droga boczna nie ma pasa wjeżdżającego na główną; nie proponuje się linii ustąpienia pierwszeństwa.",
+  "markings.warning.cut_at_sidewalk_crossing": "Linia krawędziowa jest przerwana na przejeździe przez chodnik i nie kładzie się tam linii przerywanej."
 }

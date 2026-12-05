@@ -236,5 +236,6 @@
   "markings.warning.texture_edge_line": "The main road's texture carries its edge line; it runs across the mouth.",
   "markings.warning.no_edge_anchor": "The main road has no anchor at its edge on the mouth's side; no broken edge line is suggested.",
   "markings.warning.unmatched_cycle_crossing": "The cycle path's edges across the mouth could not be matched on both sides; no cycle crossing is suggested.",
-  "markings.warning.no_give_way_lane": "The side road has no lane coming into the main road; no give-way line is suggested."
+  "markings.warning.no_give_way_lane": "The side road has no lane coming into the main road; no give-way line is suggested.",
+  "markings.warning.cut_at_sidewalk_crossing": "The edge line is cut across the sidewalk crossing and no broken line is laid there."
 }

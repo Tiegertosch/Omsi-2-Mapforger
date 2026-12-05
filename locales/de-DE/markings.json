@@ -214,5 +214,6 @@
   "markings.warning.texture_edge_line": "Die Textur der Hauptstraße trägt ihre Randlinie; sie läuft über die Einmündung durch.",
   "markings.warning.no_edge_anchor": "Die Hauptstraße hat an ihrem Rand auf der Seite der Einmündung keinen Anker; es wird keine unterbrochene Randlinie vorgeschlagen.",
   "markings.warning.unmatched_cycle_crossing": "Die Ränder des Radwegs über der Einmündung ließen sich nicht auf beiden Seiten zuordnen; es wird keine Radfurt vorgeschlagen.",
-  "markings.warning.no_give_way_lane": "Die Seitenstraße hat keinen Fahrstreifen in die Hauptstraße; es wird keine Wartelinie vorgeschlagen."
+  "markings.warning.no_give_way_lane": "Die Seitenstraße hat keinen Fahrstreifen in die Hauptstraße; es wird keine Wartelinie vorgeschlagen.",
+  "markings.warning.cut_at_sidewalk_crossing": "Die Randlinie ist über der Gehwegüberfahrt unterbrochen, und dort wird kein Breitstrich gelegt."
 }

@@ -236,5 +236,6 @@
   "markings.warning.texture_edge_line": "La texture de la route principale porte sa ligne de rive ; elle continue en travers de l'embouchure.",
   "markings.warning.no_edge_anchor": "La route principale n'a pas d'ancre sur son bord du côté de l'embouchure ; aucune ligne de rive discontinue n'est suggérée.",
   "markings.warning.unmatched_cycle_crossing": "Les bords de la piste cyclable en travers de l'embouchure n'ont pas pu être appariés des deux côtés ; aucune traversée cyclable n'est suggérée.",
-  "markings.warning.no_give_way_lane": "La route secondaire n'a pas de voie entrant dans la route principale ; aucune ligne de cédez-le-passage n'est suggérée."
+  "markings.warning.no_give_way_lane": "La route secondaire n'a pas de voie entrant dans la route principale ; aucune ligne de cédez-le-passage n'est suggérée.",
+  "markings.warning.cut_at_sidewalk_crossing": "La ligne de rive est coupée au droit du bateau de trottoir et aucune ligne discontinue n'y est tracée."
 }

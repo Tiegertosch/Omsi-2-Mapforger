@@ -229,13 +229,13 @@ namespace OmsiMapEditor.Tests
                         bestAlong = edgeAlong;
                         bestAcross = edgeAcross;
                     }
-                    var row = NearestRowAsBefore(frame, arm, along, across, reach);
-                    if (row.HasValue && Math.Abs(row.Value - along) < best)
+                    // Since the review of 0b621c1 the row's distance is measured in the plane, square to the row at the place across.
+                    if (NearestRowInPlaneAsBefore(frame, arm, across, x, y, reach, out var rowAlong, out var rowDistance) && rowDistance < best)
                     {
                         kind = "row";
-                        best = Math.Abs(row.Value - along);
+                        best = rowDistance;
                         bestArm = arm;
-                        bestAlong = row.Value;
+                        bestAlong = rowAlong;
                         bestAcross = across;
                     }
                     int lineArm = arm;
@@ -317,7 +317,8 @@ namespace OmsiMapEditor.Tests
             return snap;
         }
 
-        private static double? NearestRowAsBefore(IOmsiMarkingFrame frame, int arm, double along, double across, double reach)
+        /// <summary>The rows of an arm by row number, each as its anchors' (across, along).</summary>
+        private static SortedDictionary<int, List<double[]>> RowsAsBefore(IOmsiMarkingFrame frame, int arm)
         {
             var rows = new SortedDictionary<int, List<double[]>>();
             foreach (var anchor in frame.ArmAnchors)
@@ -328,33 +329,71 @@ namespace OmsiMapEditor.Tests
                     rows.Add(anchor.Row, row = new List<double[]>());
                 row.Add(new[] { anchorAcross, anchorAlong });
             }
-            double? nearest = null;
-            foreach (var pair in rows)
+            return rows;
+        }
+
+        private static double RowAlongAsBefore(IOmsiMarkingFrame frame, int arm, int rowNumber, List<double[]> row, double across)
+        {
+            // Since the review of 5cd619e only a road piece's give-way row (side arm, row 1) is taken as it slants, along the line
+            // through its anchors at the place across; every other row at its mean, as before rows could slant.
+            var rowAlong = row.Average(point => point[1]);
+            if (frame is OmsiRoadPieceMarkingFrame && arm == 2 && rowNumber == 1 && row.Max(point => point[1]) - row.Min(point => point[1]) > 1e-6)
             {
-                var row = pair.Value;
-                // Since the review of 5cd619e only a road piece's give-way row (side arm, row 1) is taken as it slants, along the line
-                // through its anchors at the place across; every other row at its mean, as before rows could slant.
-                var rowAlong = row.Average(point => point[1]);
-                if (frame is OmsiRoadPieceMarkingFrame && arm == 2 && pair.Key == 1 && row.Max(point => point[1]) - row.Min(point => point[1]) > 1e-6)
-                {
-                    var ordered = row.OrderBy(point => point[0]).ToList();
-                    rowAlong = ordered[ordered.Count - 1][1];
-                    if (across <= ordered[0][0])
-                        rowAlong = ordered[0][1];
-                    else
-                        for (var index = 1; index < ordered.Count; index++)
-                            if (across <= ordered[index][0])
-                            {
-                                var width = ordered[index][0] - ordered[index - 1][0];
-                                var share = width < 1e-12 ? 0.0 : (across - ordered[index - 1][0]) / width;
-                                rowAlong = ordered[index - 1][1] + (ordered[index][1] - ordered[index - 1][1]) * share;
-                                break;
-                            }
-                }
+                var ordered = row.OrderBy(point => point[0]).ToList();
+                rowAlong = ordered[ordered.Count - 1][1];
+                if (across <= ordered[0][0])
+                    rowAlong = ordered[0][1];
+                else
+                    for (var index = 1; index < ordered.Count; index++)
+                        if (across <= ordered[index][0])
+                        {
+                            var width = ordered[index][0] - ordered[index - 1][0];
+                            var share = width < 1e-12 ? 0.0 : (across - ordered[index - 1][0]) / width;
+                            rowAlong = ordered[index - 1][1] + (ordered[index][1] - ordered[index - 1][1]) * share;
+                            break;
+                        }
+            }
+            return rowAlong;
+        }
+
+        private static double? NearestRowAsBefore(IOmsiMarkingFrame frame, int arm, double along, double across, double reach)
+        {
+            double? nearest = null;
+            foreach (var pair in RowsAsBefore(frame, arm))
+            {
+                var rowAlong = RowAlongAsBefore(frame, arm, pair.Key, pair.Value, across);
                 if (Math.Abs(rowAlong - along) <= reach && (!nearest.HasValue || Math.Abs(rowAlong - along) < Math.Abs(nearest.Value - along)))
                     nearest = rowAlong;
             }
             return nearest;
+        }
+
+        /// <summary>Since the review of 0b621c1: the row nearest (x, y) in the plane, square to the row's course 5 cm either side of the place across.</summary>
+        private static bool NearestRowInPlaneAsBefore(IOmsiMarkingFrame frame, int arm, double across, double x, double y, double reach,
+            out double rowAlong, out double distance)
+        {
+            rowAlong = 0.0;
+            distance = double.MaxValue;
+            foreach (var pair in RowsAsBefore(frame, arm))
+            {
+                var along = RowAlongAsBefore(frame, arm, pair.Key, pair.Value, across);
+                if (!frame.Place(arm, along, across, out var onX, out var onY, out _) ||
+                    !frame.Place(arm, RowAlongAsBefore(frame, arm, pair.Key, pair.Value, across - 0.05), across - 0.05, out var beforeX, out var beforeY, out _) ||
+                    !frame.Place(arm, RowAlongAsBefore(frame, arm, pair.Key, pair.Value, across + 0.05), across + 0.05, out var afterX, out var afterY, out _))
+                    continue;
+                var courseX = afterX - beforeX;
+                var courseY = afterY - beforeY;
+                var length = Math.Sqrt(courseX * courseX + courseY * courseY);
+                var off = length < 1e-12
+                    ? Math.Sqrt((x - onX) * (x - onX) + (y - onY) * (y - onY))
+                    : Math.Abs((x - onX) * courseY - (y - onY) * courseX) / length;
+                if (off <= reach && off < distance)
+                {
+                    distance = off;
+                    rowAlong = along;
+                }
+            }
+            return distance <= reach;
         }
 
         private static bool OnMarkingAsBefore(IOmsiMarkingFrame frame, OmsiMarkingSet set, List<List<double[]>> paths, double x, double y,

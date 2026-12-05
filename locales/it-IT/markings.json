@@ -236,5 +236,6 @@
   "markings.warning.texture_edge_line": "La texture della strada principale porta la sua linea di margine; corre sull'imbocco.",
   "markings.warning.no_edge_anchor": "La strada principale non ha ancoraggio al suo margine sul lato dell'imbocco; non si suggerisce una linea di margine discontinua.",
   "markings.warning.unmatched_cycle_crossing": "I bordi della ciclabile sull'imbocco non si sono potuti abbinare su entrambi i lati; non si suggerisce un attraversamento ciclabile.",
-  "markings.warning.no_give_way_lane": "La strada laterale non ha una corsia che entra nella principale; non si suggerisce una linea di precedenza."
+  "markings.warning.no_give_way_lane": "La strada laterale non ha una corsia che entra nella principale; non si suggerisce una linea di precedenza.",
+  "markings.warning.cut_at_sidewalk_crossing": "La linea di margine è interrotta sul passo carrabile e lì non si traccia alcuna linea discontinua."
 }

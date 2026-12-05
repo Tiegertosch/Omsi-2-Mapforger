@@ -753,9 +753,10 @@ namespace OmsiMapEditor.OMSI
 
         /// <summary>
         /// A point off every place across its arm goes onto the nearest of: an edge the frame knows beside the places (a kerb round a
-        /// corner, the asphalt's edge before a verge), where it lies as found in metres; a row of the arm's anchors, measured along the
-        /// arm at its across; a line of the set, at the foot of the perpendicular. Each only within reach; of equally near ones the
-        /// edge, then the row, then the line. None near, its along is rounded to <see cref="AlongStep"/> (ADR 106, review of 5cd619e).
+        /// corner, the asphalt's edge before a verge), where it lies as found in metres; a row of the arm's anchors, at its across, its
+        /// distance measured in the plane square to the row (<see cref="NearestRowInPlane"/>, review of 0b621c1); a line of the set, at the
+        /// foot of the perpendicular. All three in metres in the plane; each only within reach; of equally near ones the edge, then the
+        /// row, then the line. None near, its along is rounded to <see cref="AlongStep"/> (ADR 106, review of 5cd619e).
         /// </summary>
         private static void SnapOffThePlaces(IOmsiMarkingFrame frame, OmsiMarkingSnapTargets targets, OmsiMarkingSnap snap, double x, double y,
             double reach, ref int arm, ref double along, ref double across)
@@ -773,13 +774,12 @@ namespace OmsiMapEditor.OMSI
                 bestAlong = edgeAlong;
                 bestAcross = edgeAcross;
             }
-            var row = NearestRow(targets.Rows(arm), along, across, reach);
-            if (row.HasValue && Math.Abs(row.Value - along) < best)
+            if (NearestRowInPlane(frame, targets.Rows(arm), arm, across, x, y, reach, out var rowAlong, out var rowDistance) && rowDistance < best)
             {
                 kind = "row";
-                best = Math.Abs(row.Value - along);
+                best = rowDistance;
                 bestArm = arm;
-                bestAlong = row.Value;
+                bestAlong = rowAlong;
                 bestAcross = across;
             }
             if (OnMarking(targets, x, y, reach, out var lineDistance, out var lineArm, out var lineAlong, out var lineAcross) && lineDistance < best)
@@ -904,6 +904,42 @@ namespace OmsiMapEditor.OMSI
                     nearest = rowAlong;
             }
             return nearest;
+        }
+
+        /// <summary>
+        /// The row of an arm nearest a point (x, y) in the plane, within reach: where it lies at the point's place across
+        /// (<paramref name="across"/>), placed in the plane, and its distance from the point square to the row there, so a row that slants
+        /// (the give-way row along the main carriageway's edge) or lies across a curved arm is measured as an edge or a line is. A row
+        /// straight across a straight arm is as far as along the arm. Allocates nothing. False without one within reach.
+        /// </summary>
+        private static bool NearestRowInPlane(IOmsiMarkingFrame frame, IReadOnlyList<OmsiMarkingRow> rows, int arm, double across, double x, double y,
+            double reach, out double rowAlong, out double distance)
+        {
+            // The row's course at the place across: from just before it to just after it, in the plane.
+            const double step = 0.05;
+            rowAlong = 0.0;
+            distance = double.MaxValue;
+            for (var index = 0; index < rows.Count; index++)
+            {
+                var row = rows[index];
+                var along = row.AlongAt(across);
+                if (!frame.Place(arm, along, across, out var onX, out var onY, out _) ||
+                    !frame.Place(arm, row.AlongAt(across - step), across - step, out var beforeX, out var beforeY, out _) ||
+                    !frame.Place(arm, row.AlongAt(across + step), across + step, out var afterX, out var afterY, out _))
+                    continue;
+                var courseX = afterX - beforeX;
+                var courseY = afterY - beforeY;
+                var length = Math.Sqrt(courseX * courseX + courseY * courseY);
+                var off = length < 1e-12
+                    ? Math.Sqrt(Square(x - onX) + Square(y - onY))
+                    : Math.Abs((x - onX) * courseY - (y - onY) * courseX) / length;
+                if (off <= reach && off < distance)
+                {
+                    distance = off;
+                    rowAlong = along;
+                }
+            }
+            return distance <= reach;
         }
 
         /// <summary>The path of each line in the order of the lines, null for a null line or one whose anchors are missing.</summary>
