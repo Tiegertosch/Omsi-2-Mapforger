@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
+using System.Threading.Tasks;
+using OmsiMapEditor.Core;
 using OmsiMapEditor.Core.Localization;
 using OmsiMapEditor.OMSI;
 using OmsiMapEditor.World;
@@ -88,6 +91,7 @@ namespace OmsiMapEditor.UI
         public float Height;
         public float HeadingDegrees;
         public OmsiJunctionPortState State;
+        public bool IsSelected;
     }
 
     /// <summary>A handle of the selected spline: one of its ends, or its middle, which bends it.</summary>
@@ -193,7 +197,7 @@ namespace OmsiMapEditor.UI
         /// An outline in the object frame with its extent, for culling and picking. Outer contours run
         /// counter-clockwise and holes clockwise, so a non-zero fill leaves the holes open.
         /// </summary>
-        private sealed class Footprint
+        internal sealed class Footprint
         {
             public Vector2[][] Contours;
             public float Radius;
@@ -205,6 +209,7 @@ namespace OmsiMapEditor.UI
 
             /// <summary>The convex hull, drawn instead of the contours when the object is only a few pixels large.</summary>
             public Vector2[] Hull;
+            public Vector2[][] HullContours;
         }
 
         /// <summary>Objects only this many pixels across are outlined by their hull; their contours would not show.</summary>
@@ -222,9 +227,15 @@ namespace OmsiMapEditor.UI
 
             /// <summary>The outline of each record, or null when it has none.</summary>
             public Footprint[] Footprints;
+            public OmsiObjectRecord[] ModelLess;
         }
 
-        private readonly List<TileObjects> objectsByTile = new List<TileObjects>();
+        private readonly Dictionary<(int X, int Y), TileObjects> objectsByTile = new Dictionary<(int, int), TileObjects>();
+        private readonly Dictionary<(int X, int Y), OmsiTileSummary> tileByPosition = new Dictionary<(int, int), OmsiTileSummary>();
+        private readonly Dictionary<string, HashSet<OmsiTileSummary>> objectTilesByAsset = new Dictionary<string, HashSet<OmsiTileSummary>>(StringComparer.OrdinalIgnoreCase);
+        private OmsiTileSummary borderTile;
+        private int borderGroundVersion;
+        private readonly List<Vector3> borderPoints = new List<Vector3>();
         private bool objectsByTileOutdated = true;
 
         private readonly Dictionary<string, Footprint> footprints = new Dictionary<string, Footprint>(StringComparer.OrdinalIgnoreCase);
@@ -241,6 +252,7 @@ namespace OmsiMapEditor.UI
             public float StartHeight;
             public float EndHeight;
             public Vector2[] Points;
+            public OmsiMapPoint TrafficLabelPoint;
             public Rect Bounds;
 
             /// <summary>Overhead lines and fences are drawn as thin lines instead of road lines.</summary>
@@ -250,11 +262,46 @@ namespace OmsiMapEditor.UI
             public OmsiSplineRibbon Ribbon;
 
             public bool RibbonBuilt;
+            public bool HasRules;
+            public int QueryVersion;
+            public (int X, int Y)[] Buckets;
         }
 
         private IReadOnlyDictionary<string, OmsiSplineLineKind> splineLineKinds = new Dictionary<string, OmsiSplineLineKind>();
 
-        private readonly List<SplinePath> splines = new List<SplinePath>();
+        private IEnumerable<SplinePath> splines => splineByRecord.Values;
+        private sealed class SplineBucket
+        {
+            public readonly List<SplinePath> Paths = new List<SplinePath>();
+            public readonly List<SplinePath> Rules = new List<SplinePath>();
+            public float MinimumHeight = float.MaxValue;
+            public float MaximumHeight = float.MinValue;
+        }
+
+        private sealed class SplineInput
+        {
+            public OmsiTileSummary Tile;
+            public OmsiTileSummary TileSnapshot;
+            public OmsiSplineRecord Record;
+            public OmsiSplineRecord Snapshot;
+            public bool HasRules;
+        }
+
+        private readonly Dictionary<(int X, int Y), SplineBucket> splineBuckets = new Dictionary<(int, int), SplineBucket>();
+        private readonly Dictionary<(int X, int Y), List<SplinePath>> splinesByTile = new Dictionary<(int, int), List<SplinePath>>();
+        private Task<List<SplinePath>> splineCacheTask;
+        private IVisualElementScheduledItem splineCachePoll;
+        private readonly Dictionary<(int X, int Y), OmsiTileSummary> pendingSplineTiles = new Dictionary<(int, int), OmsiTileSummary>();
+        private int splineGeneration;
+        private int splineQueryVersion;
+        private readonly Dictionary<string, Vector3?> splineExtents = new Dictionary<string, Vector3?>(StringComparer.Ordinal);
+        private float maximumSplineReach;
+        private static readonly MethodInfo CloneRecordMethod = typeof(object).GetMethod("MemberwiseClone", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        private static T SnapshotCanvasRecord<T>(T record) where T : class
+        {
+            return (T)CloneRecordMethod.Invoke(record, null);
+        }
 
         /// <summary>The path of each spline record, found by reference: a selection of thousands must not search the list for each.</summary>
         private readonly Dictionary<OmsiSplineRecord, SplinePath> splineByRecord = new Dictionary<OmsiSplineRecord, SplinePath>();
@@ -333,6 +380,8 @@ namespace OmsiMapEditor.UI
         private Vector2 center;
         private float metersPerPixel = 1f;
         private bool hasView;
+        private int visibilityRadiusTiles = TileVisibilitySettings.DefaultRadiusTiles;
+        private bool visibilityLimitTopDown;
 
         // True until the user pans or zooms; a fitted view refits when the element changes size.
         private bool isFitted;
@@ -438,7 +487,23 @@ namespace OmsiMapEditor.UI
             angleLabel.AddToClassList("map-angle-label");
             angleLabel.style.display = DisplayStyle.None;
             Add(angleLabel);
+
+            roadPreviewOverlay = new VisualElement { pickingMode = PickingMode.Ignore };
+            roadPreviewOverlay.style.position = Position.Absolute;
+            roadPreviewOverlay.style.left = 0f;
+            roadPreviewOverlay.style.top = 0f;
+            roadPreviewOverlay.style.right = 0f;
+            roadPreviewOverlay.style.bottom = 0f;
+            roadPreviewOverlay.generateVisualContent += DrawRoadPreviewOverlay;
+            Add(roadPreviewOverlay);
         }
+
+        // Dedicated overlay for pointer-driven tool previews (terrain brush ring, road/marking previews) so pointer
+        // movement repaints only the preview geometry instead of the entire map vector layer.
+        private readonly VisualElement roadPreviewOverlay;
+
+        private bool HasRoadPreviewContent => roadPreview.Count > 0 || roadAccent.Count > 0 || roadGuides.Count > 0 ||
+                                              markingAnchors.Count > 0 || roadIssues.Count > 0 || roadSnap.HasValue || roadStart.HasValue;
 
         // A tool icon that follows the pointer, for modes where a click acts on what is under it (a paint bucket for covering a tile).
         // The round badge holds the icon as a child that fills its padded content, so the icon sits in the middle of the circle.
@@ -748,13 +813,17 @@ namespace OmsiMapEditor.UI
         public int DrawCount { get; private set; }
 
         /// <summary>
-        /// True in the 3D view: the right button turns the camera around <see cref="OrbitTarget"/> and the middle one
-        /// moves it. The left button does what it does from above: it selects objects by their models or markers,
+        /// True in the 3D view: the right button turns the camera in place when <see cref="FreeLookCamera"/> is true,
+        /// otherwise around <see cref="OrbitTarget"/>; the middle button moves it. The left button does what it does from above:
+        /// it selects objects by their models or markers,
         /// Ctrl+click and Ctrl+drag select several, dragging moves them over the ground, rings turn a single object, and
         /// in placement mode a click places on the ground. Zoom, fitting and centring move the camera. The element draws
         /// the selected tile, markers, selection, rings, placement preview and selection box over the scene.
         /// </summary>
         public bool ThreeDimensional { get; private set; }
+
+        /// <summary>Right-button dragging turns the camera in place when true, or around its target when false.</summary>
+        public bool FreeLookCamera { get; set; } = true;
 
         /// <summary>The object models of the 3D view, for picking objects and placing the rings; null leaves 3D editing off.</summary>
         public MapObjectRenderer ObjectRenderer { get; set; }
@@ -772,22 +841,27 @@ namespace OmsiMapEditor.UI
             set
             {
                 splineExtent = value;
-                splineRibbons = null;
+                splineExtents.Clear();
+                maximumSplineReach = 0f;
                 foreach (var path in splines)
+                {
                     path.RibbonBuilt = false;
+                    CacheSplineExtent(path.AssetPath ?? string.Empty);
+                }
             }
         }
 
         private Func<string, Vector3?> splineExtent;
 
-        /// <summary>The ribbons of all splines for the 3D pick, built on the first pick after the splines changed.</summary>
-        private List<OmsiSplineRibbon> splineRibbons;
+        private readonly List<OmsiSplineRibbon> visibleSplineRibbons = new List<OmsiSplineRibbon>();
 
         /// <summary>Changes whenever the heights <see cref="GroundHeight"/> gives change, so heights kept for drawing are taken anew.</summary>
         public Func<int> GroundVersion { get; set; }
 
         /// <summary>The point the 3D camera looks at, in map-relative metres.</summary>
         public Vector2 OrbitTarget { get; private set; }
+
+        public float OrbitHeight { get; private set; }
 
         /// <summary>Heading of the 3D camera in degrees, clockwise from north.</summary>
         public float OrbitYaw { get; private set; }
@@ -803,6 +877,7 @@ namespace OmsiMapEditor.UI
             CancelDrag();
             ThreeDimensional = true;
             OrbitTarget = center;
+            OrbitHeight = GroundHeight != null ? GroundHeight(OrbitTarget) : 0f;
             OrbitDistance = Mathf.Clamp(layout.height * metersPerPixel, 20f, 15000f);
             OrbitPitch = 40f;
             OrbitYaw = 0f;
@@ -813,8 +888,28 @@ namespace OmsiMapEditor.UI
         public void SetOrbit(float yawDegrees, float pitchDegrees, float distance)
         {
             OrbitYaw = (yawDegrees % 360f + 360f) % 360f;
-            OrbitPitch = Mathf.Clamp(pitchDegrees, 5f, 89f);
+            OrbitPitch = Mathf.Clamp(pitchDegrees, -89f, 89f);
             OrbitDistance = Mathf.Clamp(distance, 5f, 15000f);
+            MarkDirtyRepaint();
+        }
+
+        public void LookOrbitInPlace(float yawDegrees, float pitchDegrees)
+        {
+            var oldRotation = Quaternion.Euler(OrbitPitch, OrbitYaw, 0f);
+            var cameraPosition = new Vector3(OrbitTarget.x, OrbitHeight, OrbitTarget.y) - oldRotation * Vector3.forward * OrbitDistance;
+            OrbitYaw = (yawDegrees % 360f + 360f) % 360f;
+            OrbitPitch = Mathf.Clamp(pitchDegrees, -89f, 89f);
+            var newRotation = Quaternion.Euler(OrbitPitch, OrbitYaw, 0f);
+            var newTarget = cameraPosition + newRotation * Vector3.forward * OrbitDistance;
+            OrbitTarget = new Vector2(newTarget.x, newTarget.z);
+            OrbitHeight = newTarget.y;
+            MarkDirtyRepaint();
+        }
+
+        public void MoveOrbitTarget(Vector3 delta)
+        {
+            OrbitTarget += new Vector2(delta.x, delta.z);
+            OrbitHeight += delta.y;
             MarkDirtyRepaint();
         }
 
@@ -898,6 +993,23 @@ namespace OmsiMapEditor.UI
         {
             foreach (var pair in footprints)
                 pair.Value.HasModel = hasModel != null && hasModel(pair.Key);
+            if (!objectsByTileOutdated)
+            {
+                var availability = new Dictionary<string, bool>(StringComparer.Ordinal);
+                foreach (var group in objectsByTile.Values)
+                {
+                    var modelLess = new List<OmsiObjectRecord>();
+                    foreach (var item in group.Records)
+                    {
+                        var asset = item.AssetPath ?? string.Empty;
+                        if (!availability.TryGetValue(asset, out var modeled))
+                            availability[asset] = modeled = hasModel != null && hasModel(asset);
+                        if (!modeled)
+                            modelLess.Add(item);
+                    }
+                    group.ModelLess = modelLess.ToArray();
+                }
+            }
             MarkDirtyRepaint();
         }
 
@@ -920,7 +1032,7 @@ namespace OmsiMapEditor.UI
         private bool cameraDragMoved;
 
         /// <summary>The camera as one value (2D centre and zoom, 3D target, angles and distance); it changes whenever the view moves, however it was moved.</summary>
-        public int CameraStamp => HashCode.Combine(center.x, center.y, metersPerPixel, OrbitTarget.x, OrbitTarget.y, OrbitYaw, OrbitPitch, OrbitDistance);
+        public int CameraStamp => HashCode.Combine(center.x, center.y, metersPerPixel, OrbitTarget.x, OrbitTarget.y, OrbitHeight, OrbitYaw, HashCode.Combine(OrbitPitch, OrbitDistance));
 
         /// <summary>Several objects are being placed together, as pasted from the clipboard; the pointer holds their middle.</summary>
         public bool IsPlacingGroup => placementGroup != null;
@@ -1137,7 +1249,7 @@ namespace OmsiMapEditor.UI
             roadPreviewValid = valid;
             roadSnap = snap.HasValue ? WorldToMap(snap.Value) : (Vector2?)null;
             roadStart = start.HasValue ? WorldToMap(start.Value) : (Vector2?)null;
-            MarkDirtyRepaint();
+            roadPreviewOverlay.MarkDirtyRepaint();
         }
 
         /// <summary>The connection points of junction objects to draw, replacing those drawn before.</summary>
@@ -1176,7 +1288,7 @@ namespace OmsiMapEditor.UI
                 }
             hoveredAnchor = hovered;
             pickedAnchor = picked;
-            MarkDirtyRepaint();
+            roadPreviewOverlay.MarkDirtyRepaint();
         }
 
         /// <summary>Dashed construction lines for the road tool as world polylines, replacing those drawn before; null clears them.</summary>
@@ -1200,7 +1312,7 @@ namespace OmsiMapEditor.UI
                     roadGuides.Add(points);
                     roadGuideHeights.Add(pointHeights);
                 }
-            MarkDirtyRepaint();
+            roadPreviewOverlay.MarkDirtyRepaint();
         }
 
         /// <summary>Pieces of the road preview to draw in the accent colour instead of the preview colour (such as the selected stop of the line tool); null for none. Call after <see cref="SetRoadPreview"/>, which clears them.</summary>
@@ -1215,7 +1327,7 @@ namespace OmsiMapEditor.UI
                         points[index] = WorldToMap(piece[index]);
                     roadAccent.Add(points);
                 }
-            MarkDirtyRepaint();
+            roadPreviewOverlay.MarkDirtyRepaint();
         }
 
         public void ClearRoadPreview()
@@ -1229,7 +1341,7 @@ namespace OmsiMapEditor.UI
             roadIssues.Clear();
             roadSnap = null;
             roadStart = null;
-            MarkDirtyRepaint();
+            roadPreviewOverlay.MarkDirtyRepaint();
         }
 
         /// <summary>The spline drawn as selected, or null.</summary>
@@ -1258,13 +1370,56 @@ namespace OmsiMapEditor.UI
         /// <summary>Draws the splines again after splines were built, deleted, undone or redone.</summary>
         public void RefreshSplines()
         {
-            splines.Clear();
-            splineByRecord.Clear();
-            splineRibbons = null;
-            if (summary != null)
-                foreach (var tile in summary.Tiles)
-                    foreach (var spline in tile.Splines)
-                        AddSplinePath(tile, spline);
+            StartSplineCache();
+            MarkDirtyRepaint();
+        }
+
+        /// <summary>Replaces only the buckets owned by changed tiles.</summary>
+        public void RefreshSplines(IReadOnlyList<OmsiTileSummary> changedTiles)
+        {
+            if (changedTiles == null || summary == null)
+            {
+                RefreshSplines();
+                return;
+            }
+            CompleteSplineCache();
+            if (splineCacheTask != null)
+            {
+                foreach (var tile in changedTiles)
+                    pendingSplineTiles[(tile.X, tile.Y)] = tile;
+                return;
+            }
+            var changed = new HashSet<(int X, int Y)>();
+            var affectedBuckets = new HashSet<(int X, int Y)>();
+            foreach (var tile in changedTiles)
+            {
+                var key = (tile.X, tile.Y);
+                changed.Add(key);
+                if (!splinesByTile.TryGetValue(key, out var previous))
+                    continue;
+                foreach (var path in previous)
+                {
+                    splineByRecord.Remove(path.Record);
+                    foreach (var bucket in path.Buckets)
+                        affectedBuckets.Add(bucket);
+                }
+                splinesByTile.Remove(key);
+            }
+            foreach (var key in affectedBuckets)
+            {
+                var bucket = splineBuckets[key];
+                bucket.Paths.RemoveAll(path => changed.Contains((path.Tile.X, path.Tile.Y)));
+                bucket.Rules.RemoveAll(path => changed.Contains((path.Tile.X, path.Tile.Y)));
+                if (bucket.Paths.Count == 0)
+                    splineBuckets.Remove(key);
+            }
+            foreach (var tile in changedTiles)
+                foreach (var record in tile.Splines)
+                {
+                    var path = BuildSplinePath(tile, record, record, tileSize, originX, originY, record.Rules.Count > 0);
+                    if (path != null)
+                        IndexSpline(path);
+                }
             MarkDirtyRepaint();
         }
 
@@ -1279,6 +1434,12 @@ namespace OmsiMapEditor.UI
             tileSize = map?.TileSizeMeters ?? 300.0;
             CancelDrag();
             BuildCaches();
+            BuildTilePlaces();
+            borderTile = null;
+            objectTilesByAsset.Clear();
+            foreach (var tile in tileByPosition.Values)
+                foreach (var item in tile.Objects)
+                    IndexObjectAsset(tile, item.AssetPath);
             // Routes are relative to the origin of the map they were built for.
             SetRoutes(null);
             // So are the switch branches and marks; the shell draws them again for the new map.
@@ -1386,93 +1547,162 @@ namespace OmsiMapEditor.UI
         }
 
         /// <summary>The objects by tile, built again when objects or outlines changed since the last redraw.</summary>
-        private List<TileObjects> ObjectsByTile()
+        private IEnumerable<TileObjects> ObjectsByTile()
         {
-            if (!objectsByTileOutdated)
-                return objectsByTile;
-            objectsByTileOutdated = false;
-            objectsByTile.Clear();
-            if (summary == null)
-                return objectsByTile;
-            // Outlines are kept by path without case, which costs much in Mono; each path text is looked up once.
-            var footprintOf = new Dictionary<string, Footprint>(StringComparer.Ordinal);
-            foreach (var tile in summary.Tiles)
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.CanvasObjectsByTile))
             {
-                if (tile.Objects.Count == 0)
-                    continue;
-                var group = new TileObjects
+                if (objectsByTileOutdated)
                 {
-                    Tile = tile, Records = tile.Objects.ToArray(), Footprints = new Footprint[tile.Objects.Count]
-                };
-                // Objects may lie outside their own tile, so the bounds follow the objects, not the tile rectangle.
-                float minimumX = float.MaxValue, minimumY = float.MaxValue, maximumX = float.MinValue, maximumY = float.MinValue;
-                for (var index = 0; index < group.Records.Length; index++)
-                {
-                    var assetPath = group.Records[index].AssetPath;
-                    Footprint footprint = null;
-                    if (assetPath != null && !footprintOf.TryGetValue(assetPath, out footprint))
-                    {
-                        footprints.TryGetValue(assetPath, out footprint);
-                        footprintOf[assetPath] = footprint;
-                    }
-                    group.Footprints[index] = footprint;
-                    var position = ToMap(tile, group.Records[index].LocalX, group.Records[index].LocalY);
-                    var radius = footprint?.Radius ?? 0f;
-                    minimumX = Mathf.Min(minimumX, position.x - radius);
-                    minimumY = Mathf.Min(minimumY, position.y - radius);
-                    maximumX = Mathf.Max(maximumX, position.x + radius);
-                    maximumY = Mathf.Max(maximumY, position.y + radius);
+                    objectsByTileOutdated = false;
+                    objectsByTile.Clear();
+                    objectTilesByAsset.Clear();
+                    if (summary != null)
+                        foreach (var tile in summary.Tiles)
+                            BuildTileObjects(tile);
                 }
-                group.Bounds = Rect.MinMaxRect(minimumX, minimumY, maximumX, maximumY);
-                objectsByTile.Add(group);
+                return objectsByTile.Values;
             }
-            return objectsByTile;
+        }
+
+        private void IndexObjectAsset(OmsiTileSummary tile, string asset)
+        {
+            if (asset == null)
+                return;
+            if (!objectTilesByAsset.TryGetValue(asset, out var tiles))
+                objectTilesByAsset.Add(asset, tiles = new HashSet<OmsiTileSummary>());
+            tiles.Add(tile);
+        }
+
+        private void BuildTileObjects(OmsiTileSummary tile)
+        {
+            var key = (tile.X, tile.Y);
+            if (objectsByTile.TryGetValue(key, out var old))
+                foreach (var item in old.Records)
+                    if (item.AssetPath != null && objectTilesByAsset.TryGetValue(item.AssetPath, out var owners))
+                        owners.Remove(tile);
+            var group = new TileObjects { Tile = tile, Records = tile.Objects.ToArray(), Footprints = new Footprint[tile.Objects.Count] };
+            var modelLess = new List<OmsiObjectRecord>();
+            var footprintOf = new Dictionary<string, Footprint>(StringComparer.Ordinal);
+            var modelOf = new Dictionary<string, bool>(StringComparer.Ordinal);
+            var bounds = TileRect(tile);
+            for (var index = 0; index < group.Records.Length; index++)
+            {
+                var item = group.Records[index];
+                var asset = item.AssetPath;
+                Footprint footprint = null;
+                if (asset != null && !footprintOf.TryGetValue(asset, out footprint))
+                {
+                    footprints.TryGetValue(asset, out footprint);
+                    footprintOf[asset] = footprint;
+                }
+                group.Footprints[index] = footprint;
+                var modeled = false;
+                if (asset != null && !modelOf.TryGetValue(asset, out modeled))
+                {
+                    modeled = hasModel != null && hasModel(asset);
+                    modelOf[asset] = modeled;
+                }
+                if (!modeled)
+                    modelLess.Add(item);
+                IndexObjectAsset(tile, asset);
+                var position = ToMap(tile, item.LocalX, item.LocalY);
+                var radius = footprint?.Radius ?? 0f;
+                bounds = Rect.MinMaxRect(Mathf.Min(bounds.xMin, position.x - radius), Mathf.Min(bounds.yMin, position.y - radius),
+                    Mathf.Max(bounds.xMax, position.x + radius), Mathf.Max(bounds.yMax, position.y + radius));
+            }
+            group.Bounds = bounds;
+            group.ModelLess = modelLess.ToArray();
+            objectsByTile[key] = group;
+        }
+
+        public void RefreshObjects(IReadOnlyList<OmsiTileSummary> changedTiles)
+        {
+            if (changedTiles == null)
+            {
+                Refresh();
+                return;
+            }
+            // A pending full invalidation already includes these changes on the next draw.
+            if (!objectsByTileOutdated)
+                foreach (var tile in changedTiles)
+                    BuildTileObjects(tile);
+            MarkDirtyRepaint();
         }
 
         /// <summary>
         /// True when a tile's objects may be in view. While objects are dragged they leave their tile's bounds, so then
         /// every tile counts.
         /// </summary>
-        private bool MayBeVisible(TileObjects group, Rect visible)
+        private bool MayBeVisible(TileObjects group, Rect visible, TileVisibilityWindow window)
         {
-            return dragMode == DragMode.Move || activeArrow != MoveAxis.None || group.Bounds.Overlaps(visible);
+            return window.ContainsTile(group.Tile.X, group.Tile.Y) &&
+                (dragMode == DragMode.Move || activeArrow != MoveAxis.None || group.Bounds.Overlaps(visible));
         }
 
         /// <summary>Object outlines by asset path, as the outline catalog computed them; null clears them.</summary>
         public void SetOutlines(IReadOnlyDictionary<string, OmsiObjectOutline> outlines)
         {
-            footprints.Clear();
+            var prepared = new Dictionary<string, Footprint>(StringComparer.OrdinalIgnoreCase);
             if (outlines != null)
-            {
                 foreach (var pair in outlines)
                 {
-                    var hull = pair.Value?.Points;
-                    if (hull == null || hull.Length < 2)
-                        continue;
-                    var contours = pair.Value.Contours.Count > 0 ? pair.Value.Contours : new[] { hull };
-                    var footprint = new Footprint { Contours = new Vector2[contours.Count][], IsTree = pair.Value.Source == OmsiOutlineSource.Tree };
-                    footprint.Hull = new Vector2[hull.Length];
-                    for (var index = 0; index < hull.Length; index++)
-                        footprint.Hull[index] = new Vector2((float)hull[index].X, (float)hull[index].Y);
-                    var signedArea = 0f;
-                    for (var contour = 0; contour < contours.Count; contour++)
-                    {
-                        var points = new Vector2[contours[contour].Length];
-                        for (var index = 0; index < points.Length; index++)
-                        {
-                            points[index] = new Vector2((float)contours[contour][index].X, (float)contours[contour][index].Y);
-                            footprint.Radius = Mathf.Max(footprint.Radius, points[index].magnitude);
-                        }
-                        footprint.Contours[contour] = points;
-                        signedArea += PolygonArea(points);
-                    }
-                    // Holes count negative, so this is the covered area.
-                    footprint.Area = Mathf.Abs(signedArea);
-                    footprint.HasModel = hasModel != null && hasModel(pair.Key);
-                    footprints[pair.Key] = footprint;
+                    var footprint = BuildFootprint(pair.Value);
+                    if (footprint != null)
+                        prepared[pair.Key] = footprint;
                 }
+            SetPreparedOutlines(prepared);
+        }
+
+        internal static Footprint BuildFootprint(OmsiObjectOutline outline)
+        {
+            var hull = outline?.Points;
+            if (hull == null || hull.Length < 2)
+                return null;
+            var contours = outline.Contours.Count > 0 ? outline.Contours : new[] { hull };
+            var footprint = new Footprint { Contours = new Vector2[contours.Count][], IsTree = outline.Source == OmsiOutlineSource.Tree };
+            footprint.Hull = new Vector2[hull.Length];
+            for (var index = 0; index < hull.Length; index++)
+                footprint.Hull[index] = new Vector2((float)hull[index].X, (float)hull[index].Y);
+            footprint.HullContours = new[] { footprint.Hull };
+            var signedArea = 0f;
+            for (var contour = 0; contour < contours.Count; contour++)
+            {
+                var points = new Vector2[contours[contour].Length];
+                for (var index = 0; index < points.Length; index++)
+                {
+                    points[index] = new Vector2((float)contours[contour][index].X, (float)contours[contour][index].Y);
+                    footprint.Radius = Mathf.Max(footprint.Radius, points[index].magnitude);
+                }
+                footprint.Contours[contour] = points;
+                signedArea += PolygonArea(points);
             }
+            footprint.Area = Mathf.Abs(signedArea);
+            return footprint;
+        }
+
+        public void SetPreparedOutlines(IReadOnlyDictionary<string, Footprint> outlines)
+        {
+            footprints.Clear();
+            if (outlines != null)
+                foreach (var pair in outlines)
+                    if (pair.Value != null)
+                    {
+                        pair.Value.HasModel = hasModel != null && hasModel(pair.Key);
+                        footprints[pair.Key] = pair.Value;
+                    }
             objectsByTileOutdated = true;
+            MarkDirtyRepaint();
+        }
+
+        public void AddOutline(string key, Footprint footprint)
+        {
+            if (key == null || footprint == null)
+                return;
+            footprint.HasModel = hasModel != null && hasModel(key);
+            footprints[key] = footprint;
+            if (!objectsByTileOutdated && objectTilesByAsset.TryGetValue(key, out var tiles))
+                foreach (var tile in new List<OmsiTileSummary>(tiles))
+                    BuildTileObjects(tile);
             MarkDirtyRepaint();
         }
 
@@ -1503,6 +1733,7 @@ namespace OmsiMapEditor.UI
                 if (summary == null || mapBounds.width <= 0f)
                     return;
                 OrbitTarget = mapBounds.center;
+                OrbitHeight = GroundHeight != null ? GroundHeight(OrbitTarget) : 0f;
                 SetOrbit(OrbitYaw, Mathf.Max(OrbitPitch, 40f), Mathf.Max(mapBounds.width, mapBounds.height) * 1.2f);
                 return;
             }
@@ -1557,6 +1788,7 @@ namespace OmsiMapEditor.UI
             if (ThreeDimensional)
             {
                 OrbitTarget = item != null ? ToMap(tile, item.LocalX, item.LocalY) : ToMap(tile, tileSize * 0.5, tileSize * 0.5);
+                OrbitHeight = GroundHeight != null ? GroundHeight(OrbitTarget) : 0f;
                 SetOrbit(OrbitYaw, OrbitPitch, item != null ? Mathf.Min(OrbitDistance, 60f) : Mathf.Max(OrbitDistance, (float)tileSize * 1.2f));
                 return;
             }
@@ -1572,58 +1804,229 @@ namespace OmsiMapEditor.UI
 
         private void BuildCaches()
         {
-            splines.Clear();
-            splineByRecord.Clear();
-            splineRibbons = null;
+            tileByPosition.Clear();
             mapBounds = Rect.zero;
-            if (summary == null || summary.Tiles.Count == 0)
-                return;
-
-            var minX = int.MaxValue;
-            var minY = int.MaxValue;
-            var maxX = int.MinValue;
-            var maxY = int.MinValue;
-            foreach (var tile in summary.Tiles)
+            originX = originY = 0;
+            if (summary != null && summary.Tiles.Count > 0)
             {
-                minX = Math.Min(minX, tile.X);
-                minY = Math.Min(minY, tile.Y);
-                maxX = Math.Max(maxX, tile.X);
-                maxY = Math.Max(maxY, tile.Y);
+                var minX = int.MaxValue;
+                var minY = int.MaxValue;
+                var maxX = int.MinValue;
+                var maxY = int.MinValue;
+                foreach (var tile in summary.Tiles)
+                {
+                    tileByPosition[(tile.X, tile.Y)] = tile;
+                    minX = Math.Min(minX, tile.X);
+                    minY = Math.Min(minY, tile.Y);
+                    maxX = Math.Max(maxX, tile.X);
+                    maxY = Math.Max(maxY, tile.Y);
+                }
+                originX = minX * tileSize;
+                originY = minY * tileSize;
+                mapBounds = new Rect(0f, 0f, (float)((maxX - minX + 1) * tileSize), (float)((maxY - minY + 1) * tileSize));
             }
-
-            // Draw relative to the lowest tile corner; world-coordinate maps reach about 900 km, beyond float precision.
-            originX = minX * tileSize;
-            originY = minY * tileSize;
-            mapBounds = new Rect(0f, 0f, (float)((maxX - minX + 1) * tileSize), (float)((maxY - minY + 1) * tileSize));
-
-            foreach (var tile in summary.Tiles)
-                foreach (var spline in tile.Splines)
-                    AddSplinePath(tile, spline);
+            StartSplineCache();
         }
 
-        private void AddSplinePath(OmsiTileSummary tile, OmsiSplineRecord spline)
+        private void StartSplineCache()
         {
-            var world = OmsiMapGeometry.BuildSplinePolyline(tile, spline, tileSize);
-            if (world.Length < 2)
+            var generation = ++splineGeneration;
+            splineCachePoll?.Pause();
+            splineByRecord.Clear();
+            splineBuckets.Clear();
+            splinesByTile.Clear();
+            pendingSplineTiles.Clear();
+            splineExtents.Clear();
+            maximumSplineReach = 0f;
+            var input = new List<SplineInput>();
+            if (summary != null)
+                foreach (var tile in summary.Tiles)
+                {
+                    var tileSnapshot = SnapshotCanvasRecord(tile);
+                    foreach (var record in tile.Splines)
+                        input.Add(new SplineInput { Tile = tile, TileSnapshot = tileSnapshot, Record = record,
+                            Snapshot = SnapshotCanvasRecord(record), HasRules = record.Rules.Count > 0 });
+                }
+            var size = tileSize;
+            var x = originX;
+            var y = originY;
+            splineCacheTask = Task.Run(() =>
+            {
+                var result = new List<SplinePath>(input.Count);
+                foreach (var item in input)
+                {
+                    var path = BuildSplinePath(item.TileSnapshot, item.Snapshot, item.Record, size, x, y, item.HasRules);
+                    if (path == null)
+                        continue;
+                    path.Tile = item.Tile;
+                    result.Add(path);
+                }
+                return result;
+            });
+            if (Application.isBatchMode || Array.IndexOf(Environment.GetCommandLineArgs(), "-screenshot") >= 0)
+                CompleteSplineCache(true);
+            else
+                splineCachePoll = schedule.Execute(() =>
+                {
+                    if (generation != splineGeneration)
+                        return;
+                    if (splineCacheTask != null && splineCacheTask.IsCompleted)
+                        CompleteSplineCache();
+                }).Every(16);
+        }
+
+        private void CompleteSplineCache(bool wait = false)
+        {
+            var task = splineCacheTask;
+            if (task == null || !wait && !task.IsCompleted)
                 return;
-            var points = new Vector2[world.Length];
-            var bounds = new Rect((float)(world[0].X - originX), (float)(world[0].Y - originY), 0f, 0f);
-            for (var index = 0; index < world.Length; index++)
+            var generation = splineGeneration;
+            splineCacheTask = null;
+            splineCachePoll?.Pause();
+            try
             {
-                points[index] = new Vector2((float)(world[index].X - originX), (float)(world[index].Y - originY));
-                bounds.xMin = Mathf.Min(bounds.xMin, points[index].x);
-                bounds.yMin = Mathf.Min(bounds.yMin, points[index].y);
-                bounds.xMax = Mathf.Max(bounds.xMax, points[index].x);
-                bounds.yMax = Mathf.Max(bounds.yMax, points[index].y);
+                var result = task.GetAwaiter().GetResult();
+                if (generation != splineGeneration)
+                    return;
+                foreach (var path in result)
+                    if (!pendingSplineTiles.ContainsKey((path.Tile.X, path.Tile.Y)))
+                        IndexSpline(path);
+                foreach (var tile in pendingSplineTiles.Values)
+                    foreach (var record in tile.Splines)
+                    {
+                        var path = BuildSplinePath(tile, record, record, tileSize, originX, originY, record.Rules.Count > 0);
+                        if (path != null)
+                            IndexSpline(path);
+                    }
+                pendingSplineTiles.Clear();
+                MarkDirtyRepaint();
             }
-            splineLineKinds.TryGetValue(spline.AssetPath ?? string.Empty, out var lineKind);
-            var path = new SplinePath
+            catch (Exception exception)
             {
-                Tile = tile, Record = spline, AssetPath = spline.AssetPath, Points = points, Bounds = bounds, LineKind = lineKind,
-                StartHeight = (float)spline.Height, EndHeight = (float)spline.EndHeight
-            };
-            splines.Add(path);
-            splineByRecord[spline] = path;
+                Debug.LogException(exception);
+                throw;
+            }
+        }
+
+        private static SplinePath BuildSplinePath(OmsiTileSummary tile, OmsiSplineRecord snapshot, OmsiSplineRecord record,
+            double size, double x, double y, bool hasRules)
+        {
+            var world = OmsiMapGeometry.BuildSplinePolyline(tile, snapshot, size);
+            if (world.Length < 2)
+                return null;
+            var points = new Vector2[world.Length];
+            for (var index = 0; index < world.Length; index++)
+                points[index] = new Vector2((float)(world[index].X - x), (float)(world[index].Y - y));
+            return new SplinePath { Tile = tile, Record = record, AssetPath = snapshot.AssetPath, Points = points,
+                Bounds = Bounds(points), HasRules = hasRules, StartHeight = (float)snapshot.Height,
+                EndHeight = (float)snapshot.EndHeight, TrafficLabelPoint = world[world.Length / 2] };
+        }
+
+        private void CacheSplineExtent(string asset)
+        {
+            if (splineExtent != null && !splineExtents.ContainsKey(asset))
+            {
+                var extent = splineExtent(asset);
+                splineExtents[asset] = extent;
+                if (extent.HasValue)
+                    maximumSplineReach = Mathf.Max(maximumSplineReach, Mathf.Max(Mathf.Abs(extent.Value.x), Mathf.Abs(extent.Value.y)));
+            }
+        }
+
+        private void IndexSpline(SplinePath path)
+        {
+            var asset = path.AssetPath ?? string.Empty;
+            CacheSplineExtent(asset);
+            splineLineKinds.TryGetValue(asset, out path.LineKind);
+            splineByRecord[path.Record] = path;
+            var owner = (path.Tile.X, path.Tile.Y);
+            if (!splinesByTile.TryGetValue(owner, out var owned))
+                splinesByTile.Add(owner, owned = new List<SplinePath>());
+            owned.Add(path);
+            var keys = new List<(int, int)>();
+            var minX = (int)Math.Floor((path.Bounds.xMin + originX) / tileSize);
+            var minY = (int)Math.Floor((path.Bounds.yMin + originY) / tileSize);
+            var maxX = (int)Math.Floor((path.Bounds.xMax + originX) / tileSize);
+            var maxY = (int)Math.Floor((path.Bounds.yMax + originY) / tileSize);
+            for (var x = minX; x <= maxX; x++)
+                for (var y = minY; y <= maxY; y++)
+                {
+                    var key = (x, y);
+                    if (!splineBuckets.TryGetValue(key, out var bucket))
+                        splineBuckets.Add(key, bucket = new SplineBucket());
+                    bucket.Paths.Add(path);
+                    bucket.MinimumHeight = Mathf.Min(bucket.MinimumHeight, Mathf.Min(path.StartHeight, path.EndHeight));
+                    bucket.MaximumHeight = Mathf.Max(bucket.MaximumHeight, Mathf.Max(path.StartHeight, path.EndHeight));
+                    if (path.HasRules)
+                        bucket.Rules.Add(path);
+                    keys.Add(key);
+                }
+            path.Buckets = keys.ToArray();
+        }
+
+        private static bool Touches(Rect a, Rect b)
+        {
+            return a.xMin <= b.xMax && a.xMax >= b.xMin && a.yMin <= b.yMax && a.yMax >= b.yMin;
+        }
+
+        private IEnumerable<SplinePath> QuerySplines(Rect area, TileVisibilityWindow window, bool rulesOnly = false)
+        {
+            if (splineCacheTask != null && splineCacheTask.IsCompleted)
+                CompleteSplineCache();
+            var version = ++splineQueryVersion;
+            var minX = (int)Math.Floor((area.xMin + originX) / tileSize);
+            var minY = (int)Math.Floor((area.yMin + originY) / tileSize);
+            var maxX = (int)Math.Floor((area.xMax + originX) / tileSize);
+            var maxY = (int)Math.Floor((area.yMax + originY) / tileSize);
+            for (var x = minX; x <= maxX; x++)
+                for (var y = minY; y <= maxY; y++)
+                {
+                    if (!splineBuckets.TryGetValue((x, y), out var bucket))
+                        continue;
+                    foreach (var path in rulesOnly ? bucket.Rules : bucket.Paths)
+                    {
+                        if (path.QueryVersion == version)
+                            continue;
+                        path.QueryVersion = version;
+                        if (window.ContainsTile(path.Tile.X, path.Tile.Y) && Touches(path.Bounds, area))
+                            yield return path;
+                    }
+                }
+        }
+
+        private IEnumerable<SplinePath> ProjectedSplines(MapOrbitCamera camera, Rect screenBox, TileVisibilityWindow window)
+        {
+            var version = ++splineQueryVersion;
+            foreach (var pair in splineBuckets)
+            {
+                var minHeight = pair.Value.MinimumHeight;
+                var maxHeight = pair.Value.MaximumHeight;
+                var min = new Vector2(float.MaxValue, float.MaxValue);
+                var max = new Vector2(float.MinValue, float.MinValue);
+                var crossesNearPlane = false;
+                for (var corner = 0; corner < 8; corner++)
+                {
+                    var point = new Vector3((float)((pair.Key.X + (corner & 1)) * tileSize - originX),
+                        (corner & 4) == 0 ? minHeight : maxHeight,
+                        (float)((pair.Key.Y + ((corner >> 1) & 1)) * tileSize - originY));
+                    if (!camera.TryProject(point, out var screen))
+                    {
+                        crossesNearPlane = true;
+                        break;
+                    }
+                    min = Vector2.Min(min, screen);
+                    max = Vector2.Max(max, screen);
+                }
+                if (!crossesNearPlane && !Touches(Rect.MinMaxRect(min.x, min.y, max.x, max.y), screenBox))
+                    continue;
+                foreach (var path in pair.Value.Paths)
+                {
+                    if (path.QueryVersion == version || !window.ContainsTile(path.Tile.X, path.Tile.Y))
+                        continue;
+                    path.QueryVersion = version;
+                    yield return path;
+                }
+            }
         }
 
         private Vector2 ToMap(OmsiTileSummary tile, double localX, double localY)
@@ -1659,74 +2062,146 @@ namespace OmsiMapEditor.UI
             return new Rect((float)(tile.X * tileSize - originX), (float)(tile.Y * tileSize - originY), (float)tileSize, (float)tileSize);
         }
 
+        /// <summary>Updates the visibility radius (0 = unlimited) and whether top-down is also limited.</summary>
+        public void SetVisibilityLimit(int radiusTiles, bool limitTopDown)
+        {
+            var normalized = TileVisibilitySettings.NormalizeRadius(radiusTiles);
+            if (visibilityRadiusTiles == normalized && visibilityLimitTopDown == limitTopDown)
+                return;
+            visibilityRadiusTiles = normalized;
+            visibilityLimitTopDown = limitTopDown;
+            MarkDirtyRepaint();
+        }
+
+        internal TileVisibilityWindow CurrentVisibilityWindow()
+        {
+            if (summary == null || !hasView)
+                return TileVisibilityWindow.Unlimited;
+            var viewCenter = ThreeDimensional ? OrbitTarget : center;
+            return TileVisibilityWindow.FromView(viewCenter.x, viewCenter.y, originX, originY, tileSize,
+                visibilityRadiusTiles, ThreeDimensional || visibilityLimitTopDown);
+        }
+
+        private bool TryClipRectToVisibility(Rect area, TileVisibilityWindow window, out Rect clipped)
+        {
+            clipped = area;
+            if (window.TryGetBounds(originX, originY, tileSize, out var minX, out var minY, out var maxX, out var maxY))
+            {
+                clipped = Rect.MinMaxRect((float)Math.Max(area.xMin, minX), (float)Math.Max(area.yMin, minY),
+                    (float)Math.Min(area.xMax, maxX), (float)Math.Min(area.yMax, maxY));
+            }
+            return clipped.width > 0f && clipped.height > 0f;
+        }
+
+        private bool IsPointInVisibility(OmsiMapPoint point, TileVisibilityWindow window)
+        {
+            if (!window.TryGetBounds(originX, originY, tileSize, out var minX, out var minY, out var maxX, out var maxY))
+                return true;
+            var mapX = point.X - originX;
+            var mapY = point.Y - originY;
+            return mapX >= minX && mapX < maxX && mapY >= minY && mapY < maxY;
+        }
+
         private void Draw(MeshGenerationContext context)
         {
             if (summary == null || !hasView)
                 return;
-            CheckViewChanged();
-            if (ThreeDimensional)
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.CanvasRedraw))
             {
-                Draw3D(context.painter2D);
-                DrawSwitchTexts3D(context);
-                return;
-            }
+                CheckViewChanged();
+                if (ThreeDimensional)
+                {
+                    Draw3D(context.painter2D);
+                    DrawSwitchTexts3D(context);
+                    if (HasRoadPreviewContent)
+                        roadPreviewOverlay.MarkDirtyRepaint();
+                    return;
+                }
 
-            var watch = System.Diagnostics.Stopwatch.StartNew();
-            var visible = VisibleMapRect(16f);
-            var painter = context.painter2D;
-            DrawTiles(painter, visible);
-            var tilesDone = watch.Elapsed.TotalMilliseconds;
-            DrawOutlines(painter, visible);
-            var outlinesDone = watch.Elapsed.TotalMilliseconds;
-            DrawSplines(painter, visible);
-            var splinesDone = watch.Elapsed.TotalMilliseconds;
-            DrawObjects(context, painter, visible);
-            DrawPaths(painter, visible);
-            DrawHighlightedPaths(painter);
-            DrawSignalMovements(painter);
-            DrawTrafficHighlight(painter);
-            DrawPriorityHandles(painter);
-            DrawLaneEnds(painter);
-            DrawRoutes(context, painter, visible);
-            DrawSelectedSpline(painter);
-            DrawRoad(painter, visible);
-            // The signs of the road pieces lie over the selection and the road cursor, which would cross them.
-            DrawTrafficLabels(painter, visible);
-            DrawPlacementPoints(painter);
-            DrawJunctionMarkers(painter, visible);
-            DrawArmHandles(painter);
-            DrawTileAdders(painter);
-            var objectsDone = watch.Elapsed.TotalMilliseconds;
-            DrawSelection(painter);
-            // Over the selection, so the signal of a route stays in view when it is the object selected.
-            DrawSignalRoutes(painter, visible);
-            DrawSwitchBranches(painter);
-            DrawRouteSwitchMarks(painter);
-            DrawSwitchTexts(context);
-            DrawArrows(painter);
-            DrawPlacement(painter);
-            DrawBox(painter);
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                var window = CurrentVisibilityWindow();
+                var viewport = VisibleMapRect(16f);
+                var hasVisibleArea = TryClipRectToVisibility(viewport, window, out var visible);
+                var painter = context.painter2D;
+                if (hasVisibleArea)
+                {
+                    using (PerformanceProfiler.Active.Scope(ProfilerScopeId.CanvasTiles2D))
+                        DrawTiles(painter, visible, window);
+                }
+                DrawSelectedTile(painter);
+                var tilesDone = watch.Elapsed.TotalMilliseconds;
+                if (hasVisibleArea)
+                {
+                    using (PerformanceProfiler.Active.Scope(ProfilerScopeId.CanvasOutlines))
+                        DrawOutlines(painter, visible, window);
+                }
+                var outlinesDone = watch.Elapsed.TotalMilliseconds;
+                if (hasVisibleArea)
+                {
+                    using (PerformanceProfiler.Active.Scope(ProfilerScopeId.CanvasSplines2D))
+                        DrawSplines(painter, visible, window);
+                }
+                var splinesDone = watch.Elapsed.TotalMilliseconds;
+                if (hasVisibleArea)
+                {
+                    using (PerformanceProfiler.Active.Scope(ProfilerScopeId.CanvasObjects))
+                        DrawObjects(context, painter, visible, window);
+                    using (PerformanceProfiler.Active.Scope(ProfilerScopeId.CanvasPaths2D))
+                        DrawPaths(painter, visible);
+                }
+                DrawHighlightedPaths(painter);
+                DrawSignalMovements(painter);
+                DrawTrafficHighlight(painter);
+                DrawPriorityHandles(painter);
+                DrawLaneEnds(painter);
+                if (hasVisibleArea)
+                {
+                    using (PerformanceProfiler.Active.Scope(ProfilerScopeId.CanvasRoutes2D))
+                        DrawRoutes(context, painter, visible);
+                }
+                DrawSelectedSpline(painter);
+                DrawRoad(painter, hasVisibleArea ? visible : (Rect?)null, window);
+                // The signs of the road pieces lie over the selection and the road cursor, which would cross them.
+                if (hasVisibleArea)
+                    DrawTrafficLabels(painter, visible, window);
+                DrawPlacementPoints(painter);
+                DrawJunctionMarkers(painter, viewport, window);
+                DrawArmHandles(painter);
+                DrawTileAdders(painter);
+                var objectsDone = watch.Elapsed.TotalMilliseconds;
+                DrawSelection(painter);
+                // Over the selection, so the signal of a route stays in view when it is the object selected.
+                DrawSignalRoutes(painter, viewport);
+                DrawSwitchBranches(painter);
+                DrawRouteSwitchMarks(painter);
+                DrawSwitchTexts(context);
+                DrawArrows(painter);
+                DrawPlacement(painter);
+                DrawBox(painter);
+                if (HasRoadPreviewContent)
+                    roadPreviewOverlay.MarkDirtyRepaint();
 
-            // Report slow redraws once per new maximum, so large maps can be diagnosed from the player log.
-            var milliseconds = (float)watch.Elapsed.TotalMilliseconds;
-            LastDrawMilliseconds = milliseconds;
-            DrawCount++;
-            if (milliseconds > 50f && milliseconds > slowestDrawMilliseconds * 1.5f)
-            {
-                slowestDrawMilliseconds = milliseconds;
-                Debug.LogWarning("Map view redraw took " + milliseconds.ToString("0") + " ms at " + metersPerPixel.ToString("0.###") + " m/px: tiles " +
-                                 tilesDone.ToString("0") + ", outlines " + (outlinesDone - tilesDone).ToString("0") + ", splines " +
-                                 (splinesDone - outlinesDone).ToString("0") + ", objects " + (objectsDone - splinesDone).ToString("0") + ", rest " +
-                                 (milliseconds - objectsDone).ToString("0") + " ms.");
+                // Report slow redraws once per new maximum, so large maps can be diagnosed from the player log.
+                var milliseconds = (float)watch.Elapsed.TotalMilliseconds;
+                LastDrawMilliseconds = milliseconds;
+                DrawCount++;
+                if (milliseconds > 50f && milliseconds > slowestDrawMilliseconds * 1.5f)
+                {
+                    slowestDrawMilliseconds = milliseconds;
+                    Debug.LogWarning("Map view redraw took " + milliseconds.ToString("0") + " ms at " + metersPerPixel.ToString("0.###") + " m/px: tiles " +
+                                     tilesDone.ToString("0") + ", outlines " + (outlinesDone - tilesDone).ToString("0") + ", splines " +
+                                     (splinesDone - outlinesDone).ToString("0") + ", objects " + (objectsDone - splinesDone).ToString("0") + ", rest " +
+                                     (milliseconds - objectsDone).ToString("0") + " ms.");
+                }
             }
         }
 
-        private void DrawTiles(Painter2D painter, Rect visible)
+        private void DrawTiles(Painter2D painter, Rect visible, TileVisibilityWindow window)
         {
             foreach (var tile in summary.Tiles)
             {
                 var rect = TileRect(tile);
-                if (!rect.Overlaps(visible) || tile.IsAvailable && (TexturedView || ContourLinesBelow))
+                if (!window.ContainsTile(tile.X, tile.Y) || !rect.Overlaps(visible) || tile.IsAvailable && (TexturedView || ContourLinesBelow))
                     continue;
                 painter.fillColor = tile.IsAvailable ? tileColor : missingTileColor;
                 painter.BeginPath();
@@ -1740,11 +2215,14 @@ namespace OmsiMapEditor.UI
             foreach (var tile in summary.Tiles)
             {
                 var rect = TileRect(tile);
-                if (rect.Overlaps(visible))
+                if (window.ContainsTile(tile.X, tile.Y) && rect.Overlaps(visible))
                     AddRect(painter, rect);
             }
             painter.Stroke();
+        }
 
+        private void DrawSelectedTile(Painter2D painter)
+        {
             if (selectedTile != null)
             {
                 painter.strokeColor = selectedTileColor;
@@ -1755,7 +2233,7 @@ namespace OmsiMapEditor.UI
             }
         }
 
-        private void DrawOutlines(Painter2D painter, Rect visible)
+        private void DrawOutlines(Painter2D painter, Rect visible, TileVisibilityWindow window)
         {
             if (footprints.Count == 0 || metersPerPixel > OutlineMetersPerPixel)
                 return;
@@ -1771,7 +2249,7 @@ namespace OmsiMapEditor.UI
                 var any = false;
                 foreach (var group in ObjectsByTile())
                 {
-                    if (!MayBeVisible(group, visible))
+                    if (!MayBeVisible(group, visible, window))
                         continue;
                     for (var index = 0; index < group.Records.Length; index++)
                     {
@@ -1804,7 +2282,7 @@ namespace OmsiMapEditor.UI
             var heading = (float)(headingDegrees * Math.PI / 180.0);
             var sin = Mathf.Sin(heading);
             var cos = Mathf.Cos(heading);
-            foreach (var points in hullOnly && footprint.Hull != null ? new[] { footprint.Hull } : footprint.Contours)
+            foreach (var points in hullOnly && footprint.Hull != null ? footprint.HullContours : footprint.Contours)
             {
                 painter.MoveTo(MapToScreen(ObjectToMap(points[0], position, sin, cos)));
                 for (var index = 1; index < points.Length; index++)
@@ -1842,18 +2320,18 @@ namespace OmsiMapEditor.UI
             MarkDirtyRepaint();
         }
 
-        private void DrawSplines(Painter2D painter, Rect visible)
+        private void DrawSplines(Painter2D painter, Rect visible, TileVisibilityWindow window)
         {
-            DrawLineSplines(painter, visible, OmsiSplineLineKind.Fence);
-            DrawLineSplines(painter, visible, OmsiSplineLineKind.Overhead);
+            DrawLineSplines(painter, visible, window, OmsiSplineLineKind.Fence);
+            DrawLineSplines(painter, visible, window, OmsiSplineLineKind.Overhead);
             painter.strokeColor = TexturedView ? quietSplineColor : splineColor;
             painter.lineWidth = TexturedView ? 1.5f : Mathf.Clamp(6f / metersPerPixel, 1.5f, 6f);
             painter.lineCap = LineCap.Round;
             painter.lineJoin = LineJoin.Round;
             painter.BeginPath();
-            foreach (var spline in splines)
+            foreach (var spline in QuerySplines(visible, window))
             {
-                if (!spline.Bounds.Overlaps(visible) || spline.LineKind != OmsiSplineLineKind.None)
+                if (!window.ContainsTile(spline.Tile.X, spline.Tile.Y) || !Touches(spline.Bounds, visible) || spline.LineKind != OmsiSplineLineKind.None)
                     continue;
                 var last = MapToScreen(spline.Points[0]);
                 painter.MoveTo(last);
@@ -2045,21 +2523,19 @@ namespace OmsiMapEditor.UI
         }
 
         /// <summary>
-        /// While building roads: the free spline ends a road can join, the planned road in the placement colour or red
-        /// when it cannot be built, its issues as dots and the end it would snap to as a ring.
+        /// While building roads: the free spline ends a road can join. Dynamic pointer previews are drawn on
+        /// <see cref="roadPreviewOverlay"/> so moving the cursor does not repaint the whole map.
         /// </summary>
-        private void DrawRoad(Painter2D painter, Rect visible)
+        private void DrawRoad(Painter2D painter, Rect? visible, TileVisibilityWindow window)
         {
-            if (!roadMode && roadPreview.Count == 0 && roadAccent.Count == 0)
-                return;
-            if (roadMode && ShowSplineEnds && metersPerPixel <= FreeEndMetersPerPixel)
+            if (visible is Rect area && roadMode && ShowSplineEnds && metersPerPixel <= FreeEndMetersPerPixel)
             {
                 painter.strokeColor = splineColor;
                 painter.lineWidth = 1.5f;
                 painter.BeginPath();
-                foreach (var spline in splines)
+                foreach (var spline in QuerySplines(area, window))
                 {
-                    if (!spline.Bounds.Overlaps(visible) || spline.LineKind != OmsiSplineLineKind.None)
+                    if (!window.ContainsTile(spline.Tile.X, spline.Tile.Y) || !Touches(spline.Bounds, area) || spline.LineKind != OmsiSplineLineKind.None)
                         continue;
                     if (spline.Record.PreviousId == 0)
                         AddCircle(painter, MapToScreen(spline.Points[0]), 4f);
@@ -2068,7 +2544,20 @@ namespace OmsiMapEditor.UI
                 }
                 painter.Stroke();
             }
+        }
 
+        private void DrawRoadPreviewOverlay(MeshGenerationContext context)
+        {
+            if (summary == null || !hasView || !HasRoadPreviewContent)
+                return;
+            var painter = context.painter2D;
+            if (ThreeDimensional)
+            {
+                if (ObjectRenderer == null || layout.width < 1f || layout.height < 1f)
+                    return;
+                DrawRoadPreviewOverlay3D(painter, OrbitCamera());
+                return;
+            }
             var guides = new List<List<Vector2>>();
             foreach (var line in roadGuides)
                 guides.Add(new List<Vector2>(Array.ConvertAll(line, MapToScreen)));
@@ -2137,32 +2626,35 @@ namespace OmsiMapEditor.UI
             }
         }
 
-        /// <summary>The road tool in 3D: free spline ends, the planned road at its heights, its issues and the snap ring.</summary>
+        /// <summary>The road tool in 3D: free spline ends. Dynamic previews are drawn on <see cref="roadPreviewOverlay"/>.</summary>
         private void DrawRoad3D(Painter2D painter, MapOrbitCamera camera)
         {
-            if (!roadMode && roadPreview.Count == 0 && roadAccent.Count == 0)
+            if (!roadMode)
                 return;
             const float lift = 0.3f;
-            if (roadMode)
+            painter.strokeColor = splineColor;
+            painter.lineWidth = 1.5f;
+            painter.BeginPath();
+            var target = OrbitTarget;
+            var reach = OrbitDistance * 3f;
+            var window = CurrentVisibilityWindow();
+            foreach (var spline in QuerySplines(new Rect(target.x - reach, target.y - reach, reach * 2f, reach * 2f), window))
             {
-                painter.strokeColor = splineColor;
-                painter.lineWidth = 1.5f;
-                painter.BeginPath();
-                var target = OrbitTarget;
-                var reach = OrbitDistance * 3f;
-                foreach (var spline in splines)
-                {
-                    if (spline.LineKind != OmsiSplineLineKind.None || Vector2.Distance(spline.Points[0], target) > reach)
-                        continue;
-                    if (spline.Record.PreviousId == 0 && camera.TryProject(new Vector3(spline.Points[0].x, spline.StartHeight + lift, spline.Points[0].y), out var start))
-                        AddCircle(painter, start, 4f);
-                    var last = spline.Points[spline.Points.Length - 1];
-                    if (spline.Record.NextId == 0 && camera.TryProject(new Vector3(last.x, spline.EndHeight + lift, last.y), out var end))
-                        AddCircle(painter, end, 4f);
-                }
-                painter.Stroke();
+                if (!window.ContainsTile(spline.Tile.X, spline.Tile.Y) || spline.LineKind != OmsiSplineLineKind.None ||
+                    Vector2.Distance(spline.Points[0], target) > reach)
+                    continue;
+                if (spline.Record.PreviousId == 0 && camera.TryProject(new Vector3(spline.Points[0].x, spline.StartHeight + lift, spline.Points[0].y), out var start))
+                    AddCircle(painter, start, 4f);
+                var last = spline.Points[spline.Points.Length - 1];
+                if (spline.Record.NextId == 0 && camera.TryProject(new Vector3(last.x, spline.EndHeight + lift, last.y), out var end))
+                    AddCircle(painter, end, 4f);
             }
+            painter.Stroke();
+        }
 
+        private void DrawRoadPreviewOverlay3D(Painter2D painter, MapOrbitCamera camera)
+        {
+            const float lift = 0.3f;
             var guides = new List<List<Vector2>>();
             for (var lineIndex = 0; lineIndex < roadGuides.Count; lineIndex++)
             {
@@ -2238,12 +2730,14 @@ namespace OmsiMapEditor.UI
         }
 
         /// <summary>Connection points of junction objects as diamonds with a stroke the way a road leaves them, coloured by state.</summary>
-        private void DrawJunctionMarkers(Painter2D painter, Rect visible)
+        private void DrawJunctionMarkers(Painter2D painter, Rect viewport, TileVisibilityWindow window)
         {
             foreach (var marker in junctionMarkers)
             {
+                if (!marker.IsSelected && !IsPointInVisibility(marker.Position, window))
+                    continue;
                 var map = WorldToMap(marker.Position);
-                if (!visible.Contains(map))
+                if (!viewport.Contains(map))
                     continue;
                 var heading = marker.HeadingDegrees * Mathf.Deg2Rad;
                 var ahead = map + new Vector2(Mathf.Sin(heading), Mathf.Cos(heading)) * (14f * metersPerPixel);
@@ -2254,8 +2748,11 @@ namespace OmsiMapEditor.UI
         private void DrawJunctionMarkers3D(Painter2D painter, MapOrbitCamera camera)
         {
             const float lift = 0.3f;
+            var window = CurrentVisibilityWindow();
             foreach (var marker in junctionMarkers)
             {
+                if (!marker.IsSelected && !IsPointInVisibility(marker.Position, window))
+                    continue;
                 var map = WorldToMap(marker.Position);
                 var heading = marker.HeadingDegrees * Mathf.Deg2Rad;
                 var ahead = map + new Vector2(Mathf.Sin(heading), Mathf.Cos(heading)) * 2f;
@@ -2333,13 +2830,17 @@ namespace OmsiMapEditor.UI
         /// <summary>The spline nearest to a screen position within the pick radius, for clicks where no object is.</summary>
         private bool TryPickSpline(Vector2 screen, out OmsiTileSummary pickedTile, out OmsiSplineRecord pickedSpline)
         {
+            CompleteSplineCache();
             pickedTile = null;
             pickedSpline = null;
             var map = ScreenToMap(screen);
             var reach = PickRadius * metersPerPixel;
             var nearest = reach;
-            foreach (var spline in splines)
+            var window = CurrentVisibilityWindow();
+            foreach (var spline in QuerySplines(new Rect(map.x - reach, map.y - reach, reach * 2f, reach * 2f), window))
             {
+                if (!window.ContainsTile(spline.Tile.X, spline.Tile.Y))
+                    continue;
                 var bounds = spline.Bounds;
                 if (map.x < bounds.xMin - reach || map.x > bounds.xMax + reach || map.y < bounds.yMin - reach || map.y > bounds.yMax + reach)
                     continue;
@@ -2475,7 +2976,7 @@ namespace OmsiMapEditor.UI
         }
 
         /// <summary>Overhead lines as dashes of 6 pixels with gaps of 4, fences as a solid line, both 1 pixel wide.</summary>
-        private void DrawLineSplines(Painter2D painter, Rect visible, OmsiSplineLineKind kind)
+        private void DrawLineSplines(Painter2D painter, Rect visible, TileVisibilityWindow window, OmsiSplineLineKind kind)
         {
             const float dash = 6f;
             const float gap = 4f;
@@ -2486,9 +2987,9 @@ namespace OmsiMapEditor.UI
             painter.lineJoin = LineJoin.Miter;
             painter.BeginPath();
             var any = false;
-            foreach (var spline in splines)
+            foreach (var spline in QuerySplines(visible, window))
             {
-                if (spline.LineKind != kind || !spline.Bounds.Overlaps(visible))
+                if (!window.ContainsTile(spline.Tile.X, spline.Tile.Y) || spline.LineKind != kind || !Touches(spline.Bounds, visible))
                     continue;
                 any = true;
                 var last = MapToScreen(spline.Points[0]);
@@ -2527,7 +3028,7 @@ namespace OmsiMapEditor.UI
                 painter.Stroke();
         }
 
-        private void DrawObjects(MeshGenerationContext context, Painter2D painter, Rect visible)
+        private void DrawObjects(MeshGenerationContext context, Painter2D painter, Rect visible, TileVisibilityWindow window)
         {
             var half = metersPerPixel < 0.2f ? 3f : metersPerPixel < 1f ? 2f : 1.5f;
             var showHeading = metersPerPixel < 0.6f;
@@ -2554,7 +3055,7 @@ namespace OmsiMapEditor.UI
 
             foreach (var group in ObjectsByTile())
             {
-                if (!MayBeVisible(group, visible))
+                if (!MayBeVisible(group, visible, window))
                     continue;
                 for (var index = 0; index < group.Records.Length; index++)
                 {
@@ -3055,7 +3556,7 @@ namespace OmsiMapEditor.UI
                 return;
             }
 
-            var clickedTile = TileAt(ScreenToMap(position));
+            var clickedTile = VisibleTileAt(ScreenToMap(position));
             if (clickedTile != null)
                 TileClicked?.Invoke(clickedTile);
             BeginDrag(DragMode.Pan, evt.pointerId, position);
@@ -3067,7 +3568,7 @@ namespace OmsiMapEditor.UI
         {
             if (placementSnap != null)
                 map = PlacementPosition.Value;
-            var target = TileAt(map);
+            var target = TileAt(map, TileVisibilityWindow.Unlimited);
             var placement = new MapPlacement { Tile = target, KeepPlacing = keepPlacing, Snapped = placementSnap != null };
             if (target != null)
             {
@@ -3168,7 +3669,7 @@ namespace OmsiMapEditor.UI
                 BeginDrag(DragMode.Box, pointerId, position);
                 return;
             }
-            var clickedTile = ground.HasValue ? TileAt(new Vector2(ground.Value.x, ground.Value.z)) : null;
+            var clickedTile = ground.HasValue ? VisibleTileAt(new Vector2(ground.Value.x, ground.Value.z)) : null;
             if (clickedTile != null)
                 TileClicked?.Invoke(clickedTile);
         }
@@ -3183,12 +3684,13 @@ namespace OmsiMapEditor.UI
         private bool TryPick3D(MapOrbitCamera camera, Vector2 position, out OmsiTileSummary tile, out OmsiObjectRecord item,
             out Vector3 grabPoint)
         {
+            var started = PerformanceProfiler.Active.IsEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             tile = null;
             item = null;
             grabPoint = default;
             var ray = camera.RayThrough(position);
             var modelDistance = float.MaxValue;
-            if (ObjectRenderer != null && ObjectRenderer.TryPick(ray, out tile, out item, out modelDistance))
+            if (ObjectRenderer != null && ObjectRenderer.TryPick(ray, CurrentVisibilityWindow(), out tile, out item, out modelDistance))
                 grabPoint = ray.GetPoint(modelDistance);
 
             var nearest = PickRadius;
@@ -3203,6 +3705,11 @@ namespace OmsiMapEditor.UI
                 item = marker.Record;
                 grabPoint = marker.World;
             }
+            if (started != 0)
+                PerformanceProfiler.Active.RecordEvent(
+                    "Pick3D",
+                    (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency,
+                    item != null ? "object" : "miss");
             return item != null;
         }
 
@@ -3226,9 +3733,11 @@ namespace OmsiMapEditor.UI
             var origin = ray.origin;
             var direction = ray.direction;
             var watch = System.Diagnostics.Stopwatch.StartNew();
-            var ribbons = SplineRibbons();
+            var margin = SplinePickMarginMeters + PickRadius * 0.5f / camera.PixelsPerMeter(1f) * maxDistance;
+            var ribbons = RaySplineRibbons(ray, maxDistance, margin, CurrentVisibilityWindow());
             watch.Restart();
-            var hit = OmsiSplineRayPicker.Pick(ribbons, origin.x, origin.y, origin.z, direction.x, direction.y, direction.z, maxDistance,
+            var hit = OmsiSplineRayPicker.Pick(ribbons,
+                origin.x, origin.y, origin.z, direction.x, direction.y, direction.z, maxDistance,
                 SplinePickMarginMeters, PickRadius * 0.5f / camera.PixelsPerMeter(1f), out var distance);
             LastSplinePickMilliseconds = watch.Elapsed.TotalMilliseconds;
             if (!(hit?.Owner is SplinePath path))
@@ -3253,41 +3762,60 @@ namespace OmsiMapEditor.UI
         /// <summary>Milliseconds the last build of the ribbons took, once after the splines changed (diagnostics).</summary>
         public double LastRibbonBuildMilliseconds { get; private set; }
 
-        /// <summary>The ribbons of the splines that have a surface; built once after the splines change, as the profiles are read from files.</summary>
-        private List<OmsiSplineRibbon> SplineRibbons()
+        private List<OmsiSplineRibbon> RaySplineRibbons(Ray ray, float distance, float margin, TileVisibilityWindow window)
         {
-            if (splineRibbons != null)
-                return splineRibbons;
-            var buildWatch = System.Diagnostics.Stopwatch.StartNew();
-            var ribbons = new List<OmsiSplineRibbon>(splines.Count);
-            foreach (var path in splines)
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.CanvasSplineRibbons))
             {
-                if (!path.RibbonBuilt)
+                CompleteSplineCache();
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                visibleSplineRibbons.Clear();
+                var version = ++splineQueryVersion;
+                var end = ray.GetPoint(distance);
+                // Test bucket bounds before reading profiles or allocating ribbon arrays.
+                foreach (var pair in splineBuckets)
                 {
-                    path.RibbonBuilt = true;
-                    path.Ribbon = null;
-                    var extent = splineExtent(path.AssetPath ?? string.Empty);
-                    if (extent.HasValue)
+                    var rect = new Rect((float)(pair.Key.X * tileSize - originX), (float)(pair.Key.Y * tileSize - originY), (float)tileSize, (float)tileSize);
+                    var reach = margin + maximumSplineReach;
+                    if (!OmsiSplineRayPicker.SegmentTouchesRectangle(rect.xMin - reach, rect.yMin - reach, rect.xMax + reach, rect.yMax + reach,
+                        ray.origin.x, ray.origin.z, end.x, end.z))
+                        continue;
+                    foreach (var path in pair.Value.Paths)
                     {
-                        var x = new double[path.Points.Length];
-                        var y = new double[path.Points.Length];
-                        for (var index = 0; index < x.Length; index++)
-                        {
-                            x[index] = path.Points[index].x;
-                            y[index] = path.Points[index].y;
-                        }
-                        // A mirrored spline shows its cross-section turned over.
-                        var mirrored = path.Record.IsMirrored;
-                        path.Ribbon = new OmsiSplineRibbon(path, x, y, path.StartHeight, path.EndHeight, mirrored ? -extent.Value.y : extent.Value.x,
-                            mirrored ? -extent.Value.x : extent.Value.y, extent.Value.z);
+                        if (path.QueryVersion == version || !window.ContainsTile(path.Tile.X, path.Tile.Y))
+                            continue;
+                        path.QueryVersion = version;
+                        AddSplineRibbon(path, visibleSplineRibbons);
                     }
                 }
-                if (path.Ribbon != null)
-                    ribbons.Add(path.Ribbon);
+                LastRibbonBuildMilliseconds = watch.Elapsed.TotalMilliseconds;
+                return visibleSplineRibbons;
             }
-            splineRibbons = ribbons;
-            LastRibbonBuildMilliseconds = buildWatch.Elapsed.TotalMilliseconds;
-            return ribbons;
+        }
+
+        private void AddSplineRibbon(SplinePath path, List<OmsiSplineRibbon> target)
+        {
+            if (!path.RibbonBuilt)
+            {
+                path.RibbonBuilt = true;
+                path.Ribbon = null;
+                var extent = splineExtents[path.AssetPath ?? string.Empty];
+                if (extent.HasValue)
+                {
+                    var x = new double[path.Points.Length];
+                    var y = new double[path.Points.Length];
+                    for (var index = 0; index < x.Length; index++)
+                    {
+                        x[index] = path.Points[index].x;
+                        y[index] = path.Points[index].y;
+                    }
+                    // A mirrored spline shows its cross-section turned over.
+                    var mirrored = path.Record.IsMirrored;
+                    path.Ribbon = new OmsiSplineRibbon(path, x, y, path.StartHeight, path.EndHeight, mirrored ? -extent.Value.y : extent.Value.x,
+                        mirrored ? -extent.Value.x : extent.Value.y, extent.Value.z);
+                }
+            }
+            if (path.Ribbon != null)
+                target.Add(path.Ribbon);
         }
 
         /// <summary>The ground height under a world position of the map (0 without a ground).</summary>
@@ -3332,19 +3860,33 @@ namespace OmsiMapEditor.UI
         {
             if (summary == null || hasModel == null)
                 yield break;
+            var window = CurrentVisibilityWindow();
             var eye = new Vector2(camera.Position.x, camera.Position.z);
-            foreach (var tile in summary.Tiles)
+            foreach (var group in ObjectsByTile())
             {
-                foreach (var item in tile.Objects)
-                {
-                    var map = ToMap(tile, item.LocalX, item.LocalY);
-                    if ((map - eye).sqrMagnitude > MarkerReach * MarkerReach || hasModel(item.AssetPath))
-                        continue;
-                    var world = WorldPosition(tile, item);
-                    if (camera.TryProject(world, out var screen))
-                        yield return new Marker { Tile = tile, Record = item, World = world, Screen = screen };
-                }
+                if (!window.ContainsTile(group.Tile.X, group.Tile.Y))
+                    continue;
+                var closest = new Vector2(Mathf.Clamp(eye.x, group.Bounds.xMin, group.Bounds.xMax), Mathf.Clamp(eye.y, group.Bounds.yMin, group.Bounds.yMax));
+                if ((closest - eye).sqrMagnitude > MarkerReach * MarkerReach && dragMode != DragMode.Move)
+                    continue;
+                foreach (var item in group.ModelLess)
+                    if (TryGetMarker(camera, group.Tile, item, out var marker))
+                        yield return marker;
             }
+        }
+
+        private bool TryGetMarker(MapOrbitCamera camera, OmsiTileSummary tile, OmsiObjectRecord item, out Marker marker)
+        {
+            marker = default;
+            var eye = new Vector2(camera.Position.x, camera.Position.z);
+            var map = ToMap(tile, item.LocalX, item.LocalY);
+            if ((map - eye).sqrMagnitude > MarkerReach * MarkerReach || hasModel(item.AssetPath))
+                return false;
+            var world = WorldPosition(tile, item);
+            if (!camera.TryProject(world, out var screen))
+                return false;
+            marker = new Marker { Tile = tile, Record = item, World = world, Screen = screen };
+            return true;
         }
 
         /// <summary>
@@ -3369,18 +3911,22 @@ namespace OmsiMapEditor.UI
                 Mathf.Max(first.y, second.y));
             var camera = OrbitCamera();
             var result = new List<MapSelectionItem>();
+            var window = CurrentVisibilityWindow();
             foreach (var tile in summary.Tiles)
+            {
+                if (!window.ContainsTile(tile.X, tile.Y))
+                    continue;
                 foreach (var item in tile.Objects)
                     if (camera.TryProject(WorldPosition(tile, item), out var screen) && box.Contains(screen))
                         result.Add(new MapSelectionItem { Tile = tile, Record = item });
+            }
             return result;
         }
 
-        /// <summary>The 3D camera as the ground renderer places it, looking at the ground under <see cref="OrbitTarget"/>.</summary>
+        /// <summary>The 3D camera as the ground renderer places it, looking at <see cref="OrbitTarget"/> at <see cref="OrbitHeight"/>.</summary>
         private MapOrbitCamera OrbitCamera()
         {
-            var height = GroundHeight != null ? GroundHeight(OrbitTarget) : 0f;
-            return new MapOrbitCamera(new Vector3(OrbitTarget.x, height, OrbitTarget.y), OrbitYaw, OrbitPitch, OrbitDistance, layout.size);
+            return new MapOrbitCamera(new Vector3(OrbitTarget.x, OrbitHeight, OrbitTarget.y), OrbitYaw, OrbitPitch, OrbitDistance, layout.size);
         }
 
         /// <summary>Where a ray meets the ground, found by stepping between ground heights; null when it points upwards.</summary>
@@ -3867,11 +4413,13 @@ namespace OmsiMapEditor.UI
             var camera = OrbitCamera();
             DrawTileBorder3D(painter, camera);
             DrawTileAdders(painter);
-            DrawMarkers3D(painter, camera);
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.CanvasMarkers3D))
+                DrawMarkers3D(painter, camera);
             var markersDone = watch.Elapsed.TotalMilliseconds;
             pathShownCount = 0;
             pathProjectMilliseconds = 0.0;
-            DrawPaths3D(painter, camera);
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.CanvasPaths3D))
+                DrawPaths3D(painter, camera);
             var pathsDone = watch.Elapsed.TotalMilliseconds;
             Draw3DHandles(painter, camera);
 
@@ -3985,17 +4533,23 @@ namespace OmsiMapEditor.UI
         {
             if (selectedTile == null)
                 return;
-            var rect = TileRect(selectedTile);
-            const int steps = 40;
-            var corners = new[] { new Vector2(rect.xMin, rect.yMin), new Vector2(rect.xMax, rect.yMin), new Vector2(rect.xMax, rect.yMax), new Vector2(rect.xMin, rect.yMax) };
-            var points = new List<Vector3>(steps * 4 + 1);
-            for (var side = 0; side < 4; side++)
-                for (var step = 0; step < steps; step++)
-                    points.Add(OnGround(Vector2.Lerp(corners[side], corners[(side + 1) % 4], (float)step / steps), 0.3f));
-            points.Add(points[0]);
+            var groundVersion = GroundVersion != null ? GroundVersion() : 0;
+            if (borderTile != selectedTile || borderGroundVersion != groundVersion)
+            {
+                borderTile = selectedTile;
+                borderGroundVersion = groundVersion;
+                var rect = TileRect(selectedTile);
+                const int steps = 40;
+                var corners = new[] { new Vector2(rect.xMin, rect.yMin), new Vector2(rect.xMax, rect.yMin), new Vector2(rect.xMax, rect.yMax), new Vector2(rect.xMin, rect.yMax) };
+                borderPoints.Clear();
+                for (var side = 0; side < 4; side++)
+                    for (var step = 0; step < steps; step++)
+                        borderPoints.Add(OnGround(Vector2.Lerp(corners[side], corners[(side + 1) % 4], (float)step / steps), 0.3f));
+                borderPoints.Add(borderPoints[0]);
+            }
             painter.strokeColor = selectedTileColor;
             painter.lineWidth = 2f;
-            StrokeWorldLine(painter, camera, points);
+            StrokeWorldLine(painter, camera, borderPoints);
         }
 
         /// <summary>Objects without a model: a dot and a short line in their heading, light when selected.</summary>
@@ -4003,22 +4557,31 @@ namespace OmsiMapEditor.UI
         {
             painter.lineWidth = 1.5f;
             foreach (var marker in Markers(camera))
+                DrawObjectMarker3D(painter, camera, marker, selectedRecords.Contains(marker.Record));
+
+            // A selection hidden by radius still has its marker, but is not a picking candidate.
+            var window = CurrentVisibilityWindow();
+            if (hasModel != null && window.IsLimited)
+                foreach (var item in selection)
+                    if (!window.ContainsTile(item.Tile.X, item.Tile.Y) && TryGetMarker(camera, item.Tile, item.Record, out var marker))
+                        DrawObjectMarker3D(painter, camera, marker, true);
+        }
+
+        private void DrawObjectMarker3D(Painter2D painter, MapOrbitCamera camera, Marker marker, bool selected)
+        {
+            painter.strokeColor = selected ? selectedObjectColor : (Color)objectColor;
+            painter.fillColor = painter.strokeColor;
+            painter.BeginPath();
+            painter.Arc(marker.Screen, selected ? 5f : 3.5f, Angle.Degrees(0f), Angle.Degrees(360f), ArcDirection.Clockwise);
+            painter.Fill();
+            var heading = (float)(marker.Record.HeadingDegrees * Math.PI / 180.0);
+            var ahead = marker.World + new Vector3(Mathf.Sin(heading), 0f, Mathf.Cos(heading)) * 1.5f;
+            if (camera.TryProject(ahead, out var tip))
             {
-                var selected = selectedRecords.Contains(marker.Record);
-                painter.strokeColor = selected ? selectedObjectColor : (Color)objectColor;
-                painter.fillColor = painter.strokeColor;
                 painter.BeginPath();
-                painter.Arc(marker.Screen, selected ? 5f : 3.5f, Angle.Degrees(0f), Angle.Degrees(360f), ArcDirection.Clockwise);
-                painter.Fill();
-                var heading = (float)(marker.Record.HeadingDegrees * Math.PI / 180.0);
-                var ahead = marker.World + new Vector3(Mathf.Sin(heading), 0f, Mathf.Cos(heading)) * 1.5f;
-                if (camera.TryProject(ahead, out var tip))
-                {
-                    painter.BeginPath();
-                    painter.MoveTo(marker.Screen);
-                    painter.LineTo(tip);
-                    painter.Stroke();
-                }
+                painter.MoveTo(marker.Screen);
+                painter.LineTo(tip);
+                painter.Stroke();
             }
         }
 
@@ -4180,7 +4743,10 @@ namespace OmsiMapEditor.UI
             {
                 case DragMode.Orbit:
                     var turn = position - dragLastPointer;
-                    SetOrbit(OrbitYaw + turn.x * 0.3f, OrbitPitch + turn.y * 0.3f, OrbitDistance);
+                    if (FreeLookCamera)
+                        LookOrbitInPlace(OrbitYaw + turn.x * 0.3f, OrbitPitch + turn.y * 0.3f);
+                    else
+                        SetOrbit(OrbitYaw + turn.x * 0.3f, OrbitPitch + turn.y * 0.3f, OrbitDistance);
                     break;
                 case DragMode.OrbitPan:
                     // The ground follows the pointer: forward and right of the camera on the map.
@@ -4455,7 +5021,7 @@ namespace OmsiMapEditor.UI
                 }
             }
             if (hit.Tile == null)
-                hit.Tile = TileAt(map);
+                hit.Tile = VisibleTileAt(map);
             if (hit.Tile == null)
                 return null;
             var rect = TileRect(hit.Tile);
@@ -4500,13 +5066,15 @@ namespace OmsiMapEditor.UI
         /// <summary>Splines whose line touches the box between two screen points, seen from above.</summary>
         private List<KeyValuePair<OmsiTileSummary, OmsiSplineRecord>> SplinesInBox(Vector2 first, Vector2 second)
         {
+            CompleteSplineCache();
             var a = ScreenToMap(first);
             var b = ScreenToMap(second);
             var box = Rect.MinMaxRect(Mathf.Min(a.x, b.x), Mathf.Min(a.y, b.y), Mathf.Max(a.x, b.x), Mathf.Max(a.y, b.y));
             var result = new List<KeyValuePair<OmsiTileSummary, OmsiSplineRecord>>();
-            foreach (var spline in splines)
+            var window = CurrentVisibilityWindow();
+            foreach (var spline in QuerySplines(box, window))
             {
-                if (!spline.Bounds.Overlaps(box))
+                if (!window.ContainsTile(spline.Tile.X, spline.Tile.Y) || !Touches(spline.Bounds, box))
                     continue;
                 for (var index = 1; index < spline.Points.Length; index++)
                 {
@@ -4525,12 +5093,16 @@ namespace OmsiMapEditor.UI
         /// <summary>Splines whose line, projected onto the screen, touches the box between two element positions in 3D.</summary>
         private List<KeyValuePair<OmsiTileSummary, OmsiSplineRecord>> SplinesInBox3D(Vector2 first, Vector2 second)
         {
+            CompleteSplineCache();
             var box = Rect.MinMaxRect(Mathf.Min(first.x, second.x), Mathf.Min(first.y, second.y), Mathf.Max(first.x, second.x),
                 Mathf.Max(first.y, second.y));
             var camera = OrbitCamera();
             var result = new List<KeyValuePair<OmsiTileSummary, OmsiSplineRecord>>();
-            foreach (var spline in splines)
+            var window = CurrentVisibilityWindow();
+            foreach (var spline in ProjectedSplines(camera, box, window))
             {
+                if (!window.ContainsTile(spline.Tile.X, spline.Tile.Y))
+                    continue;
                 var count = spline.Points.Length;
                 Vector2? previous = null;
                 for (var index = 0; index < count; index++)
@@ -4559,10 +5131,15 @@ namespace OmsiMapEditor.UI
             var b = ScreenToMap(second);
             var box = Rect.MinMaxRect(Mathf.Min(a.x, b.x), Mathf.Min(a.y, b.y), Mathf.Max(a.x, b.x), Mathf.Max(a.y, b.y));
             var result = new List<MapSelectionItem>();
+            var window = CurrentVisibilityWindow();
             foreach (var tile in summary.Tiles)
+            {
+                if (!window.ContainsTile(tile.X, tile.Y))
+                    continue;
                 foreach (var item in tile.Objects)
                     if (box.Contains(ToMap(tile, item.LocalX, item.LocalY)))
                         result.Add(new MapSelectionItem { Tile = tile, Record = item });
+            }
             return result;
         }
 
@@ -4655,8 +5232,11 @@ namespace OmsiMapEditor.UI
             var nearest = PickRadius;
             var map = ScreenToMap(screen);
             var reach = PickRadius * metersPerPixel;
+            var window = CurrentVisibilityWindow();
             foreach (var tile in summary.Tiles)
             {
+                if (!window.ContainsTile(tile.X, tile.Y))
+                    continue;
                 foreach (var item in tile.Objects)
                 {
                     var position = ToMap(tile, item.LocalX, item.LocalY);
@@ -4679,9 +5259,10 @@ namespace OmsiMapEditor.UI
             var smallest = float.MaxValue;
             foreach (var group in ObjectsByTile())
             {
-                if (map.x < group.Bounds.xMin || map.x > group.Bounds.xMax || map.y < group.Bounds.yMin || map.y > group.Bounds.yMax)
-                    continue;
                 var tile = group.Tile;
+                if (!window.ContainsTile(tile.X, tile.Y) || map.x < group.Bounds.xMin || map.x > group.Bounds.xMax ||
+                    map.y < group.Bounds.yMin || map.y > group.Bounds.yMax)
+                    continue;
                 for (var index = 0; index < group.Records.Length; index++)
                 {
                     var footprint = group.Footprints[index];
@@ -4726,12 +5307,13 @@ namespace OmsiMapEditor.UI
             return inside;
         }
 
-        private OmsiTileSummary TileAt(Vector2 map)
+        private OmsiTileSummary VisibleTileAt(Vector2 map) => TileAt(map, CurrentVisibilityWindow());
+
+        private OmsiTileSummary TileAt(Vector2 map, TileVisibilityWindow window)
         {
-            foreach (var tile in summary.Tiles)
-                if (TileRect(tile).Contains(map))
-                    return tile;
-            return null;
+            var x = (int)Math.Floor((map.x + originX) / tileSize);
+            var y = (int)Math.Floor((map.y + originY) / tileSize);
+            return window.ContainsTile(x, y) && tileByPosition.TryGetValue((x, y), out var tile) ? tile : null;
         }
     }
 }

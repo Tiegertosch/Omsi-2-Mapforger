@@ -132,6 +132,49 @@ namespace OmsiMapEditor.OMSI
         {
             return Shown.HeightAt(x, y);
         }
+
+        /// <summary>The tiles whose shaped ground has been modified during this stroke.</summary>
+        public IReadOnlyCollection<OmsiTileSummary> ChangedTiles => Shaped.Changed;
+
+        /// <summary>The shown terrain of a tile currently held in memory by this stroke, or null if not loaded.</summary>
+        public OmsiTerrain GetShownTerrain(OmsiTileSummary tile)
+        {
+            if (tile == null || !Shown.Loaded.TryGetValue(tile, out var heights) || heights == null)
+                return null;
+            return OmsiTerrain.FromHeights(heights);
+        }
+
+        private Dictionary<long, OmsiTileSummary> splineTiles;
+        private double maxSplineLength;
+
+        /// <summary>Tiles whose splines can reach within <paramref name="within"/> metres of (x, y).</summary>
+        internal IEnumerable<OmsiTileSummary> SplineTilesNear(OmsiMapSummary summary, double x, double y, double within)
+        {
+            if (splineTiles == null)
+            {
+                splineTiles = new Dictionary<long, OmsiTileSummary>();
+                maxSplineLength = 0.0;
+                foreach (var tile in summary.Tiles)
+                {
+                    if (tile.Splines.Count == 0)
+                        continue;
+                    splineTiles[((long)tile.X << 32) ^ (tile.Y & 0xffffffffL)] = tile;
+                    for (var index = 0; index < tile.Splines.Count; index++)
+                        if (tile.Splines[index].LengthMeters > maxSplineLength)
+                            maxSplineLength = tile.Splines[index].LengthMeters;
+                }
+            }
+            var size = summary.TileSizeMeters;
+            var reach = within + maxSplineLength + 20.0;
+            var minX = (int)Math.Floor((x - reach) / size);
+            var maxX = (int)Math.Floor((x + reach) / size);
+            var minY = (int)Math.Floor((y - reach) / size);
+            var maxY = (int)Math.Floor((y + reach) / size);
+            for (var ty = minY; ty <= maxY; ty++)
+                for (var tx = minX; tx <= maxX; tx++)
+                    if (splineTiles.TryGetValue(((long)tx << 32) ^ (ty & 0xffffffffL), out var tile))
+                        yield return tile;
+        }
     }
 
     public sealed partial class OmsiMapSession
@@ -203,18 +246,24 @@ namespace OmsiMapEditor.OMSI
 
         /// <summary>
         /// The brush held over a world position for some seconds: the ground as shown changes as openMapper's brush
-        /// changes it, never rising through a road beside it, and the shaped ground beneath by as much. The shown ground
-        /// of the touched tiles is written at once, so the map can draw it; returns those tiles.
+        /// changes it, never rising through a road beside it, and the shaped ground beneath by as much. When
+        /// <paramref name="writeNow"/> is true (default), the shown ground of the touched tiles is written to the
+        /// workspace at once; pass false during interactive dragging to keep updates in memory until
+        /// <see cref="EndTerrainStroke"/>. Returns the touched tiles.
         /// </summary>
         public List<OmsiTileSummary> ApplyTerrainBrush(OmsiMapSummary summary, OmsiTerrainStroke stroke, OmsiTerrainBrushMode mode, double x, double y,
-            double radius, double strength, double seconds)
+            double radius, double strength, double seconds, bool writeNow = true)
         {
             if (summary == null)
                 throw new ArgumentNullException(nameof(summary));
             if (stroke == null)
                 throw new ArgumentNullException(nameof(stroke));
-            ShapeCatalogs();
-            var roads = OmsiTerrainBrush.RoadPointsNear(summary, shapeProfiles, x, y, radius + 15.0);
+            IList<OmsiRoadPoint> roads = null;
+            if (mode != OmsiTerrainBrushMode.Lower && mode != OmsiTerrainBrushMode.Water)
+            {
+                ShapeCatalogs();
+                roads = OmsiTerrainBrush.RoadPointsNear(stroke.SplineTilesNear(summary, x, y, radius + 15.0), summary.TileSizeMeters, shapeProfiles, x, y, radius + 15.0);
+            }
             var before = Snapshot(stroke.Shown, x, y, radius);
             OmsiTerrainBrush.Stroke(stroke.Shown, mode, x, y, radius, strength, seconds, stroke.FlattenTo, roads, stroke.WaterLevel - stroke.WaterDepth);
             if (mode == OmsiTerrainBrushMode.Water)
@@ -225,7 +274,7 @@ namespace OmsiMapEditor.OMSI
                     if (tile != null && tile.Water == null)
                         stroke.WaterTiles.Add(tile);
                 }
-            return Follow(stroke, before);
+            return Follow(stroke, before, writeNow);
         }
 
         /// <summary>
@@ -317,6 +366,17 @@ namespace OmsiMapEditor.OMSI
             return EndTerrainStroke(summary, stroke);
         }
 
+        public OmsiTerrainChange ImportGeoreferencedDem(OmsiMapSummary summary, OmsiGeoreference geo, OmsiGeoDem dem, OmsiCrsSpec crs,
+            double verticalOffset, bool relative, double? baseHeight, double smoothingMetres, bool add, out int sampledVertices, out double? measuredBase)
+        {
+            if (summary == null)
+                throw new ArgumentNullException(nameof(summary));
+            var stroke = BeginTerrainStroke(summary);
+            sampledVertices = OmsiHeightMap.ImportGeoreferenced(summary, stroke.Shaped, geo, dem, crs,
+                verticalOffset, relative, baseHeight, smoothingMetres, add, out measuredBase);
+            return EndTerrainStroke(summary, stroke);
+        }
+
         /// <summary>
         /// Terrain heights from the world laid on tiles, 61 × 61 each from the south, taking the place of the ground shaped
         /// by hand; roads fitted to the terrain are fitted in again. One step, or null when nothing changed.
@@ -336,7 +396,8 @@ namespace OmsiMapEditor.OMSI
             var stroke = BeginTerrainStroke(summary);
             var laid = new List<KeyValuePair<OmsiTileSummary, float[]>>();
             foreach (var pair in heights)
-                if (pair.Value != null && pair.Value.Length == OmsiTerrain.Resolution * OmsiTerrain.Resolution)
+                if (pair.Value != null && pair.Value.Length == OmsiTerrain.Resolution * OmsiTerrain.Resolution &&
+                    pair.Value.Any(value => !float.IsNaN(value) && !float.IsInfinity(value)))
                     laid.Add(pair);
             if (steppedEdges != null)
             {
@@ -362,7 +423,11 @@ namespace OmsiMapEditor.OMSI
             foreach (var pair in laid)
                 for (var row = 0; row < OmsiTerrain.Resolution; row++)
                     for (var column = 0; column < OmsiTerrain.Resolution; column++)
-                        stroke.Shaped.Set((long)pair.Key.X * cells + column, (long)pair.Key.Y * cells + row, pair.Value[row * OmsiTerrain.Resolution + column]);
+                    {
+                        var value = pair.Value[row * OmsiTerrain.Resolution + column];
+                        if (!float.IsNaN(value) && !float.IsInfinity(value))
+                            stroke.Shaped.Set((long)pair.Key.X * cells + column, (long)pair.Key.Y * cells + row, value);
+                    }
             // An edge that moved by less than 5 cm does not step: tiles loaded before meet the new ones.
             steppedEdges?.RemoveAll(edge =>
             {
@@ -495,9 +560,22 @@ namespace OmsiMapEditor.OMSI
         /// <summary>A tile's picture for the view: its smaller copy when it has one, else the picture; null when it has none.</summary>
         public byte[] ReadImageryForView(OmsiTileSummary tile, out OmsiImageryMeta meta, out bool sharper)
         {
-            var full = ReadImagery(tile, out meta);
-            sharper = full != null && Workspace.IsModified(ImageryViewPath(tile));
-            return sharper ? Workspace.ReadAllBytes(ImageryViewPath(tile)) : full;
+            meta = null;
+            sharper = false;
+            if (tile == null || Workspace == null)
+                return null;
+            var path = ImageryPath(tile);
+            if (!Workspace.IsModified(path))
+                return null;
+            if (Workspace.IsModified(path + ".txt"))
+                meta = OmsiImageryMeta.Parse(System.Text.Encoding.UTF8.GetString(Workspace.ReadAllBytes(path + ".txt")));
+            var viewPath = ImageryViewPath(tile);
+            if (Workspace.IsModified(viewPath))
+            {
+                sharper = true;
+                return Workspace.ReadAllBytes(viewPath);
+            }
+            return Workspace.ReadAllBytes(path);
         }
 
         /// <summary>A tile's imagery (a JPEG), or null when it has none.</summary>
@@ -832,10 +910,10 @@ namespace OmsiMapEditor.OMSI
         }
 
         /// <summary>
-        /// Gives the shaped ground the change a step made to the shown ground, sample by sample, and writes the shown ground
-        /// of the tiles the step touched; returns them.
+        /// Gives the shaped ground the change a step made to the shown ground, sample by sample, and optionally writes
+        /// the shown ground of the tiles the step touched; returns them.
         /// </summary>
-        private List<OmsiTileSummary> Follow(OmsiTerrainStroke stroke, Dictionary<KeyValuePair<long, long>, float> before)
+        private List<OmsiTileSummary> Follow(OmsiTerrainStroke stroke, Dictionary<KeyValuePair<long, long>, float> before, bool writeNow = true)
         {
             foreach (var pair in before)
             {
@@ -846,15 +924,18 @@ namespace OmsiMapEditor.OMSI
                 if (shaped.HasValue)
                     stroke.Shaped.Set(pair.Key.Key, pair.Key.Value, shaped.Value + (now.Value - pair.Value));
             }
-            var workspace = RequireWorkspace();
+            var workspace = writeNow ? RequireWorkspace() : null;
             var result = new List<OmsiTileSummary>();
             foreach (var tile in stroke.Shown.Changed)
             {
-                var path = OmsiRelativePath.Normalize(tile.FileName) + ".terrain";
-                // Noted before the write, so a write that fails half way is put back too when the stroke is not kept.
-                if (!stroke.TerrainBefore.ContainsKey(path))
-                    stroke.NoteTerrainBefore(tile, path, Existing(workspace, path));
-                workspace.Save(path, OmsiTerrain.Encode(stroke.Shown.Loaded[tile]));
+                if (writeNow)
+                {
+                    var path = OmsiRelativePath.Normalize(tile.FileName) + ".terrain";
+                    // Noted before the write, so a write that fails half way is put back too when the stroke is not kept.
+                    if (!stroke.TerrainBefore.ContainsKey(path))
+                        stroke.NoteTerrainBefore(tile, path, Existing(workspace, path));
+                    workspace.Save(path, OmsiTerrain.Encode(stroke.Shown.Loaded[tile]));
+                }
                 result.Add(tile);
             }
             stroke.Shown.Changed.Clear();

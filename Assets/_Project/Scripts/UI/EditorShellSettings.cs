@@ -1,25 +1,72 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using OmsiMapEditor.Core;
 using OmsiMapEditor.Core.Localization;
 using UnityEngine;
 using UnityEngine.UIElements;
 
 namespace OmsiMapEditor.UI
 {
-    /// <summary>
-    /// The settings dialog (File, Settings...): at first only the interface language under General (ADR 068). The languages that can
-    /// be chosen are a drop-down list, each named in its own language; a choice takes effect at once and is kept for the next start.
-    /// </summary>
+    /// <summary>Settings apply immediately and are kept for the next start.</summary>
     public sealed partial class EditorShellBootstrap
     {
         private ModalDialog settingsDialog;
+        private EditorKeybinds editorKeybinds;
+        private EditorKeybinds keybinds => editorKeybinds ?? (editorKeybinds = new EditorKeybinds());
+        private readonly Dictionary<EditorKeybindAction, Button> keybindButtons = new Dictionary<EditorKeybindAction, Button>();
+        private EditorKeybindAction? capturingKeybind;
+        private int lastKeybindCaptureFrame = -10;
         private VisualElement languageSlot;
         private DropdownField languageDropdown;
         private List<LocaleInfo> languageChoices = new List<LocaleInfo>();
         private const string HideDlcKey = "Mapforge.HideDlcObjects";
         private Toggle hideDlcToggle;
         private Label hideDlcHint;
+        private const string CameraFreeLookKey = "Mapforge.CameraFreeLook";
+        private Button cameraModeButton;
+        private Toggle freeLookCameraToggle;
+
+        private void CreateCameraModeButton()
+        {
+            if (mapCanvas == null)
+                return;
+            mapCanvas.FreeLookCamera = PlayerPrefs.GetInt(CameraFreeLookKey, 1) != 0;
+            var parent = view3DButton?.parent;
+            if (parent != null)
+            {
+                cameraModeButton = new Button(() => SetFreeLookCamera(!mapCanvas.FreeLookCamera))
+                {
+                    name = "camera-mode-button"
+                };
+                foreach (var className in view3DButton.GetClasses())
+                    cameraModeButton.AddToClassList(className);
+                parent.Insert(parent.IndexOf(view3DButton) + 1, cameraModeButton);
+            }
+            RefreshCameraModeControls();
+        }
+
+        private void SetFreeLookCamera(bool freeLook)
+        {
+            if (mapCanvas == null)
+                return;
+            mapCanvas.FreeLookCamera = freeLook;
+            PlayerPrefs.SetInt(CameraFreeLookKey, freeLook ? 1 : 0);
+            PlayerPrefs.Save();
+            RefreshCameraModeControls();
+        }
+
+        private void RefreshCameraModeControls()
+        {
+            var freeLook = mapCanvas == null || mapCanvas.FreeLookCamera;
+            freeLookCameraToggle?.SetValueWithoutNotify(freeLook);
+            if (cameraModeButton == null)
+                return;
+            cameraModeButton.style.display = mapCanvas != null && mapCanvas.ThreeDimensional ? DisplayStyle.Flex : DisplayStyle.None;
+            cameraModeButton.EnableInClassList("view-control-active", freeLook);
+            LocBindings.Text(cameraModeButton, freeLook ? "settings.camera_mode.fps" : "settings.camera_mode.orbit"); // i18n:keys
+            LocBindings.Tooltip(cameraModeButton, freeLook ? "settings.camera_mode.fps.tooltip" : "settings.camera_mode.orbit.tooltip"); // i18n:keys
+        }
 
         /// <summary>Whether the lists of objects and road types leave out what belongs to a DLC (kept under the key the object menu used).</summary>
         private bool HideDlcContent => PlayerPrefs.GetInt(HideDlcKey, 0) != 0;
@@ -29,6 +76,9 @@ namespace OmsiMapEditor.UI
         private EditorShellScale.Result? interfaceScaleResult;
         private int interfaceScaleWindowWidth;
         private DropdownField interfaceSizeDropdown;
+        private PopupField<int> visibilityRadiusDropdown;
+        private int visibilityRadiusTiles = TileVisibilitySettings.DefaultRadiusTiles;
+        private bool visibilityLimitTopDown;
 
         /// <summary>Calculates and sets the panel scale (Windows dpi, "Interface size", default factor, window limit).</summary>
         private void ApplyInterfaceScale()
@@ -92,17 +142,59 @@ namespace OmsiMapEditor.UI
                 Name = "settings-dialog",
                 TitleKey = "settings.title",
                 Width = DialogWidth.Standard,
-                Buttons = new[] { new DialogButton { TextKey = "settings.close", Role = DialogButtonRole.Primary, Name = "settings-close-button" } }
+                Buttons = new[] { new DialogButton { TextKey = "settings.close", Role = DialogButtonRole.Primary, Name = "settings-close-button", Clicked = CancelKeybindCapture } },
+                Closed = CancelKeybindCapture
             });
-            var body = settingsDialog.Body;
+            var tabs = new VisualElement { name = "settings-tabs" };
+            tabs.AddToClassList("panel-tabs");
+            settingsDialog.Body.Add(tabs);
+            var body = new VisualElement { name = "settings-general" };
+            settingsDialog.Body.Add(body);
+            var keybindView = new VisualElement { name = "settings-keybinds" };
+            settingsDialog.Body.Add(keybindView);
+            var generalTab = new Button { name = "settings-general-tab" };
+            var keybindTab = new Button { name = "settings-keybinds-tab" };
+            generalTab.AddToClassList("panel-tab");
+            keybindTab.AddToClassList("panel-tab");
+            LocBindings.Text(generalTab, "settings.section.general");
+            LocBindings.Text(keybindTab, "settings.keybinds.tab");
+            tabs.Add(generalTab);
+            tabs.Add(keybindTab);
+            void SelectTab(bool showKeybinds)
+            {
+                CancelKeybindCapture();
+                body.style.display = showKeybinds ? DisplayStyle.None : DisplayStyle.Flex;
+                keybindView.style.display = showKeybinds ? DisplayStyle.Flex : DisplayStyle.None;
+                generalTab.EnableInClassList("panel-tab-active", !showKeybinds);
+                keybindTab.EnableInClassList("panel-tab-active", showKeybinds);
+            }
+            generalTab.clicked += () => SelectTab(false);
+            keybindTab.clicked += () => SelectTab(true);
+            SetUpKeybindSettings(keybindView);
+            SelectTab(false);
+            // The shell handles Esc in the trickle phase before the dialog sees it.
+            root.RegisterCallback<KeyDownEvent>(evt => TryCaptureKeybind(evt), TrickleDown.TrickleDown);
+            root.RegisterCallback<NavigationCancelEvent>(GuardKeybindNavigation, TrickleDown.TrickleDown);
+            root.RegisterCallback<NavigationSubmitEvent>(GuardKeybindNavigation, TrickleDown.TrickleDown);
+            root.RegisterCallback<NavigationMoveEvent>(GuardKeybindNavigation, TrickleDown.TrickleDown);
             SettingsHeading(body, "settings-general-heading", "settings.section.general");
             languageSlot = SettingsDropdownRow(body, "settings-language-label", "settings.language.label", "settings-language-list");
             SettingsHint(body, "settings-language-hint", "settings.language.hint");
             SettingsDropdownRow(body, "settings-interface-size-label", "settings.interface_size.label", "settings-interface-size-list");
             SettingsHint(body, "settings-interface-size-hint", "settings.interface_size.hint");
+            freeLookCameraToggle = new Toggle { name = "settings-camera-free-look" };
+            freeLookCameraToggle.AddToClassList("form-toggle");
+            LocBindings.Text(freeLookCameraToggle, "settings.camera_free_look");
+            freeLookCameraToggle.SetValueWithoutNotify(mapCanvas == null || mapCanvas.FreeLookCamera);
+            freeLookCameraToggle.RegisterValueChangedCallback(change => SetFreeLookCamera(change.newValue));
+            body.Add(freeLookCameraToggle);
             var edgeToggle = new Toggle { name = "settings-inspector-edge" };
             edgeToggle.AddToClassList("form-toggle");
             body.Add(edgeToggle);
+            var visibilityRadiusSlot = SettingsDropdownRow(body, "settings-visibility-radius-label", "settings.visibility_radius.label", "settings-visibility-radius-list");
+            var topDownToggle = new Toggle { name = "settings-visibility-limit-2d" };
+            topDownToggle.AddToClassList("form-toggle");
+            body.Add(topDownToggle);
             SettingsHeading(body, "settings-content-heading", "settings.section.content");
             var dlcToggle = new Toggle { name = "settings-hide-dlc" };
             dlcToggle.AddToClassList("form-toggle");
@@ -139,6 +231,7 @@ namespace OmsiMapEditor.UI
             });
             SetUpInterfaceSizeSetting(root);
             SetUpInspectorEdgeSetting(root);
+            SetUpVisibilitySetting(visibilityRadiusSlot, topDownToggle);
             var menuItem = root.Q<Button>("settings-menu-item");
             var fileMenu = root.Q<VisualElement>("file-menu");
             if (menuItem != null)
@@ -150,6 +243,179 @@ namespace OmsiMapEditor.UI
 
             LocBindings.Text(menuItem, "menu.file.settings");
             LocBindings.Text(hideDlcToggle, "settings.hide_dlc");
+        }
+
+        private void SetUpKeybindSettings(VisualElement body)
+        {
+            SettingsHint(body, "settings-keybinds-hint", "settings.keybinds.hint");
+            SettingsHeading(body, "settings-camera-heading", "settings.keybinds.camera");
+            AddKeybindRow(body, EditorKeybindAction.CameraForward, "settings.keybinds.forward");
+            AddKeybindRow(body, EditorKeybindAction.CameraBackward, "settings.keybinds.backward");
+            AddKeybindRow(body, EditorKeybindAction.CameraLeft, "settings.keybinds.left");
+            AddKeybindRow(body, EditorKeybindAction.CameraRight, "settings.keybinds.right");
+            AddKeybindRow(body, EditorKeybindAction.CameraFast, "settings.keybinds.fast");
+            SettingsHeading(body, "settings-tools-heading", "settings.keybinds.tools");
+            foreach (var tool in EditorToolRules.All)
+                AddKeybindRow(body, EditorKeybinds.ToolAction(tool), ToolKeybindLabel(tool));
+            var reset = new Button(() =>
+            {
+                CancelKeybindCapture();
+                keybinds.ResetToDefaults();
+                RefreshKeybindButtons();
+            }) { name = "settings-keybinds-reset" };
+            reset.AddToClassList("map-control-button");
+            reset.AddToClassList("settings-folders-button");
+            LocBindings.Text(reset, "settings.keybinds.reset");
+            body.Add(reset);
+        }
+
+        private static string ToolKeybindLabel(EditorTool tool)
+        {
+            switch (tool)
+            {
+                case EditorTool.Drag: return "settings.keybinds.tool.drag";
+                case EditorTool.Move: return "settings.keybinds.tool.move";
+                case EditorTool.Rotate: return "settings.keybinds.tool.rotate";
+                case EditorTool.Road: return "settings.keybinds.tool.road";
+                case EditorTool.Rows: return "settings.keybinds.tool.rows";
+                case EditorTool.Terrain: return "settings.keybinds.tool.terrain";
+                case EditorTool.Markings: return "settings.keybinds.tool.markings";
+                case EditorTool.Priorities: return "settings.keybinds.tool.priorities";
+                case EditorTool.Lanes: return "settings.keybinds.tool.lanes";
+                case EditorTool.Signals: return "settings.keybinds.tool.signals";
+                case EditorTool.Line: return "settings.keybinds.tool.line";
+                default: throw new ArgumentOutOfRangeException(nameof(tool), tool, null);
+            }
+        }
+
+        private void AddKeybindRow(VisualElement body, EditorKeybindAction action, string labelKey)
+        {
+            var row = new VisualElement();
+            row.AddToClassList("dialog-row");
+            var label = LocBindings.NewLabel(labelKey); // i18n:keys
+            label.AddToClassList("dialog-row-text");
+            row.Add(label);
+            var button = new Button { name = "settings-keybind-" + action };
+            button.AddToClassList("map-control-button");
+            button.AddToClassList("settings-keybind-button");
+            button.clicked += () =>
+            {
+                capturingKeybind = action;
+                RefreshKeybindButtons();
+                button.Focus();
+            };
+            keybindButtons.Add(action, button);
+            row.Add(button);
+            body.Add(row);
+        }
+
+        private void RefreshKeybindButtons()
+        {
+            foreach (var pair in keybindButtons)
+            {
+                var capturing = capturingKeybind == pair.Key;
+                pair.Value.text = capturing ? Loc.T("settings.keybinds.capture") : EditorKeybinds.FormatKey(keybinds.GetKey(pair.Key));
+                pair.Value.EnableInClassList("settings-keybind-capturing", capturing);
+            }
+        }
+
+        private void CancelKeybindCapture()
+        {
+            capturingKeybind = null;
+            RefreshKeybindButtons();
+        }
+
+        private bool TryCaptureKeybind(KeyDownEvent evt)
+        {
+            if (!capturingKeybind.HasValue || settingsDialog == null || !settingsDialog.IsShown)
+                return false;
+            lastKeybindCaptureFrame = Time.frameCount;
+            var action = capturingKeybind.Value;
+            if (evt.keyCode == KeyCode.Escape)
+                CancelKeybindCapture();
+            else if (EditorKeybinds.CanBindKey(evt.keyCode))
+            {
+                keybinds.SetKey(action, evt.keyCode);
+                CancelKeybindCapture();
+            }
+            evt.StopImmediatePropagation();
+            return true;
+        }
+
+        private void GuardKeybindNavigation(EventBase evt)
+        {
+            var captureTakesNavigation = settingsDialog != null && settingsDialog.IsShown &&
+                (capturingKeybind.HasValue || Time.frameCount - lastKeybindCaptureFrame <= 1);
+            if (captureTakesNavigation || CameraTakesNavigation(evt))
+                evt.StopImmediatePropagation();
+        }
+
+        private void SetUpVisibilitySetting(VisualElement slot, Toggle topDownToggle)
+        {
+            visibilityRadiusTiles = TileVisibilitySettings.NormalizeRadius(
+                PlayerPrefs.GetInt(TileVisibilitySettings.RadiusKey, TileVisibilitySettings.DefaultRadiusTiles));
+            visibilityLimitTopDown = PlayerPrefs.GetInt(TileVisibilitySettings.LimitTopDownKey, 0) != 0;
+
+            visibilityRadiusDropdown = new PopupField<int>
+            {
+                choices = TileVisibilitySettings.AllowedRadii.ToList(),
+                formatListItemCallback = FormatVisibilityRadius
+            };
+            visibilityRadiusDropdown.SetValueWithoutNotify(visibilityRadiusTiles);
+            visibilityRadiusDropdown.AddToClassList("new-map-dropdown");
+            visibilityRadiusDropdown.AddToClassList("settings-dropdown");
+            RefreshVisibilityRadiusChoices();
+            visibilityRadiusDropdown.RegisterValueChangedCallback(change =>
+            {
+                if (visibilityRadiusTiles == change.newValue)
+                    return;
+                visibilityRadiusTiles = change.newValue;
+                PlayerPrefs.SetInt(TileVisibilitySettings.RadiusKey, visibilityRadiusTiles);
+                PlayerPrefs.Save();
+                ApplyVisibilityLimit();
+            });
+            slot.Add(visibilityRadiusDropdown);
+            LocBindings.Tooltip(slot.parent, "settings.visibility_radius.hint");
+
+            topDownToggle.SetValueWithoutNotify(visibilityLimitTopDown);
+            topDownToggle.RegisterValueChangedCallback(change =>
+            {
+                visibilityLimitTopDown = change.newValue;
+                PlayerPrefs.SetInt(TileVisibilitySettings.LimitTopDownKey, visibilityLimitTopDown ? 1 : 0);
+                PlayerPrefs.Save();
+                ApplyVisibilityLimit();
+            });
+            LocBindings.Text(topDownToggle, "settings.visibility_limit_2d");
+        }
+
+        private void RefreshVisibilityRadiusChoices()
+        {
+            // Assigning the formatter refreshes the displayed text without changing the selection.
+            if (visibilityRadiusDropdown != null)
+                visibilityRadiusDropdown.formatSelectedValueCallback = FormatVisibilityRadius;
+        }
+
+        private static string FormatVisibilityRadius(int radius)
+        {
+            if (radius != TileVisibilitySettings.UnlimitedRadius)
+                return radius.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+            var unlimited = Loc.T("settings.visibility_radius.unlimited");
+            // Unity interprets rich text in popup labels and treats empty or slash-ended menu items as separators.
+            if (string.IsNullOrEmpty(unlimited) || unlimited.IndexOf('<') >= 0 || unlimited.EndsWith("/", StringComparison.Ordinal))
+                return "∞";
+
+            // Unity removes duplicate menu labels even when the underlying values differ.
+            if (TileVisibilitySettings.AllowedRadii.Any(finiteRadius => finiteRadius != TileVisibilitySettings.UnlimitedRadius
+                && finiteRadius.ToString(System.Globalization.CultureInfo.InvariantCulture) == unlimited))
+                unlimited += " (∞)";
+            return unlimited;
+        }
+
+        private void ApplyVisibilityLimit()
+        {
+            mapCanvas?.SetVisibilityLimit(visibilityRadiusTiles, visibilityLimitTopDown);
+            SyncRendererVisibilityWindows();
         }
 
         private static void SettingsHeading(VisualElement body, string name, string key)
@@ -190,11 +456,13 @@ namespace OmsiMapEditor.UI
         {
             if (settingsDialog == null || languageSlot == null)
                 return;
+            CancelKeybindCapture();
             languageChoices = Loc.Manager != null
                 ? Loc.Manager.Languages.OrderBy(info => info.NativeName, StringComparer.CurrentCultureIgnoreCase).ToList()
                 : new List<LocaleInfo>();
             languageDropdown.choices = languageChoices.Select(info => info.NativeName).ToList();
             MarkLanguage();
+            RefreshVisibilityRadiusChoices();
             ShowHideDlcHint();
             contentFoldersButton?.SetEnabled(currentSummary != null); // the folders are those of the open map's installation
             settingsDialog.Show();

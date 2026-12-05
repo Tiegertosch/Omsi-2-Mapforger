@@ -138,6 +138,9 @@ namespace OmsiMapEditor.OMSI
         /// <summary>The tiles whose terrain was fitted again by the last apply, undo or redo, to draw again.</summary>
         public List<OmsiTileSummary> TerrainTiles { get; } = new List<OmsiTileSummary>();
 
+        /// <summary>True when the change adds, removes or alters a terrain-aligned road built here, so apply, undo and redo refit terrain.</summary>
+        public bool AffectsTerrain { get; internal set; }
+
         internal List<OmsiObjectChange.FileState> Files { get; } = new List<OmsiObjectChange.FileState>();
 
         /// <summary>
@@ -248,7 +251,7 @@ namespace OmsiMapEditor.OMSI
             var workspace = RequireWorkspace();
             var files = new EditedFiles(workspace);
             var config = files.Config(GlobalConfigFileName);
-            ids = ids ?? OmsiIdAllocator.ForMap(workspace, GlobalConfigFileName);
+            ids = ids ?? OmsiIdAllocator.FromSummary(summary, workspace, GlobalConfigFileName);
 
             var tiles = new List<OmsiTileSummary>();
             var pieceIds = new List<int>();
@@ -299,14 +302,21 @@ namespace OmsiMapEditor.OMSI
             var change = new OmsiSplineChange(OmsiSplineChangeKind.Creation);
             change.SplineIds.AddRange(pieceIds);
             change.Tiles.AddRange(tiles);
+            change.AffectsTerrain = alignTerrain;
+            var seedIds = new List<int>(pieceIds);
+            if (startJoin != null)
+                seedIds.Add(startJoin.Spline.Id);
+            if (endJoin != null)
+                seedIds.Add(endJoin.Spline.Id);
             files.Collect(change.Files);
-            var chains = Chains(summary);
+            var chains = ChainsFor(summary, seedIds);
             WriteFiles(change.Files, false);
             FinishSplineStep(summary, change, () =>
             {
                 RefreshSplines(summary, change);
-                KeepChains(summary, change, chains);
-                ReshapeTerrain(summary, change);
+                KeepChains(summary, change, chains, seedIds);
+                if (change.AffectsTerrain)
+                    ReshapeTerrain(summary, change);
             });
             summary.HighestBaseTileId = Math.Max(summary.HighestBaseTileId, pieceIds[pieceIds.Count - 1]);
             summary.NextIdCode = ids.NextFreeId;
@@ -329,7 +339,7 @@ namespace OmsiMapEditor.OMSI
                 throw new ArgumentNullException(nameof(spline));
 
             var workspace = RequireWorkspace();
-            references = references ?? BuildReferenceIndex();
+            references = references ?? GetReferenceIndex();
             var blockers = new List<OmsiReference>();
             var neighbourFiles = new List<string>();
             foreach (var reference in references.To(spline.Id))
@@ -359,20 +369,37 @@ namespace OmsiMapEditor.OMSI
             var change = new OmsiSplineChange(OmsiSplineChangeKind.Deletion);
             change.SplineIds.Add(spline.Id);
             change.Tiles.Add(tile);
+            var seedIds = new List<int> { spline.Id };
+            if (spline.PreviousId != 0)
+                seedIds.Add(spline.PreviousId);
+            if (spline.NextId != 0)
+                seedIds.Add(spline.NextId);
             foreach (var file in neighbourFiles)
             {
+                var updated = false;
                 foreach (var neighbour in OmsiTileRecords.Of<OmsiSplineView>(files.Tile(file)))
                 {
                     if (neighbour.Id == spline.Id)
                         continue;
                     if (neighbour.PreviousId == spline.Id)
+                    {
                         neighbour.PreviousId = 0;
+                        seedIds.Add(neighbour.Id);
+                        updated = true;
+                    }
                     if (neighbour.NextId == spline.Id)
+                    {
                         neighbour.NextId = 0;
+                        seedIds.Add(neighbour.Id);
+                        updated = true;
+                    }
                 }
-                var neighbourTile = summary.Tiles.Find(candidate => SamePath(candidate.FileName, file));
-                if (neighbourTile != null && !change.Tiles.Contains(neighbourTile))
-                    change.Tiles.Add(neighbourTile);
+                if (updated)
+                {
+                    var neighbourTile = summary.Tiles.Find(candidate => SamePath(candidate.FileName, file));
+                    if (neighbourTile != null && !change.Tiles.Contains(neighbourTile))
+                        change.Tiles.Add(neighbourTile);
+                }
             }
 
             var result = OmsiTileEditing.RemoveWithBlockers(tileFile, view, TileIndexOf(config, tilePath), config, blockers);
@@ -381,14 +408,15 @@ namespace OmsiMapEditor.OMSI
 
             // The terrain around the deleted spline returns to what the other roads leave of the original.
             var shaped = ShapesTerrain(spline);
+            change.AffectsTerrain = shaped;
             files.Collect(change.Files);
-            var chains = Chains(summary);
+            var chains = ChainsFor(summary, seedIds);
             WriteFiles(change.Files, false);
             FinishSplineStep(summary, change, () =>
             {
                 RefreshSplines(summary, change);
-                KeepChains(summary, change, chains);
-                if (shaped)
+                KeepChains(summary, change, chains, seedIds);
+                if (change.AffectsTerrain)
                     ReshapeTerrain(summary, change);
             });
             return new OmsiSplineChangeResult(change, new OmsiReference[0]);
@@ -418,7 +446,7 @@ namespace OmsiMapEditor.OMSI
                                                     "as a road built here, and the original map's roads keep their terrain.");
 
             var workspace = RequireWorkspace();
-            references = references ?? BuildReferenceIndex();
+            references = references ?? GetReferenceIndex();
             var blockers = new List<OmsiReference>();
             var neighbourFiles = new List<string>();
             foreach (var reference in references.To(spline.Id))
@@ -461,7 +489,7 @@ namespace OmsiMapEditor.OMSI
             var oldEnd = new OmsiSplineEnd(tile, spline, true).Position(size);
             var oldNext = spline.NextId;
 
-            ids = ids ?? OmsiIdAllocator.ForMap(workspace, GlobalConfigFileName);
+            ids = ids ?? OmsiIdAllocator.FromSummary(summary, workspace, GlobalConfigFileName);
             var newId = ids.Allocate();
 
             // The second part: a copy of the record, so profile, mirror and every unknown field stay, then its own values.
@@ -532,14 +560,20 @@ namespace OmsiMapEditor.OMSI
             ids.ApplyTo(config);
 
             var shaped = ShapesTerrain(spline);
+            change.AffectsTerrain = shaped;
+            var seedIds = new List<int> { spline.Id, newId };
+            if (spline.PreviousId != 0)
+                seedIds.Add(spline.PreviousId);
+            if (oldNext != 0)
+                seedIds.Add(oldNext);
             files.Collect(change.Files);
-            var chains = Chains(summary);
+            var chains = ChainsFor(summary, seedIds);
             WriteFiles(change.Files, false);
             FinishSplineStep(summary, change, () =>
             {
                 RefreshSplines(summary, change);
-                KeepChains(summary, change, chains);
-                if (shaped)
+                KeepChains(summary, change, chains, seedIds);
+                if (change.AffectsTerrain)
                     ReshapeTerrain(summary, change);
             });
             summary.HighestBaseTileId = Math.Max(summary.HighestBaseTileId, newId);
@@ -615,19 +649,22 @@ namespace OmsiMapEditor.OMSI
                 if (view.IsSplineH)
                     view.HeightDifference = geometry.LengthMeters * (geometry.GradientStartPercent + geometry.GradientEndPercent) / 200.0;
                 change.SplineIds.Add(geometry.Spline.Id);
+                if (ShapesTerrain(geometry.Spline))
+                    change.AffectsTerrain = true;
                 if (!change.Tiles.Contains(geometry.Tile))
                     change.Tiles.Add(geometry.Tile);
             }
             if (change.SplineIds.Count == 0)
                 return null;
             files.Collect(change.Files);
-            var chains = Chains(summary);
+            var chains = ChainsFor(summary, change.SplineIds);
             WriteFiles(change.Files, false);
             FinishSplineStep(summary, change, () =>
             {
                 RefreshSplines(summary, change);
-                KeepChains(summary, change, chains);
-                ReshapeTerrain(summary, change);
+                KeepChains(summary, change, chains, change.SplineIds);
+                if (change.AffectsTerrain)
+                    ReshapeTerrain(summary, change);
             });
             return change;
         }
@@ -767,14 +804,16 @@ namespace OmsiMapEditor.OMSI
             }
             if (change.SplineIds.Count == 0)
                 return null;
+            change.AffectsTerrain = true;
             files.Collect(change.Files);
-            var chains = Chains(summary);
+            var chains = ChainsFor(summary, change.SplineIds);
             WriteFiles(change.Files, false);
             FinishSplineStep(summary, change, () =>
             {
                 RefreshSplines(summary, change);
-                KeepChains(summary, change, chains);
-                ReshapeTerrain(summary, change);
+                KeepChains(summary, change, chains, change.SplineIds);
+                if (change.AffectsTerrain)
+                    ReshapeTerrain(summary, change);
             });
             return change;
         }
@@ -868,7 +907,10 @@ namespace OmsiMapEditor.OMSI
             WriteFiles(change.Files, true);
             change.IsApplied = false;
             RefreshSplines(summary, change);
-            ReshapeTerrain(summary, change);
+            if (change.AffectsTerrain)
+                ReshapeTerrain(summary, change);
+            else
+                change.TerrainTiles.Clear();
         }
 
         /// <summary>Applies undone spline changes again.</summary>
@@ -889,7 +931,10 @@ namespace OmsiMapEditor.OMSI
             ReplayFiles(change.Files, false);
             change.IsApplied = true;
             RefreshSplines(summary, change);
-            ReshapeTerrain(summary, change);
+            if (change.AffectsTerrain)
+                ReshapeTerrain(summary, change);
+            else
+                change.TerrainTiles.Clear();
         }
 
         /// <summary>True for splines built in this editor with terrain alignment; their terrain is computed here.</summary>
@@ -918,9 +963,133 @@ namespace OmsiMapEditor.OMSI
             return firstNewId.Value;
         }
 
+        private sealed class IdBoundarySnapshot
+        {
+            public bool ConfigModified;
+            public int NextIdCode;
+            public int HighestUnmodifiedId;
+            public List<string> TilesToRead;
+            public Dictionary<string, int> UnmodifiedTileMaxIds;
+            public HashSet<string> ModifiedFiles;
+        }
+
         private static int ReadFirstNewId(string rootPath, string globalConfigFileName)
         {
             return OmsiNewMap.IsMadeHere(rootPath) ? OmsiNewMap.FirstBuiltId : OmsiIdAllocator.ForMap(new OmsiFolderSource(rootPath), globalConfigFileName).NextFreeId;
+        }
+
+        private static int ReadFirstNewId(string rootPath, string globalConfigFileName, IdBoundarySnapshot snapshot)
+        {
+            if (OmsiNewMap.IsMadeHere(rootPath))
+                return OmsiNewMap.FirstBuiltId;
+
+            var source = new OmsiFolderSource(rootPath);
+            var tilesToRead = new List<string>();
+            var highestId = snapshot.HighestUnmodifiedId;
+            int nextIdCode;
+
+            if (!snapshot.ConfigModified)
+            {
+                nextIdCode = snapshot.NextIdCode;
+                if (snapshot.TilesToRead != null)
+                    tilesToRead.AddRange(snapshot.TilesToRead);
+            }
+            else
+            {
+                var tileFiles = new List<string>();
+                OmsiIdAllocator.ReadGlobalConfig(source, globalConfigFileName, out nextIdCode, tileFiles);
+                foreach (var tileFile in tileFiles)
+                {
+                    if (!OmsiIdAllocator.TryNormalizeRelativePath(tileFile, out var relative))
+                        continue;
+                    if (!snapshot.ModifiedFiles.Contains(relative) &&
+                        snapshot.UnmodifiedTileMaxIds.TryGetValue(relative, out var tileMax))
+                        highestId = Math.Max(highestId, tileMax);
+                    else
+                        tilesToRead.Add(relative);
+                }
+            }
+
+            tilesToRead.AddRange(source.EnumerateFiles("Chrono", "tile_*.map", true));
+            var readIds = new List<int>();
+            OmsiIdAllocator.AddTileIds(source, tilesToRead, readIds);
+            highestId = OmsiIdAllocator.MaxId(readIds, highestId);
+            return Math.Max(Math.Max(nextIdCode, highestId + 1), 1);
+        }
+
+        private static IdBoundarySnapshot SnapshotIdBoundary(OmsiMapWorkspace workspace, string globalConfigFileName, OmsiMapSummary summary)
+        {
+            var modified = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var file in workspace.ModifiedFiles())
+                if (OmsiIdAllocator.TryNormalizeRelativePath(file, out var relative))
+                    modified.Add(relative);
+
+            var normalizedConfig = OmsiRelativePath.Normalize(globalConfigFileName);
+            var configModified = modified.Contains(normalizedConfig);
+            if (!configModified && !HasModifiedTile(summary, modified))
+            {
+                return new IdBoundarySnapshot
+                {
+                    NextIdCode = summary.NextIdCode ?? 0,
+                    HighestUnmodifiedId = summary.HighestBaseTileId
+                };
+            }
+
+            if (!configModified)
+            {
+                var highestUnmodified = 0;
+                var tilesToRead = new List<string>();
+                var scratchIds = new List<int>();
+                foreach (var tile in summary.Tiles)
+                {
+                    if (!OmsiIdAllocator.TryNormalizeRelativePath(tile.FileName, out var relative))
+                        continue;
+                    if (!modified.Contains(relative) && tile.IsAvailable)
+                    {
+                        scratchIds.Clear();
+                        OmsiIdAllocator.AddSummaryTileIds(tile, scratchIds);
+                        highestUnmodified = OmsiIdAllocator.MaxId(scratchIds, highestUnmodified);
+                    }
+                    else
+                    {
+                        tilesToRead.Add(relative);
+                    }
+                }
+                return new IdBoundarySnapshot
+                {
+                    NextIdCode = summary.NextIdCode ?? 0,
+                    HighestUnmodifiedId = highestUnmodified,
+                    TilesToRead = tilesToRead
+                };
+            }
+
+            var unmodifiedByPath = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var ids = new List<int>();
+            foreach (var tile in summary.Tiles)
+            {
+                if (!OmsiIdAllocator.TryNormalizeRelativePath(tile.FileName, out var relative) ||
+                    modified.Contains(relative) || !tile.IsAvailable || unmodifiedByPath.ContainsKey(relative))
+                    continue;
+                ids.Clear();
+                OmsiIdAllocator.AddSummaryTileIds(tile, ids);
+                unmodifiedByPath.Add(relative, OmsiIdAllocator.MaxId(ids));
+            }
+            return new IdBoundarySnapshot
+            {
+                ConfigModified = true,
+                UnmodifiedTileMaxIds = unmodifiedByPath,
+                ModifiedFiles = modified
+            };
+        }
+
+        private static bool HasModifiedTile(OmsiMapSummary summary, HashSet<string> modifiedFiles)
+        {
+            if (modifiedFiles.Count == 0)
+                return false;
+            foreach (var tile in summary.Tiles)
+                if (OmsiIdAllocator.TryNormalizeRelativePath(tile.FileName, out var relative) && modifiedFiles.Contains(relative))
+                    return true;
+            return false;
         }
 
         private System.Threading.Tasks.Task<int> firstNewIdTask;
@@ -935,15 +1104,50 @@ namespace OmsiMapEditor.OMSI
         /// <summary>
         /// Starts reading the first ID the original map does not use on a worker thread. Without it the first spline selected in a session
         /// read every tile of the original map (about half a second on Berlin-Spandau) to tell built-here splines from original ones; the
-        /// original map never changes, so the answer can be had early. Nothing happens without a workspace or when it is known already.
+        /// original map never changes, so the answer can be had early. When <paramref name="summary"/> is given, its relevant values are
+        /// snapshotted synchronously so unmodified base tiles are reused without re-parsing or racing main-thread edits. Nothing happens
+        /// without a workspace or when it is known already.
         /// </summary>
-        public void WarmUpIdBoundary()
+        public void WarmUpIdBoundary(OmsiMapSummary summary = null)
         {
             if (firstNewId.HasValue || firstNewIdTask != null || Workspace == null)
                 return;
             var root = Workspace.RootPath;
             var name = GlobalConfigFileName;
-            firstNewIdTask = System.Threading.Tasks.Task.Run(() => ReadFirstNewId(root, name));
+            if (summary == null)
+            {
+                firstNewIdTask = System.Threading.Tasks.Task.Run(() => ReadFirstNewId(root, name));
+                return;
+            }
+
+            var snapshot = SnapshotIdBoundary(Workspace, name, summary);
+            firstNewIdTask = System.Threading.Tasks.Task.Run(() => ReadFirstNewId(root, name, snapshot));
+        }
+
+        /// <summary>
+        /// Computes and caches the first ID the original map does not use synchronously on the caller's thread. Intended for
+        /// callers already running on a worker thread (such as background map opening), so no nested background task is left
+        /// racing with the first spline edit. Nothing happens without a workspace or when the boundary is known already.
+        /// </summary>
+        public void WarmUpIdBoundarySync(OmsiMapSummary summary = null)
+        {
+            if (firstNewId.HasValue || Workspace == null)
+                return;
+            if (firstNewIdTask != null)
+            {
+                FirstNewId();
+                return;
+            }
+            var root = Workspace.RootPath;
+            var name = GlobalConfigFileName;
+            if (summary == null)
+            {
+                firstNewId = ReadFirstNewId(root, name);
+                return;
+            }
+
+            var snapshot = SnapshotIdBoundary(Workspace, name, summary);
+            firstNewId = ReadFirstNewId(root, name, snapshot);
         }
 
         /// <summary>
@@ -978,12 +1182,40 @@ namespace OmsiMapEditor.OMSI
             var written = new List<OmsiObjectChange.FileState>();
             if (summary == null)
                 return written;
+            var targets = new List<OmsiTileSummary>();
+            foreach (var centre in centres)
+                foreach (var tile in summary.Tiles)
+                    if (Math.Abs(tile.X - centre.Key) <= 1 && Math.Abs(tile.Y - centre.Value) <= 1 && tile.IsAvailable && tile.HasTerrain && !targets.Contains(tile))
+                        targets.Add(tile);
+            if (targets.Count == 0)
+                return written;
+
+            var minTileX = targets[0].X;
+            var maxTileX = targets[0].X;
+            var minTileY = targets[0].Y;
+            var maxTileY = targets[0].Y;
+            for (var index = 1; index < targets.Count; index++)
+            {
+                var target = targets[index];
+                if (target.X < minTileX)
+                    minTileX = target.X;
+                if (target.X > maxTileX)
+                    maxTileX = target.X;
+                if (target.Y < minTileY)
+                    minTileY = target.Y;
+                if (target.Y > maxTileY)
+                    maxTileY = target.Y;
+            }
+
             var workspace = RequireWorkspace();
             var size = summary.TileSizeMeters;
             var reach = TerrainShape.MaximumReachMeters + TerrainShape.ShoulderMeters + 30.0;
             var roads = new List<OmsiShapedRoad>();
             var junctions = new List<OmsiShapedJunction>();
             foreach (var tile in summary.Tiles)
+            {
+                if (tile.X < minTileX - 2 || tile.X > maxTileX + 2 || tile.Y < minTileY - 2 || tile.Y > maxTileY + 2)
+                    continue;
                 foreach (var spline in tile.Splines)
                 {
                     if (!ShapesTerrain(spline))
@@ -1002,14 +1234,9 @@ namespace OmsiMapEditor.OMSI
                                 junctions.Add(junction);
                         }
                 }
+            }
             roads.Sort((left, right) => left.Spline.Id.CompareTo(right.Spline.Id));
             junctions.Sort((left, right) => left.Object.Id.CompareTo(right.Object.Id));
-
-            var targets = new List<OmsiTileSummary>();
-            foreach (var centre in centres)
-                foreach (var tile in summary.Tiles)
-                    if (Math.Abs(tile.X - centre.Key) <= 1 && Math.Abs(tile.Y - centre.Value) <= 1 && tile.IsAvailable && tile.HasTerrain && !targets.Contains(tile))
-                        targets.Add(tile);
 
             var shapedTiles = new List<OmsiTileSummary>();
             var fitted = new List<KeyValuePair<OmsiTileSummary, byte[]>>();
@@ -1050,20 +1277,35 @@ namespace OmsiMapEditor.OMSI
         /// <summary>The spline profiles of the installation, with the connection points and outlines of its objects alongside.</summary>
         private OmsiSplineProfileCatalog ShapeCatalogs()
         {
-            if (shapeProfiles == null)
+            if (shapeProfiles == null || shapeJunctions == null || shapeOutlines == null)
             {
                 var installation = OmsiObjectOutlineCatalog.InstallationRootOfMap(Path.GetDirectoryName(Path.GetFullPath(GlobalConfigPath)));
-                shapeProfiles = new OmsiSplineProfileCatalog(installation);
-                shapeJunctions = new OmsiJunctionCatalog(installation);
-                shapeOutlines = new OmsiObjectOutlineCatalog(installation);
+                if (shapeProfiles == null)
+                    shapeProfiles = new OmsiSplineProfileCatalog(installation);
+                if (shapeJunctions == null)
+                    shapeJunctions = new OmsiJunctionCatalog(installation);
+                if (shapeOutlines == null)
+                    shapeOutlines = new OmsiObjectOutlineCatalog(installation);
             }
             return shapeProfiles;
+        }
+
+        /// <summary>Replaces the spline profile catalog with an instance shared across subsystems.</summary>
+        public void SetSharedSplineProfiles(OmsiSplineProfileCatalog catalog)
+        {
+            shapeProfiles = catalog;
         }
 
         /// <summary>Reads the spline profiles again when next needed, such as after a road type was changed (ADR 049).</summary>
         public void ForgetProfiles()
         {
-            shapeProfiles = null;
+            shapeProfiles?.Clear();
+        }
+
+        /// <summary>Invalidates one cached spline profile so it is read again when next needed.</summary>
+        public void ForgetProfile(string assetPath)
+        {
+            shapeProfiles?.Invalidate(assetPath);
         }
 
         /// <summary>
@@ -1373,18 +1615,106 @@ namespace OmsiMapEditor.OMSI
 
         private static ChainState Chains(OmsiMapSummary summary)
         {
-            var state = new ChainState();
-            if (summary == null)
-                return state;
-            var layout = new OmsiSplineAttachmentLayout(summary);
+            return ChainsFor(summary, null);
+        }
+
+        /// <summary>
+        /// Walks only the connected spline components reachable from <paramref name="seedSplineIds"/> via
+        /// <see cref="OmsiSplineRecord.PreviousId"/>, <see cref="OmsiSplineRecord.NextId"/>, and reverse-neighbour links.
+        /// </summary>
+        private static List<KeyValuePair<OmsiTileSummary, OmsiSplineRecord>> CollectAffectedChainSplines(OmsiMapSummary summary, IEnumerable<int> seedSplineIds)
+        {
+            var result = new List<KeyValuePair<OmsiTileSummary, OmsiSplineRecord>>();
+            var seen = new HashSet<int>();
+            var pending = new Queue<int>();
+            foreach (var id in seedSplineIds)
+                if (id != 0 && seen.Add(id))
+                    pending.Enqueue(id);
+            if (pending.Count == 0)
+                return result;
+
+            var byId = new Dictionary<int, KeyValuePair<OmsiTileSummary, OmsiSplineRecord>>();
+            var namedBy = new Dictionary<int, List<int>>();
             foreach (var tile in summary.Tiles)
             {
                 foreach (var spline in tile.Splines)
-                    state.Splines[spline.Id] = layout.ChainStartOf(tile, spline);
+                {
+                    byId[spline.Id] = new KeyValuePair<OmsiTileSummary, OmsiSplineRecord>(tile, spline);
+                    if (spline.PreviousId != 0)
+                    {
+                        if (!namedBy.TryGetValue(spline.PreviousId, out var list))
+                            namedBy[spline.PreviousId] = list = new List<int>();
+                        list.Add(spline.Id);
+                    }
+                    if (spline.NextId != 0)
+                    {
+                        if (!namedBy.TryGetValue(spline.NextId, out var list))
+                            namedBy[spline.NextId] = list = new List<int>();
+                        list.Add(spline.Id);
+                    }
+                }
+            }
+
+            while (pending.Count > 0)
+            {
+                var id = pending.Dequeue();
+                if (byId.TryGetValue(id, out var pair))
+                {
+                    result.Add(pair);
+                    if (pair.Value.PreviousId != 0 && seen.Add(pair.Value.PreviousId))
+                        pending.Enqueue(pair.Value.PreviousId);
+                    if (pair.Value.NextId != 0 && seen.Add(pair.Value.NextId))
+                        pending.Enqueue(pair.Value.NextId);
+                }
+                if (namedBy.TryGetValue(id, out var naming))
+                {
+                    foreach (var other in naming)
+                        if (other != 0 && seen.Add(other))
+                            pending.Enqueue(other);
+                }
+            }
+            return result;
+        }
+
+        private static ChainState ChainsFor(OmsiMapSummary summary, IEnumerable<int> seedSplineIds)
+        {
+            var state = new ChainState();
+            if (summary == null)
+                return state;
+            if (seedSplineIds == null)
+            {
+                var fullLayout = new OmsiSplineAttachmentLayout(summary);
+                foreach (var tile in summary.Tiles)
+                {
+                    foreach (var spline in tile.Splines)
+                        state.Splines[spline.Id] = fullLayout.ChainStartOf(tile, spline);
+                    foreach (var row in tile.SplineAttachments)
+                        if (row.SplineIndex >= 0 && row.SplineIndex < tile.Splines.Count)
+                            state.Rows[RowKey(tile, row)] = fullLayout.ChainOffsetOf(tile, tile.Splines[row.SplineIndex]);
+                }
+                return state;
+            }
+
+            var affected = CollectAffectedChainSplines(summary, seedSplineIds);
+            if (affected.Count == 0)
+                return state;
+            var layout = new OmsiSplineAttachmentLayout(summary);
+            var affectedTiles = new HashSet<OmsiTileSummary>();
+            var affectedIds = new HashSet<int>();
+            foreach (var pair in affected)
+            {
+                state.Splines[pair.Value.Id] = layout.ChainStartOf(pair.Key, pair.Value);
+                affectedTiles.Add(pair.Key);
+                affectedIds.Add(pair.Value.Id);
+            }
+            foreach (var tile in affectedTiles)
                 foreach (var row in tile.SplineAttachments)
                     if (row.SplineIndex >= 0 && row.SplineIndex < tile.Splines.Count)
-                        state.Rows[RowKey(tile, row)] = layout.ChainOffsetOf(tile, tile.Splines[row.SplineIndex]);
-            }
+                    {
+                        var anchor = tile.Splines[row.SplineIndex];
+                        if (affectedIds.Contains(anchor.Id))
+                            state.Rows[RowKey(tile, row)] = layout.ChainOffsetOf(tile, anchor);
+                    }
             return state;
         }
 
@@ -1396,10 +1726,29 @@ namespace OmsiMapEditor.OMSI
         /// cutting it, the row's start distance moves by as much and its objects stay where they stood. All of it joins
         /// the same change.
         /// </summary>
-        private void KeepChains(OmsiMapSummary summary, OmsiSplineChange change, ChainState before)
+        private void KeepChains(OmsiMapSummary summary, OmsiSplineChange change, ChainState before, IEnumerable<int> seedSplineIds = null)
         {
             if (summary == null)
                 return;
+            List<KeyValuePair<OmsiTileSummary, OmsiSplineRecord>> affected = null;
+            HashSet<OmsiTileSummary> affectedTiles = null;
+            if (seedSplineIds != null)
+            {
+                var combinedSeeds = new HashSet<int>();
+                foreach (var id in seedSplineIds)
+                    if (id != 0)
+                        combinedSeeds.Add(id);
+                foreach (var id in before.Splines.Keys)
+                    if (id != 0)
+                        combinedSeeds.Add(id);
+                affected = CollectAffectedChainSplines(summary, combinedSeeds);
+                if (affected.Count == 0)
+                    return;
+                affectedTiles = new HashSet<OmsiTileSummary>();
+                foreach (var pair in affected)
+                    affectedTiles.Add(pair.Key);
+            }
+
             var layout = new OmsiSplineAttachmentLayout(summary);
             var workspace = RequireWorkspace();
             var edited = new Dictionary<string, OmsiRecordFile>(StringComparer.OrdinalIgnoreCase);
@@ -1417,9 +1766,12 @@ namespace OmsiMapEditor.OMSI
             }
 
             var written = new Dictionary<OmsiSplineRecord, double>();
-            foreach (var tile in summary.Tiles)
-                foreach (var spline in tile.Splines)
+            if (affected != null)
+            {
+                foreach (var pair in affected)
                 {
+                    var tile = pair.Key;
+                    var spline = pair.Value;
                     if (!spline.ChainOffset.HasValue)
                         continue;
                     var now = layout.ChainStartOf(tile, spline);
@@ -1430,8 +1782,26 @@ namespace OmsiMapEditor.OMSI
                             view.ChainOffset = now;
                     written[spline] = now;
                 }
+            }
+            else
+            {
+                foreach (var tile in summary.Tiles)
+                    foreach (var spline in tile.Splines)
+                    {
+                        if (!spline.ChainOffset.HasValue)
+                            continue;
+                        var now = layout.ChainStartOf(tile, spline);
+                        if (before.Splines.TryGetValue(spline.Id, out var was) && Math.Abs(was - now) < 1e-4 || Math.Abs(spline.ChainOffset.Value - now) < 1e-4)
+                            continue;
+                        foreach (var view in OmsiTileRecords.Of<OmsiSplineView>(Edit(tile)))
+                            if (view.Id == spline.Id)
+                                view.ChainOffset = now;
+                        written[spline] = now;
+                    }
+            }
 
-            foreach (var tile in summary.Tiles)
+            IEnumerable<OmsiTileSummary> rowTiles = affectedTiles != null ? (IEnumerable<OmsiTileSummary>)affectedTiles : summary.Tiles;
+            foreach (var tile in rowTiles)
                 foreach (var row in tile.SplineAttachments)
                 {
                     if (row.SplineIndex < 0 || row.SplineIndex >= tile.Splines.Count || !before.Rows.TryGetValue(RowKey(tile, row), out var was))

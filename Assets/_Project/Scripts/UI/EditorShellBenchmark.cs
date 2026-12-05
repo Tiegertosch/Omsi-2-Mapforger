@@ -82,6 +82,7 @@ namespace OmsiMapEditor.UI
                      benchmarkFrames.FindAll(frame => frame > 100.0).Count + " over 100 ms, " + benchmarkFrames.FindAll(frame => frame > 1000.0).Count + " over 1 s");
                 benchmarkFrames = null;
             }
+            groundRenderer?.FlushPendingUpdates();
             for (var frame = 0; frame < 10; frame++)
                 yield return null;
             Line(BenchmarkMemory());
@@ -126,7 +127,7 @@ namespace OmsiMapEditor.UI
             {
                 var target = mapCanvas.OrbitTarget;
                 var size = mapCanvas.layout.size;
-                var orbit = new MapOrbitCamera(new Vector3(target.x, groundRenderer.HeightAt(target), target.y), mapCanvas.OrbitYaw, mapCanvas.OrbitPitch,
+                var orbit = new MapOrbitCamera(new Vector3(target.x, mapCanvas.OrbitHeight, target.y), mapCanvas.OrbitYaw, mapCanvas.OrbitPitch,
                     mapCanvas.OrbitDistance, size);
                 var picks = new List<double>();
                 var hits = 0;
@@ -160,6 +161,7 @@ namespace OmsiMapEditor.UI
                     yield return null;
                     yield return null;
                     after.Frames.Add(Time.unscaledDeltaTime * 1000.0);
+                    groundRenderer?.FlushPendingUpdates();
                     for (var frame = 0; frame < 5; frame++)
                         yield return null;
                 }

@@ -121,10 +121,12 @@ namespace OmsiMapEditor.UI
                 return null;
             try
             {
-                var path = OmsiRelativePath.Resolve(installation, relativePath);
+                var path = OmsiRelativePath.ResolveExistingFile(installation, relativePath);
+                if (path == null)
+                    return null;
                 if (groundThumbnails.TryGetValue(path, out var kept) && kept != null)
                     return kept;
-                if (!File.Exists(path) || !OmsiImageReader.TryDecode(File.ReadAllBytes(path), out var image) || image.Width < 1 || image.Height < 1)
+                if (!OmsiImageReader.TryDecode(File.ReadAllBytes(path), out var image) || image.Width < 1 || image.Height < 1)
                     return null;
                 var size = GroundThumbnailSize;
                 var pixels = new Color32[size * size];
@@ -198,7 +200,7 @@ namespace OmsiMapEditor.UI
                 {
                     X = roadPointer.Value.X, Y = roadPointer.Value.Y, Radius = terrainOptions.Radius, Hardness = terrainOptions.Paint.Hardness,
                     Strength = terrainOptions.Strength
-                });
+                }, writeNow: false);
             }
             catch (Exception exception) when (exception is InvalidOperationException || exception is IOException || exception is InvalidDataException)
             {
@@ -207,8 +209,14 @@ namespace OmsiMapEditor.UI
                 ReleasePaint();
                 return;
             }
-            if (touched.Count > 0)
-                groundRenderer?.RefreshMasks(touched);
+            if (touched.Count > 0 && groundRenderer != null)
+            {
+                for (var index = 0; index < touched.Count; index++)
+                {
+                    var tile = touched[index];
+                    groundRenderer.ApplyLiveMasks(tile, paintStroke.GetTileMasks(tile));
+                }
+            }
         }
 
         /// <summary>The button let go: the stroke is kept as one step.</summary>
@@ -283,7 +291,10 @@ namespace OmsiMapEditor.UI
             if (groundRenderer == null || mapCanvas == null || currentSummary == null)
                 return;
             var installationRoot = OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath);
-            groundRenderer.Load(currentSummary, session.Source, Path.GetFileName(session.GlobalConfigPath), installationRoot, mapCanvas.OriginX, mapCanvas.OriginY);
+            var sharedProfiles = RoadProfiles();
+            session?.SetSharedSplineProfiles(sharedProfiles);
+            groundRenderer.Load(currentSummary, session.Source, Path.GetFileName(session.GlobalConfigPath), installationRoot,
+                mapCanvas.OriginX, mapCanvas.OriginY, sharedProfiles);
             groundRenderer.RefreshWater(currentSummary);
         }
 

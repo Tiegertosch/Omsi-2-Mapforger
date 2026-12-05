@@ -120,6 +120,7 @@ namespace OmsiMapEditor.OMSI
     /// </summary>
     public sealed class OmsiTerrainHoleCatalog
     {
+        private readonly object gate = new object();
         private readonly string installationRoot;
         private readonly Dictionary<string, float[]> objectHoles = new Dictionary<string, float[]>(StringComparer.OrdinalIgnoreCase);
 
@@ -132,24 +133,28 @@ namespace OmsiMapEditor.OMSI
 
         /// <summary>
         /// The triangles of an object's terrain holes in its frame (x right, y up, z forward), three coordinates per
-        /// corner, or null when the object has none or its file cannot be read.
+        /// corner, or null when the object has none or its file cannot be read. Thread-safe.
         /// </summary>
         public float[] ObjectHole(string assetPath)
         {
             if (string.IsNullOrWhiteSpace(assetPath))
                 return null;
-            if (objectHoles.TryGetValue(assetPath, out var cached))
-                return cached;
+            lock (gate)
+                if (objectHoles.TryGetValue(assetPath, out var cached))
+                    return cached;
+
             float[] result = null;
+            List<string> localProblems = null;
             try
             {
-                var scoPath = OmsiRelativePath.Resolve(installationRoot, assetPath);
-                if (File.Exists(scoPath))
+                var scoPath = OmsiRelativePath.ResolveExistingFile(installationRoot, assetPath);
+                if (scoPath != null)
                 {
                     var sceneryObject = OmsiSceneryObject.Parse(File.ReadAllBytes(scoPath));
+                    var objectFolder = Path.GetDirectoryName(Path.GetRelativePath(installationRoot, scoPath)) ?? string.Empty;
                     var corners = new List<float>();
                     foreach (var meshName in sceneryObject.TerrainHoleMeshes)
-                        AddMesh(corners, Path.Combine(Path.GetDirectoryName(assetPath) ?? string.Empty, "model", meshName), assetPath);
+                        AddMesh(corners, Path.Combine(objectFolder, "model", meshName), assetPath, ref localProblems);
                     if (corners.Count > 0)
                         result = corners.ToArray();
                 }
@@ -157,18 +162,27 @@ namespace OmsiMapEditor.OMSI
             catch (Exception exception) when (exception is IOException || exception is InvalidDataException ||
                                               exception is UnauthorizedAccessException || exception is ArgumentException)
             {
-                Problems.Add(assetPath + ": " + exception.Message);
+                localProblems = localProblems ?? new List<string>();
+                localProblems.Add(assetPath + ": " + exception.Message);
             }
-            objectHoles[assetPath] = result;
-            return result;
+            lock (gate)
+            {
+                if (objectHoles.TryGetValue(assetPath, out var existing))
+                    return existing;
+                if (localProblems != null)
+                    Problems.AddRange(localProblems);
+                objectHoles[assetPath] = result;
+                return result;
+            }
         }
 
-        private void AddMesh(List<float> corners, string meshPath, string assetPath)
+        private void AddMesh(List<float> corners, string meshPath, string assetPath, ref List<string> problems)
         {
-            var fullPath = OmsiRelativePath.Resolve(installationRoot, meshPath);
-            if (!File.Exists(fullPath))
+            var fullPath = OmsiRelativePath.ResolveExistingFile(installationRoot, meshPath);
+            if (fullPath == null)
             {
-                Problems.Add("Terrain hole " + meshPath + " not found (" + assetPath + ")");
+                problems = problems ?? new List<string>();
+                problems.Add("Terrain hole " + meshPath + " not found (" + assetPath + ")");
                 return;
             }
             var bytes = File.ReadAllBytes(fullPath);
@@ -239,6 +253,50 @@ namespace OmsiMapEditor.OMSI
                         tileSize);
             }
             return masks;
+        }
+
+        /// <summary>
+        /// Draws the terrain holes for only <paramref name="targetTiles"/>, considering placements and splines in each
+        /// target tile's 3×3 neighborhood so masks match a full <see cref="Build"/> byte-for-byte on the target tiles.
+        /// </summary>
+        public Dictionary<long, OmsiTerrainHoleMask> BuildForTiles(IEnumerable<OmsiHolePlacement> placements,
+            IEnumerable<KeyValuePair<long, OmsiSplineRecord>> splines, OmsiSplineProfileCatalog profiles, ISet<long> targetTiles,
+            double tileSize)
+        {
+            if (targetTiles == null || targetTiles.Count == 0)
+                return new Dictionary<long, OmsiTerrainHoleMask>();
+
+            var neighborhood = new HashSet<long>();
+            foreach (var key in targetTiles)
+            {
+                var tileX = (int)(key >> 32);
+                var tileY = (int)(uint)key;
+                for (var dx = -1; dx <= 1; dx++)
+                    for (var dy = -1; dy <= 1; dy++)
+                        neighborhood.Add(TileKey(tileX + dx, tileY + dy));
+            }
+
+            var filteredPlacements = new List<OmsiHolePlacement>();
+            if (placements != null)
+            {
+                foreach (var placement in placements)
+                {
+                    if (neighborhood.Contains(TileKey(placement.TileX, placement.TileY)))
+                        filteredPlacements.Add(placement);
+                }
+            }
+
+            var filteredSplines = new List<KeyValuePair<long, OmsiSplineRecord>>();
+            if (splines != null)
+            {
+                foreach (var pair in splines)
+                {
+                    if (neighborhood.Contains(pair.Key))
+                        filteredSplines.Add(pair);
+                }
+            }
+
+            return Build(filteredPlacements, filteredSplines, profiles, targetTiles, tileSize);
         }
 
         private static void AddSplineTriangles(Dictionary<long, OmsiTerrainHoleMask> masks, long tileKey, OmsiSurfaceMesh mesh, ISet<long> availableTiles,

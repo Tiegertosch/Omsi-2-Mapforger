@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
+using OmsiMapEditor.Core;
 using OmsiMapEditor.Core.Localization;
 using OmsiMapEditor.OMSI;
 using UnityEngine;
@@ -41,7 +42,7 @@ namespace OmsiMapEditor.UI
                 ? OmsiMapSession.OpenReadOnly(globalConfigPath)
                 : OmsiMapSession.OpenProject(globalConfigPath, projectFilePath);
             var summary = session.Read();
-            session.WarmUpIdBoundary();
+            session.WarmUpIdBoundarySync(summary);
             return new MapReading
             {
                 Session = session,
@@ -53,17 +54,23 @@ namespace OmsiMapEditor.UI
 
         /// <summary>
         /// Reads a map on a worker thread and shows it when it is read, then calls <paramref name="opened"/>. A map opened
-        /// meanwhile replaces this one; when reading fails, the status shows <paramref name="failure"/> and the reason.
+        /// meanwhile replaces this one; when reading fails, <paramref name="failed"/> runs if given, else the status shows
+        /// <paramref name="failure"/> and the reason.
         /// </summary>
         /// <param name="projectFilePath">The project whose workspace is used; null opens the map read-only.</param>
-        private void OpenMapInBackground(string globalConfigPath, string projectName, string projectFilePath, string failure, Action opened)
+        private void OpenMapInBackground(string globalConfigPath, string projectName, string projectFilePath, string failure, Action opened,
+            bool keepView = false, Action<Exception> failed = null, bool promptSignal = true)
         {
             // Another map replaces the one the signals window works on: asked before the map is read, so Keep editing leaves everything as it is.
-            if (!SignalToolMayYield(SignalExitKind.ViewChange, () => OpenMapInBackground(globalConfigPath, projectName, projectFilePath, failure, opened)))
+            if (promptSignal && !SignalToolMayYield(SignalExitKind.ViewChange, () => OpenMapInBackground(globalConfigPath, projectName, projectFilePath, failure, opened, keepView, failed, promptSignal)))
                 return;
+            // A terrain or paint stroke still held is finished before the map is read, so the reading sees what it wrote.
+            if (session != null && currentSummary != null && activeTool == EditorTool.Terrain)
+                ReleaseTerrain();
             // Label lines typed in the open map are written before the new map is read (the same workspace may be opened again).
             FlushLabelEdits();
             var generation = ++mapOpeningGeneration;
+            var started = PerformanceProfiler.Active.IsEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             var task = Task.Run(() => ReadMap(globalConfigPath, projectFilePath));
             mapOpening = task;
             welcomeScreen?.SetEnabled(false);
@@ -74,10 +81,20 @@ namespace OmsiMapEditor.UI
                 ? Path.GetFileName(Path.GetDirectoryName(Path.GetFullPath(globalConfigPath)))
                 : projectName;
             SetStatusT("map.status.opening", ("name", name));
-            StartCoroutine(FinishOpening(task, generation, projectName, failure, opened));
+            StartCoroutine(FinishOpening(task, generation, projectName, name, started, failure, opened, keepView, failed));
         }
 
-        private IEnumerator FinishOpening(Task<MapReading> task, int generation, string projectName, string failure, Action opened)
+        /// <summary>Reads the open map again on a worker thread through the same session, keeping the view.</summary>
+        private void ReloadMapInBackground(Action afterReload = null, Action<Exception> failed = null, bool discardLabelEdits = false)
+        {
+            if (session == null)
+                return;
+            if (discardLabelEdits)
+                FlushLabelEdits(true);
+            OpenMapInBackground(session.GlobalConfigPath, currentProjectName, session.ProjectFilePath, string.Empty, afterReload, keepView: true, failed: failed, promptSignal: false);
+        }
+
+        private IEnumerator FinishOpening(Task<MapReading> task, int generation, string projectName, string displayName, long started, string failure, Action opened, bool keepView, Action<Exception> failed)
         {
             while (!task.IsCompleted)
                 yield return null;
@@ -92,12 +109,23 @@ namespace OmsiMapEditor.UI
                 // The map that stays is editable again.
                 RenderInspector();
                 UpdateToolbar();
-                SetStatus(failure + exception?.Message);
+                if (failed != null)
+                    failed(exception);
+                else
+                    SetStatus(failure + exception?.Message);
                 yield break;
             }
             try
             {
-                ShowMap(task.Result, projectName, false);
+                ShowMap(task.Result, projectName, keepView);
+                if (started != 0)
+                {
+                    var elapsedMs = (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                    var detail = currentSummary != null
+                        ? displayName + " (" + currentSummary.Tiles.Count + " tiles)"
+                        : displayName;
+                    PerformanceProfiler.Active.RecordEvent("OpenMap", elapsedMs, detail);
+                }
                 opened?.Invoke();
             }
             catch (Exception exception)
@@ -105,7 +133,10 @@ namespace OmsiMapEditor.UI
                 Debug.LogException(exception);
                 RenderInspector();
                 UpdateToolbar();
-                SetStatus(failure + exception.Message);
+                if (failed != null)
+                    failed(exception);
+                else
+                    SetStatus(failure + exception.Message);
             }
         }
     }

@@ -346,13 +346,38 @@ namespace OmsiMapEditor.Tests
             // Only the first level; the red lamp is off by default.
             Assert.AreEqual(4, shop.VertexCount);
             Assert.AreEqual(2, shop.Materials.Count);
-            Assert.AreEqual(Path.Combine(@"Sceneryobjects\Test", "texture", "wall.bmp"), shop.Materials[0].TexturePath);
-            Assert.AreEqual(Path.Combine(@"Sceneryobjects\Test", "texture", "glass.dds"), shop.Materials[1].TexturePath);
+            Assert.AreEqual(Path.Combine("Sceneryobjects", "Test", "texture", "wall.bmp"), shop.Materials[0].TexturePath);
+            Assert.AreEqual(Path.Combine("Sceneryobjects", "Test", "texture", "glass.dds"), shop.Materials[1].TexturePath);
             Assert.AreEqual(0, shop.Materials[0].AlphaMode);
             Assert.AreEqual(1, shop.Materials[1].AlphaMode);
             Assert.AreEqual(0.5f, shop.Materials[0].Red);
             CollectionAssert.AreEqual(new[] { 1, 3, 2 }, shop.Triangles[1]);
             CollectionAssert.IsEmpty(catalog.Problems);
+        }
+
+        [Test]
+        public void LoadsWindowsObjectMeshAndTexturePathsWithDifferentCasing()
+        {
+            Directory.CreateDirectory(Model("Detail"));
+            File.WriteAllBytes(Path.Combine(Model("Detail"), "House.O3D"),
+                O3d(1, 0, null, new[] { V(0, 0, 0), V(2, 0, 0), V(0, 0, 2) }, new[] { 0, 1, 2 }, materialTextures: new[] { @"wall\Brick.bmp" }));
+            var textureFolder = Path.Combine(installation, "Sceneryobjects", "Test", "texture", "wall");
+            Directory.CreateDirectory(textureFolder);
+            File.WriteAllBytes(Path.Combine(textureFolder, "Brick.bmp"), new byte[] { 1 });
+            File.WriteAllBytes(Path.Combine(textureFolder, "Brick.DDS"), new byte[] { 2 });
+            WriteSco("House.SCO", "[mesh]", @"detail\house.o3d");
+            const string assetPath = @"sceneryobjects\TEST\house.sco";
+
+            var models = new OmsiObjectModelCatalog(installation);
+            var model = models.Get(assetPath);
+            var outline = new OmsiObjectOutlineCatalog(installation).Get(assetPath);
+
+            Assert.IsNotNull(model, string.Join("; ", models.Problems));
+            Assert.AreEqual(3, model.VertexCount);
+            Assert.IsTrue(File.Exists(Path.Combine(installation, model.Materials.Single().TexturePath)));
+            Assert.AreEqual(".dds", Path.GetExtension(model.Materials.Single().TexturePath).ToLowerInvariant());
+            Assert.AreEqual(OmsiOutlineSource.Mesh, outline.Source, outline.Problem);
+            CollectionAssert.IsEmpty(models.Problems);
         }
 
         [Test]
@@ -419,8 +444,9 @@ namespace OmsiMapEditor.Tests
             Assert.AreEqual(32, full.LevelSize(0));
             Assert.AreEqual(1, reduced.LevelCount);
             Assert.AreEqual(4, reduced.Width);
-            Assert.AreEqual(128 + 32, reduced.LevelOffset(0));
+            Assert.AreEqual(0, reduced.LevelOffset(0));
             Assert.AreEqual(8, reduced.LevelSize(0));
+            Assert.AreEqual(8, reduced.Data.Length);
             Assert.AreEqual(7, reduced.Data[reduced.LevelOffset(0)]);
             var image = new OmsiImage(2, 2, 1, new byte[] { 0, 10, 20, 30 }).Reduce(1);
             Assert.AreEqual(1, image.Width);

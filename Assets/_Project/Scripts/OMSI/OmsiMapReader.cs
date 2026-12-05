@@ -21,14 +21,19 @@ namespace OmsiMapEditor.OMSI
 
         public static OmsiMapSummary Read(string globalConfigPath)
         {
+            var configPath = ResolveGlobalConfig(globalConfigPath);
+            return Read(new OmsiFolderSource(Path.GetDirectoryName(configPath)), Path.GetFileName(configPath));
+        }
+
+        internal static string ResolveGlobalConfig(string globalConfigPath)
+        {
             if (string.IsNullOrWhiteSpace(globalConfigPath))
                 throw new ArgumentException("Select an OMSI global.cfg file.", nameof(globalConfigPath));
 
             var fullConfigPath = Path.GetFullPath(globalConfigPath);
-            if (!File.Exists(fullConfigPath))
-                throw new FileNotFoundException("The selected global.cfg file does not exist.", fullConfigPath);
-
-            return Read(new OmsiFolderSource(Path.GetDirectoryName(fullConfigPath)), Path.GetFileName(fullConfigPath));
+            var name = Path.GetFileName(fullConfigPath);
+            var configPath = string.IsNullOrEmpty(name) ? null : OmsiRelativePath.ResolveExistingFile(Path.GetDirectoryName(fullConfigPath), name);
+            return configPath ?? throw new FileNotFoundException("The selected global.cfg file is missing or ambiguous.", fullConfigPath);
         }
 
         /// <summary>
@@ -47,7 +52,8 @@ namespace OmsiMapEditor.OMSI
             var summary = new OmsiMapSummary
             {
                 RootPath = source.RootPath,
-                GlobalConfigPath = OmsiRelativePath.Resolve(source.RootPath, globalConfigRelativePath),
+                GlobalConfigPath = OmsiRelativePath.ResolveExistingFile(source.RootPath, globalConfigRelativePath) ??
+                                   OmsiRelativePath.Resolve(source.RootPath, globalConfigRelativePath),
                 Name = FirstValue(sections, "name"),
                 FriendlyName = FirstValue(sections, "friendlyname"),
                 Description = SectionText(sections, "description")

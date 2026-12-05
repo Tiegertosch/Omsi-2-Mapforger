@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using OmsiMapEditor.Core;
 using OmsiMapEditor.OMSI;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -79,13 +80,14 @@ namespace OmsiMapEditor.UI
             spline = null;
             if (summary == null)
                 return false;
+            CompleteSplineCache();
             var map = new Vector2((float)(x - originX), (float)(y - originY));
             var reach = ThreeDimensional ? Mathf.Max(2.5f, OrbitDistance * 0.02f) : Mathf.Max(2.5f, PickRadius * 1.75f * metersPerPixel);
             var nearestAccepted = reach;
             var nearestAny = reach;
             OmsiTileSummary anyTile = null;
             OmsiSplineRecord anySpline = null;
-            foreach (var path in splines)
+            foreach (var path in QuerySplines(new Rect(map.x - reach, map.y - reach, reach * 2f, reach * 2f), CurrentVisibilityWindow()))
             {
                 var bounds = path.Bounds;
                 if (map.x < bounds.xMin - reach || map.x > bounds.xMax + reach || map.y < bounds.yMin - reach || map.y > bounds.yMax + reach)
@@ -119,12 +121,12 @@ namespace OmsiMapEditor.UI
         /// <summary>Marks road pieces in the accent colour, such as the one a sign would go on; null or none clears it.</summary>
         public void SetTrafficHighlight(IEnumerable<OmsiSplineRecord> pieces)
         {
+            CompleteSplineCache();
             trafficHighlight.Clear();
             if (pieces != null)
                 foreach (var piece in pieces)
                 {
-                    var path = splines.Find(candidate => ReferenceEquals(candidate.Record, piece));
-                    if (path != null)
+                    if (splineByRecord.TryGetValue(piece, out var path))
                         trafficHighlight.Add(path.Points);
                 }
             MarkDirtyRepaint();
@@ -163,7 +165,7 @@ namespace OmsiMapEditor.UI
         /// The speed limit and the overtaking ban of the road pieces as small round signs on them. Pieces out of view are skipped by their
         /// bounds and a sign that would lie on one already written is left out, so it stays cheap on a large map.
         /// </summary>
-        private void DrawTrafficLabels(Painter2D painter, Rect visible, MapOrbitCamera? camera = null)
+        private void DrawTrafficLabels(Painter2D painter, Rect visible, TileVisibilityWindow window, MapOrbitCamera? camera = null)
         {
             if (!showTrafficLabels)
                 return;
@@ -173,10 +175,11 @@ namespace OmsiMapEditor.UI
             var screen = new Rect(-20f, -20f, layout.width + 40f, layout.height + 40f);
             var written = trafficLabelAreas;
             written.Clear();
-            foreach (var path in splines)
+            foreach (var path in QuerySplines(visible, window, true))
             {
                 var rules = path.Record.Rules;
-                if (rules.Count == 0 || !path.Bounds.Overlaps(visible))
+                if (rules.Count == 0 || !window.ContainsTile(path.Tile.X, path.Tile.Y) || !Touches(path.Bounds, visible) ||
+                    !IsPointInVisibility(path.TrafficLabelPoint, window))
                     continue;
                 if (TrafficLabelFilter != null && !TrafficLabelFilter(path.Record))
                     continue;
@@ -222,8 +225,14 @@ namespace OmsiMapEditor.UI
         /// <summary>In the 3D view the signs of the pieces around the camera's centre show as from above at the same height.</summary>
         private void DrawTrafficLabels3D(Painter2D painter, MapOrbitCamera camera)
         {
-            var reach = OrbitDistance * 2f;
-            DrawTrafficLabels(painter, new Rect(OrbitTarget.x - reach, OrbitTarget.y - reach, reach * 2f, reach * 2f), camera);
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.CanvasTraffic3D))
+            {
+                var reach = OrbitDistance * 2f;
+                var area = new Rect(OrbitTarget.x - reach, OrbitTarget.y - reach, reach * 2f, reach * 2f);
+                var window = CurrentVisibilityWindow();
+                if (TryClipRectToVisibility(area, window, out var visible))
+                    DrawTrafficLabels(painter, visible, window, camera);
+            }
         }
     }
 }

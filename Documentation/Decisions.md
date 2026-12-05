@@ -2396,3 +2396,95 @@ M7 abgeschlossen (22. November 2026): Schritte 0–7 vom Projektinhaber getestet
 - **Heute:** MapWorks liest und schreibt die Dateien nicht, erhält sie aber. Der Export kopiert den ganzen Kartenordner, die Arbeitskopie überlagert nur geänderte Dateien, `transport/` bleibt byte-gleich. Lücke, bewusst offen: Das Löschen eines Weichen- oder Signalobjekts prüft keine Verweise aus `transport/*.cfg`.
 - **Wieder öffnen**, sobald Karten die Dateien nutzen oder ein Kartenbauer sie anfragt. Dann in dieser Reihenfolge: (A) verlustfrei lesen (unbekannte Zeilen bleiben), Kartenprüfung P9 (`object` ohne Weichen- oder Signalobjekt auf der Karte, `locked_by` und `block` ohne Ziel, `diverging_path` über der Pfadzahl, fehlendes `modes`), die Werte der gewählten Weiche im Inspector nur lesend, Warnung beim Löschen eines Verweises. Erst danach (B) Bearbeiten, mit Anlegen der Datei in der Arbeitskopie und dateibasiertem Rückgängig. Signale und Blöcke mit Koordinaten bleiben auch dann außerhalb des Umfangs.
 - **Unverändert offen:** P8 (Höhen- und Winkelsprung zwischen Weiche und Spline) ist nicht umgesetzt.
+
+## ADR 106: Nativer Linux-x64-Player
+
+**Status**
+
+Angenommen. In der lokalen Prüfumgebung fehlt die Unity-Binärdatei. Builds und Smoke-Tests für Linux und Windows sowie die Veröffentlichung des Linux-Archivs stehen für diesen Patch noch aus.
+
+**Entscheidung**
+
+Neben dem Windows-x64-Player gibt es ein natives Linux-x64-Build-Ziel mit Unity `6000.6.6f1` und **Linux Build Support (Mono)**. Im Editor ist Linux als aktives Build-Ziel zu wählen. Im Batchmodus gilt `-buildTarget Linux64 -executeMethod OmsiMapEditor.Editor.LinuxPlayerBuild.Build`. Der normale Build schreibt `Builds/Linux/OMSIMapWorks.x86_64`.
+
+**Release**
+
+`bash Tools/BuildLinuxRelease.sh /path/to/Unity` baut auf einem Linux-Host in einem separaten Ausgabeverzeichnis. Das Ergebnis ist `Builds/OMSI-MapWorks-<version>-linux-x64.tar.gz` mit dem obersten Ordner `OMSI MapWorks`. Unitys nicht zur Auslieferung bestimmte Verzeichnisse bleiben draußen. Nach der Prüfung wird das Archiv von Hand an dasselbe GitHub-Release wie das Windows-Setup und die Windows-Zip-Datei angehängt. [Build- und Release-Befehle](DevelopmentSetup.md#kommandozeile)
+
+**Schutzregeln**
+
+Für beide Plattformen gelten dieselben Prüfungen auf Editor-only-Werkzeuge, bytegleiche OMSI-Dateien, die Freigabeliste für Player-Dateien (ADR 005), gültige Sprachdateien und versteckte Ordner unter `StreamingAssets`. Nicht freigegebene Player-Dateien erzeugen im normalen Build eine Warnung und stoppen den Release-Build. Der Player liest OMSI-Spielinhalte aus der externen Installation.
+
+**Grund und Folgen**
+
+Die Karten- und Bearbeitungslogik ist plattformneutral. Für die Desktop-Anbindung nutzt Linux Zenity (`zenity` im `PATH`) für Dateidialoge und `xdg-open` für Berichtsordner. Linux-Nutzer installieren Updates von Hand über die GitHub-Release-Seite. Zenity-Dateifilter ignorieren die Groß- und Kleinschreibung wie unter Windows. Beim Lesen von Karten und den referenzierten Modellen, Splines und Texturen werden abweichend geschriebene Pfade nur dann aufgelöst, wenn kein exakter und genau ein passender Treffer vorliegt. Beim Export bleibt die Schreibweise vorhandener Dateien erhalten. Andere Werkzeuge, etwa der Straßentyp-Editor beim Kopieren von Begleitdateien zu Texturen, können weiterhin die exakte Schreibweise benötigen.
+
+## ADR 107: Kachelsichtweite um den Blickpunkt
+
+**Status**
+
+Angenommen.
+
+**Entscheidung**
+
+Die 3D-Ansicht zeichnet Kacheln in einem Quadrat von `2R + 1` Kacheln je Achse um das Orbit-Ziel. Unter **Settings > General** stehen 3, 5, 7 (Standard), 10, 15 und „Unlimited“ zur Wahl. Die Draufsicht bleibt unbegrenzt, sofern die Begrenzung dort nicht eigens eingeschaltet wird. Dann bestimmt die Mitte des Kartenausschnitts die mittlere Kachel. Beide Einstellungen gelten sofort und werden lokal in `PlayerPrefs` gespeichert.
+
+**Grund und Folgen**
+
+Ein gemeinsames Kachelfenster hält Darstellung und Trefferauswahl bei großen Karten zusammen und spart Zeichenarbeit. Ausgeblendete Kacheln bleiben geladen; die Geländehöhen und die Karte als Ganzes bleiben bearbeitbar. Die Grenze blendet Kacheln ohne Übergang ein und aus. Ebenenschalter und Deckkraft bleiben unabhängig. Aktive Markierungen und Werkzeugvorschauen werden nicht ausgeblendet.
+
+## ADR 108: Regionale Luftbilder, austauschbare Höhenquellen und verortete DEMs
+
+**Status**
+
+Angenommen und implementiert (5. Dezember 2026, Tasks 1–7 des [Implementierungsplans](../docs/superpowers/plans/2026-12-05-hk-geospatial-terrain-integration.md)). Abschließende Prüfnachweise siehe `DevelopmentSetup.md`; Live-Dienste und visuelle Player-Prüfung stehen noch aus.
+
+**Entscheidung**
+
+Hong Kong LandsD Imagery und Basemap verwenden die neue Domain `mapapi.hkmapservice.gov.hk`; GSI Aerial Photo ergänzt Japan. Die regionalen Einträge werden ausschließlich an `OmsiImagerySource.Imagery` angehängt. Bestehende Indizes, insbesondere Berlin TrueDOP 2024 an Index 3, bleiben stabil. Hongkongs Luftbild und Japans GSI-Fotos nehmen an der regionalen automatischen Bildauswahl teil; die Basemap ist manuell wählbar und wird nicht als Orthofoto bevorzugt.
+
+Die Höhenquellen werden als eigene Registry geführt: Mapterhorn (512-Pixel-Terrarium in verlustfreiem WebP), USGS 3DEP Bare Earth (Float32-TIFF), AWS Terrain Tiles (dieselbe Instanz wie bisher `OmsiImagerySource.Terrain`), Mapbox Terrain-RGB und MapTiler Terrain-RGB. **Best here** prüft die nutzbaren Quellen in Registry-Reihenfolge und weicht bei fehlender Abdeckung oder unbrauchbaren Probedaten auf den nächsten Kandidaten aus. Eine ausdrücklich gewählte Quelle begrenzt den Lauf auf diese Quelle; innerhalb einer Quelle können gröbere Zoomstufen fehlende Kacheln ergänzen. Die Oberfläche nennt nach erfolgreichem Laden den tatsächlich verwendeten Anbieter. Anbieterbedingungen und Namensnennung bleiben Teil des Quellenvertrags.
+
+Mapbox/MapTiler-Höhenquellen übernehmen über `KeyAlias` vorhandene Satellite-Schlüssel, wenn kein eigener Höhenschlüssel vorliegt. Eigene Server unterstützen `terrarium`, `terrainrgb` und `demtiff` zusätzlich zu den Bildarten `xyz` und `wms`. Zugangsschlüssel und eigene Server bleiben in den lokalen Einstellungen; nur die gewählte Höhenquelle wird optional als `elevationsource` in `geo.txt` gespeichert. Nicht gesetzte neue Felder werden weggelassen. Die bestehenden `Terrain`-, `OmsiMosaic.Fetch`- und `OmsiTiff.Decode`-Verträge bleiben erhalten.
+
+Höhen werden früh in Float-Meter umgerechnet, damit Mosaikbildung und Ergänzung aus gröberen Kacheln die RGB-Kodierung nicht verfälschen. `OmsiWebp` dekodiert VP8L in reinem C#. Unterstützt sind nur verlustfreie Standbilder, höchstens 16 × 1024 × 1024 Pixel und 4.096 Präfixgruppen; verlustbehaftete oder animierte WebP-Dateien werden abgelehnt. `OmsiTiff.DecodeFloatGrid` liefert Meter und NoData unabhängig vom bisherigen Graustufenimport.
+
+Lokale GeoTIFFs und ArcInfo-ASCII-Raster (`.asc`) können mit optionaler `.prj` an ihren Koordinaten auf eine verortete Karte gelegt werden. Der ASC-Leser scannt Tokens fortlaufend ohne Millionen einzelner Zeichenketten; Quelldatei und Höhenraster bleiben im Speicher. GeoTIFFs unterstützen nordorientierte Skalierung/Bezugspunkte und entsprechende affine Matrizen; gedrehte und nicht affine Transformationen werden ausdrücklich abgelehnt. Pixelmittelpunkte, PixelIsArea/PixelIsPoint und NoData werden bei der Abtastung berücksichtigt.
+
+Unterstützte horizontale CRS sind WGS84 (EPSG:4326), Web Mercator (3857), HK1980 Grid (2326) und WGS84-UTM Zone 1–60 Nord/Süd (32601–32660/32701–32760). Andere CRS werden nicht als unterstützte Systeme erkannt; bei unbekannten Metadaten muss der Nutzer das tatsächliche unterstützte CRS manuell wählen oder die Datei vorher extern reprojizieren. Die Oberfläche schlägt bei unbekanntem CRS und Ursprungskoordinaten zwischen 800.000 und 870.000 auf beiden Achsen HK1980 vor. Diese Heuristik muss der Nutzer anhand des Datensatzes prüfen und bei Bedarf durch manuelle Auswahl ersetzen. Der editierbare vertikale Versatz ist für HK1980 mit −1,30 m (HKPD → MSL) vorbelegt; der Nutzer muss den Höhenbezug seines Datensatzes berücksichtigen.
+
+Der koordinatentreue Import unterstützt relative Höhen mit gemessener oder vorgegebener Basis, Glättung und Ersetzen/Hinzufügen. Gelände außerhalb der Abdeckung oder ohne gültigen DEM-Beitrag bleibt erhalten, auch bei Glättung. `OmsiMapSession.ImportGeoreferencedDem` führt den Import als einen Gelände-Schritt mit Undo/Redo und erneuter Anpassung der gebauten Straßen aus. Die klassische gestreckte Einfuhr bleibt verfügbar.
+
+**Grund und Folgen**
+
+Regionale Bilder und austauschbare Höhendienste erweitern die Abdeckung, ohne bestehende Quellen und Projektdateien umzudeuten. Lokale DEMs behalten ihre Lage und ihre Meterwerte, statt ungeachtet ihrer Ausdehnung auf die ganze Karte gestreckt zu werden. Decoder, Rasterleser und CRS-Mathematik bleiben in `Editor.OMSI` ohne Unity-Abhängigkeit und ohne neue externe Laufzeitabhängigkeiten; GDAL, PROJ oder native Bildbibliotheken werden für den Betrieb nicht benötigt.
+
+Die im Implementierungsplan genannten HK-Benchmark-Beispiele sind ungenau und teils widersprüchlich. Die Transformation wurde gegen PROJs EPSG-Datenbank und EPSG:1825 geprüft; die Referenzdaten wurden berichtigt, statt die CRS-Mathematik auf diese Beispiele abzustimmen. Beispielsweise ergibt WGS84 22,320278° N / 114,169444° E dort HK1980 E 835.502,460 m / N 820.141,233 m (im Plan ungefähr 835.531 / 820.124 m). PROJ dient dabei ausschließlich als unabhängige Prüfquelle. Automatisierte Prüfungen ersetzen keine Kontrolle der erreichbaren Live-Dienste, ihrer Bedingungen oder der Lage und Darstellung im Player. Der abschließende Teststand wird separat in `DevelopmentSetup.md` festgehalten.
+
+## ADR 109: Hauptthread entlasten, Unity-Aufbau über mehrere Bilder verteilen
+
+**Status**
+
+Angenommen und implementiert (5. Dezember 2026, Auslagerungsarbeiten der Phasen 1–5). Diese Dokumentation der Phase 6 beschreibt den Quellstand. Vollständige Testsuite, Vorher-Nachher-Benchmarks und visuelle Player-Prüfungen dieses Stands stehen als eigene Abschlussprüfungen aus.
+
+**Entscheidung**
+
+Die vorhandene Assembly-Grenze bleibt der Ausgangspunkt: `Editor.OMSI` kennt Unity nicht. Datei-I/O, Formatlesen, Raster-/Geometrieberechnungen, Bildvorbereitung und Indizes werden in den umgestellten Abläufen über `Task.Run`, Kachelplatzierungen zusätzlich über `Parallel.For`, ausgeführt. Arbeiter liefern verwaltete Daten und Werttypen. Unity-Objekte, GPU-Aufrufe und UI Toolkit werden ausschließlich auf dem Hauptthread angefasst. Shell und Renderer behalten ihre eigenen Aufgaben und Warteschlangen; eine zusätzliche allgemeine Job-Infrastruktur wird nicht eingeführt.
+
+Vor dem Start werden die benötigten Werte und Listen je Aufgabe aufgenommen oder Bearbeitungen an der laufenden Sitzung über ihren Beschäftigtzustand gesperrt. Coroutinen, geplante UI-Abfragen und Renderer-`Update` übernehmen erst fertige Aufgaben. Generations-/Revisionszähler und je nach Auftrag Sitzungs-, Karten-, Werkzeug- oder Installationsidentität verhindern veraltete Übernahmen. Gelände und Masken prüfen zusätzlich den Schreibzähler der Arbeitskopie beziehungsweise die Kachelversion. Eine Generation ersetzt weder die Aufnahme veränderlicher Eingaben noch eine Bearbeitungssperre. Die Aufnahmen sind auf die jeweilige Berechnung zugeschnitten und keine vollständigen tiefen Kopien der Sitzung; insbesondere teilt die Objekt-Liste derzeit noch die Objektlisten ihrer kopierten Kachelreferenzen.
+
+`ReadingMapInBackground` sperrt über `CanEdit`, `CanEditObjects` und `CanEditRules` die Bearbeitung während Kartenöffnung, Chrono-Überlagerung, Kartenprüfung, Export, Höhenkarten-/DEM-Aufträgen, Kartenanlage, angefordertem Verweis-Index und vollständiger Kreuzungs-Geländeanpassung. Der Straßenbauer besitzt einen eigenen asynchronen Speicherzustand, der nicht in dieser gemeinsamen Abfrage steckt. Die Sitzung schreibt weiter in die Arbeitskopie; fertige Bearbeitungsschritte werden mit ihren Dateiständen auf dem Hauptthread in die Historie übernommen. Damit bleiben verlustfreies Schreiben und die bisherigen Undo-/Rollback-Verträge maßgeblich.
+
+Interaktive Kartenauffrischungen laufen in den umgestellten Wegen über den Hintergrundleser mit `keepView` und einer Fortsetzung für Verlauf und Auswahl. Der allgemeine Fehlerpfad `ReloadAfterPendingRollBack` → `ReloadAfterFailedRollBack` → `ReloadMap` bleibt synchron; die Hintergrundvariante für fehlgeschlagenes Undo/Redo ersetzt ihn nicht. Der Hintergrundleser berechnet die ID-Grenze bereits in `ReadMap`. Für Löschungen und Transfers fordert `WithReferenceIndex` den Index über `TryGetReadyReferenceIndex`/`GetReferenceIndexAsync` an; nach Änderungen wird er wieder aufgewärmt. Boden und Objekte übernehmen dieselben bereits gelesenen Geländedaten über `ParsedTerrain` beziehungsweise `TerrainParsed`/`ApplyParsedTerrain`. Größere Spline-Auffrischungen rechnen im Hintergrund; der synchrone Cacheweg bleibt auf höchstens zwei Kacheln und insgesamt 64 Splines ohne bereits laufende/ausstehende Spline-Auffrischung begrenzt.
+
+Beide Renderer verwenden `UploadBudgetMilliseconds = 8f` für fortsetzbare Hauptthread-Schleifen. Der Boden-Renderer reicht innerhalb seines `Update` eine gemeinsame Stoppuhr an Höhenlinien, Layer-/Kachel-/Spline-Aufbau sowie Gelände-, Loch-, Spline-, Wasser- und Maskenübernahmen weiter. Der Objekt-Renderer hat getrennte Budgets für inkrementelle Uploads, Streaming, Materialerneuerung, Verdrängung und Vorschau-Cachetreffer. Texturen einer Art werden einzeln vor dem Aufbau ihrer Meshes und Materialien hochgeladen. Freigaben werden in den umgestellten Wegen ebenfalls verteilt; die Objekt-Ressourcenverwaltung verwendet ein `HashSet` statt einer Liste für einzelne Entnahmen.
+
+Vorschau-Cacheprüfung und -dekodierung sowie PNG-Kodierung und Schreiben laufen auf Arbeitsfäden. Rendern und Anzeigetexturen bleiben auf dem Hauptthread, mit höchstens zwei neu gerenderten Vorschauen pro Bild. Wenn unterstützt, verwendet `AsyncGPUReadback` vier reservierbare Resolve-Ziele; andernfalls bleibt `ReadPixels` erhalten. PNG-/JPEG-Vorbereitung gilt auch für inkrementelle Objekt- und Spline-Texturen; Unity-Dekodierung nicht unterstützter Eingaben, Upload, Mipmaps und Laufzeitkompression bleiben mögliche Hauptthread-Kosten.
+
+**Grund und Folgen**
+
+Dateilesen und große Berechnungen sollen die Oberfläche weiter antworten lassen; Kachelindizes, begrenzte Warteschlangen und fortsetzbare Uploads verteilen die verbleibende Arbeit. Der Canvas baut initiale Spline-Polylinien und Pfadgeometrie im Hintergrund, hält räumliche Kachelindizes und erneuert betroffene Objekt-/Spline-Bereiche gezielt. Der Pfadaufbau berechnet Vereinfachungsstufen, Zählungen und Elementzuordnungen vorab. Das reduziert wiederholte Ganzkartendurchläufe beim Zeichnen und bei Trefferabfragen, ohne das Dateimodell zu verändern.
+
+Die **8 ms sind ein kooperatives Budget zwischen atomaren Unity-Operationen, keine harte Obergrenze** für einen Aufruf, einen Renderer oder das ganze Bild. Ein einzelner Textur-Upload samt Kompression, der Aufbau einer Art/eines Layers/eines Spline-Batches oder einer Wasserkachel kann länger dauern. Die getrennten Objektbudgets und das Bodenbudget können sich im selben Bild addieren. Aufnahmen und Ergebnisübernahmen, insbesondere `ApplyPlacements`/`Assemble`, Teile der Maskenverwaltung und Vorschau-Rendering sind nicht vollständig zeitlich aufgeteilt. Die Architektur verspricht deshalb keine feste maximale Bildzeit oder vollständig beseitigte Ruckler.
+
+Synchrone Fach- und CLI-Einstiege bleiben für unmittelbare Ergebnisse erhalten; `GetReferenceIndex` besitzt weiterhin einen wartenden Rückfallweg. `FlushPendingUpdates` darf Loch-/Spline-Aufträge nur im Batchmodus oder mit `-screenshot` blockierend leeren, und der Canvas darf dort auf seinen initialen Spline-Cache warten. Die umgestellten interaktiven Wege warten nicht auf diese Aufträge. Welche Spitzen tatsächlich verbleiben, müssen die vollständige Testsuite, Benchmarks auf Grundorf und Berlin-Spandau beziehungsweise einer großen Zusatzkarte sowie Sichtprüfungen in 2D/3D belegen. Der Implementierungsstand ist von diesen noch offenen Nachweisen getrennt; Details der Übergaben und Budgetgrenzen stehen in [Architecture.md](Architecture.md#arbeitsfäden-und-zeitbudgets-adr-109).

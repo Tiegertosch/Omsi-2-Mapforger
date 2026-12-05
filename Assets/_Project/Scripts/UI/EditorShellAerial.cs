@@ -42,6 +42,10 @@ namespace OmsiMapEditor.UI
         private readonly OmsiSharpStore sharpStore = new OmsiSharpStore(OmsiSharpStore.DefaultRoot, OmsiSharpStore.DefaultCapBytes);
         private readonly ConcurrentQueue<Action> aerialMainThread = new ConcurrentQueue<Action>();
         private readonly Queue<OmsiTileSummary> storedImagery = new Queue<OmsiTileSummary>();
+        private readonly HashSet<long> sharpLoading = new HashSet<long>();
+        private readonly Dictionary<long, bool> sharpTileAvailable = new Dictionary<long, bool>();
+        private long sharpTileWriteCount = -1;
+        private bool storedImageryReading;
         private readonly Dictionary<long, string> imagerySources = new Dictionary<long, string>();
         private SatelliteWindow satelliteWindow;
         private Label imageryAttribution;
@@ -54,6 +58,7 @@ namespace OmsiMapEditor.UI
         private List<OmsiTerrainEdge> steppedEdges = new List<OmsiTerrainEdge>();
         private float sharpCheckedAt;
         private string aerialMapKey;
+        private OmsiImagerySource loadedElevationSource;
 
         // Tiles added while "New tiles get pictures by themselves" is ticked, by position, waiting for the load running now.
         private readonly List<KeyValuePair<int, int>> autoTiles = new List<KeyValuePair<int, int>>();
@@ -113,6 +118,15 @@ namespace OmsiMapEditor.UI
                     return;
                 geoSettings.Source = name;
                 SaveGeo();
+            };
+            satelliteWindow.ElevationSourceChanged += name =>
+            {
+                if (geoSettings == null)
+                    return;
+                loadedElevationSource = null;
+                geoSettings.ElevationSource = name;
+                SaveGeo();
+                UpdateTerrainAttribution();
             };
             satelliteWindow.LoadRequested += (selectedOnly, pictures, heights) => StartAerialLoad(selectedOnly, pictures, heights);
             satelliteWindow.CancelRequested += () =>
@@ -184,29 +198,41 @@ namespace OmsiMapEditor.UI
                 SaveImageryPreferences();
                 SetStatusT(string.IsNullOrWhiteSpace(key) ? "aerial.key.removed" : "aerial.key.kept", ("name", name)); // i18n:keys
             };
-            satelliteWindow.OwnSourceAdded += (name, url, attribution, zoom, wms) =>
+            satelliteWindow.OwnSourceAdded += (name, url, attribution, zoom, kind) =>
             {
                 OmsiImagerySource source;
                 try
                 {
-                    source = OmsiImagerySource.Own(name, url, attribution, zoom, wms);
+                    source = OmsiImagerySource.Own(name, url, attribution, zoom, kind);
                 }
                 catch (ArgumentException exception)
                 {
                     satelliteWindow.ShowOwnSourceProblem(exception.Message);
                     return;
                 }
-                if (imageryPreferences.All().Exists(item => item.Name == source.Name) || source.Name == OmsiImagerySource.OsmMap.Name)
+                if (imageryPreferences.All().Exists(item => item.Name == source.Name) || imageryPreferences.AllElevation().Exists(item => item.Name == source.Name) || source.Name == OmsiImagerySource.OsmMap.Name)
                 {
                     satelliteWindow.ShowOwnSourceProblem(Loc.T("aerial.own.exists"));
                     return;
                 }
-                if (!wms && !(url.Contains("{z}") && url.Contains("{x}") && url.Contains("{y}")) || wms && !url.Contains("{bbox}"))
+                var hasTile = url.Contains("{z}") && url.Contains("{x}") && url.Contains("{y}");
+                var hasBbox = url.Contains("{bbox}");
+                if (kind == OmsiImageryKind.Wms && !hasBbox)
                 {
-                    satelliteWindow.ShowOwnSourceProblem(wms ? Loc.T("aerial.own.wms_needs", ("bbox", "{bbox}")) : Loc.T("aerial.own.tile_needs", ("z", "{z}"), ("x", "{x}"), ("y", "{y}")));
+                    satelliteWindow.ShowOwnSourceProblem(Loc.T("aerial.own.wms_needs", ("bbox", "{bbox}")));
                     return;
                 }
-                imageryPreferences.Sources.Add(source);
+                if (kind == OmsiImageryKind.FloatTiffDem && !hasBbox && !hasTile)
+                {
+                    satelliteWindow.ShowOwnSourceProblem(Loc.T("aerial.own.demtiff_needs", ("bbox", "{bbox}"), ("z", "{z}"), ("x", "{x}"), ("y", "{y}")));
+                    return;
+                }
+                if (kind != OmsiImageryKind.Wms && kind != OmsiImageryKind.FloatTiffDem && !hasTile)
+                {
+                    satelliteWindow.ShowOwnSourceProblem(Loc.T("aerial.own.tile_needs", ("z", "{z}"), ("x", "{x}"), ("y", "{y}")));
+                    return;
+                }
+                (source.IsElevation ? imageryPreferences.ElevationSources : imageryPreferences.Sources).Add(source);
                 SaveImageryPreferences();
                 satelliteWindow.ShowOwnSourceProblem(null);
                 ShowImagerySources();
@@ -214,6 +240,7 @@ namespace OmsiMapEditor.UI
             satelliteWindow.OwnSourceRemoved += name =>
             {
                 imageryPreferences.Sources.RemoveAll(source => source.Name == name);
+                imageryPreferences.ElevationSources.RemoveAll(source => source.Name == name);
                 imageryPreferences.Keys.Remove(name);
                 SaveImageryPreferences();
                 ShowImagerySources();
@@ -303,6 +330,7 @@ namespace OmsiMapEditor.UI
             var world = currentSummary.UsesWorldCoordinates;
             satelliteWindow.Show(geoSettings, world, geoSettings.Source);
             satelliteWindow.ShowAnchor(world ? null : geoSettings.Anchor, world);
+            UpdateTerrainAttribution();
             satelliteTileChosen = null;
             var map = satelliteWindow.WorldMap;
             map.Outlines.Clear();
@@ -485,6 +513,17 @@ namespace OmsiMapEditor.UI
                     : null
             };
             job.Tiles.AddRange(tiles);
+            if (heights)
+            {
+                var elevation = imageryPreferences.AllElevation();
+                var chosenElevation = elevation.Find(source => source.Name == geoSettings.ElevationSource);
+                if (chosenElevation != null)
+                    job.ElevationSources.Add(chosenElevation);
+                else
+                    foreach (var source in elevation)
+                        if (imageryPreferences.Usable(source))
+                            job.ElevationSources.Add(source);
+            }
             if (pictures)
             {
                 var chosen = FindImagerySource(geoSettings.Source);
@@ -612,6 +651,8 @@ namespace OmsiMapEditor.UI
                         // The inspector was drawn with the new heights but before this; it proposes the water from it.
                         RenderInspector();
                     }
+                    loadedElevationSource = job.ChosenElevationSource;
+                    UpdateTerrainAttribution();
                     steppedEdges = stepped;
                     var steppedTiles = new HashSet<long>();
                     foreach (var edge in stepped)
@@ -667,6 +708,8 @@ namespace OmsiMapEditor.UI
             public byte[] ViewRows;
             public int ViewWidth;
             public int ViewHeight;
+            public byte[] ViewDxt;
+            public int ViewMips;
             public byte[] FullJpeg;
             public byte[] ViewJpeg;
             public bool Larger;
@@ -702,6 +745,8 @@ namespace OmsiMapEditor.UI
                 return null;
             var view = picture.Reduced(ImageryPictureSize);
             var prepared = new PreparedPicture { ViewRows = BottomUp(view), ViewWidth = view.Width, ViewHeight = view.Height, Larger = view != picture };
+            if (prepared.ViewWidth % 4 == 0 && prepared.ViewHeight % 4 == 0)
+                prepared.ViewDxt = OmsiDxt.EncodeWithMips(prepared.ViewRows, prepared.ViewWidth, prepared.ViewHeight, out prepared.ViewMips);
             var fullRows = prepared.Larger ? BottomUp(picture) : prepared.ViewRows;
             // While the folder for them has room: what Unity would otherwise compress on the main thread when the tile first comes close.
             if (prepared.Larger && hasRoom(OmsiDxt.TotalSize(picture.Width, picture.Height, OmsiDxt.MipCount(picture.Width, picture.Height))))
@@ -759,7 +804,24 @@ namespace OmsiMapEditor.UI
                 // Beside the picture, so its full size is ready for the graphics card as soon as the tile comes near the view.
                 var stamp = prepared.SharpData == null ? null : session.ImageryFileStamp(tile);
                 if (stamp != null)
-                    sharpStore.Write(SharpFile(tile), OmsiSharpCache.Write(prepared.SharpWidth, prepared.SharpHeight, prepared.SharpMips, OmsiDxt.Dxt1Format, stamp, prepared.SharpData));
+                {
+                    var sharpPath = SharpFile(tile);
+                    var sharpWidth = prepared.SharpWidth;
+                    var sharpHeight = prepared.SharpHeight;
+                    var sharpMips = prepared.SharpMips;
+                    var sharpData = prepared.SharpData;
+                    Task.Run(() =>
+                    {
+                        try
+                        {
+                            sharpStore.Write(sharpPath, OmsiSharpCache.Write(sharpWidth, sharpHeight, sharpMips, OmsiDxt.Dxt1Format, stamp, sharpData));
+                        }
+                        catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+                        {
+                            aerialMainThread.Enqueue(() => Debug.LogWarning("The compressed picture of tile " + tile.X + ", " + tile.Y + " could not be kept: " + exception.Message));
+                        }
+                    });
+                }
                 prepared.SharpData = null;
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidOperationException)
@@ -767,12 +829,20 @@ namespace OmsiMapEditor.UI
                 Debug.LogException(exception);
                 SetStatusT("aerial.picture_not_kept", ("x", tile.X), ("y", tile.Y), ("reason", exception.Message));
             }
-            var texture = new Texture2D(prepared.ViewWidth, prepared.ViewHeight, TextureFormat.RGB24, true)
+            Texture2D texture;
+            if (prepared.ViewDxt != null)
             {
-                wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Trilinear, anisoLevel = 4, name = "Imagery " + tile.X + ", " + tile.Y
-            };
-            texture.SetPixelData(prepared.ViewRows, 0);
-            texture.Apply(true, false);
+                texture = Dxt1TextureFromBytes("Imagery " + tile.X + ", " + tile.Y, prepared.ViewDxt, prepared.ViewWidth, prepared.ViewHeight, prepared.ViewMips);
+            }
+            else
+            {
+                texture = new Texture2D(prepared.ViewWidth, prepared.ViewHeight, TextureFormat.RGB24, true)
+                {
+                    wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Trilinear, anisoLevel = 4, name = "Imagery " + tile.X + ", " + tile.Y
+                };
+                texture.SetPixelData(prepared.ViewRows, 0);
+                texture.Apply(true, false);
+            }
             LayPicture(tile, texture, meta);
             return true;
         }
@@ -890,7 +960,17 @@ namespace OmsiMapEditor.UI
                 return;
             var all = imageryPreferences.All();
             satelliteWindow.SetSources(all);
+            var elevation = imageryPreferences.AllElevation();
+            satelliteWindow.SetElevationSources(elevation);
+            all.AddRange(elevation);
             satelliteWindow.ShowKeys(all, name => imageryPreferences.Key(name));
+            UpdateTerrainAttribution();
+        }
+
+        private void UpdateTerrainAttribution()
+        {
+            var chosen = imageryPreferences.AllElevation().Find(source => source.Name == geoSettings?.ElevationSource);
+            satelliteWindow?.ShowTerrainAttribution(chosen?.Attribution ?? loadedElevationSource?.Attribution);
         }
 
         /// <summary>
@@ -924,16 +1004,42 @@ namespace OmsiMapEditor.UI
             }
             var wanted = new List<KeyValuePair<double, OmsiTileSummary>>();
             if (groundRenderer.ImageryVisible && metresPerPixel < tileSize / ImageryPictureSize * 0.9)
+            {
+                var writeCount = session.Workspace.WriteCount;
+                if (writeCount != sharpTileWriteCount)
+                {
+                    sharpTileAvailable.Clear();
+                    sharpTileWriteCount = writeCount;
+                }
+                var maxDistance = reach + tileSize * 0.75;
                 foreach (var tile in currentSummary.Tiles)
                 {
-                    if (!tile.IsAvailable || (HasOwnPicture(tile) ? !OwnPictureIsSharper(tile) : !session.Workspace.IsModified(OmsiMapSession.ImageryViewPath(tile))))
+                    if (!tile.IsAvailable)
                         continue;
                     var dx = (tile.X + 0.5) * tileSize - centreX;
                     var dy = (tile.Y + 0.5) * tileSize - centreY;
                     var distance = Math.Sqrt(dx * dx + dy * dy);
-                    if (distance < reach + tileSize * 0.75)
-                        wanted.Add(new KeyValuePair<double, OmsiTileSummary>(distance, tile));
+                    if (distance >= maxDistance)
+                        continue;
+                    if (HasOwnPicture(tile))
+                    {
+                        if (!OwnPictureIsSharper(tile))
+                            continue;
+                    }
+                    else
+                    {
+                        var key = MapTileKey(tile);
+                        if (!sharpTileAvailable.TryGetValue(key, out var hasSharp))
+                        {
+                            hasSharp = session.Workspace.IsModified(OmsiMapSession.ImageryViewPath(tile));
+                            sharpTileAvailable[key] = hasSharp;
+                        }
+                        if (!hasSharp)
+                            continue;
+                    }
+                    wanted.Add(new KeyValuePair<double, OmsiTileSummary>(distance, tile));
                 }
+            }
             wanted.Sort((a, b) => a.Key.CompareTo(b.Key));
             if (wanted.Count > SharpTileLimit)
                 wanted.RemoveRange(SharpTileLimit, wanted.Count - SharpTileLimit);
@@ -955,8 +1061,11 @@ namespace OmsiMapEditor.UI
             leftView.Sort((a, b) => a.Key.CompareTo(b.Key));
             for (var index = Math.Max(0, SharpKeepLimit - wanted.Count); index < leftView.Count; index++)
                 groundRenderer.SetSharpImagery(leftView[index].Value.Key, leftView[index].Value.Value, null);
+            if (sharpLoading.Count > 0)
+                return;
             var next = wanted.Find(pair => !groundRenderer.HasSharpImagery(pair.Value.X, pair.Value.Y) &&
-                                           !ownSharpCutting.Contains(((long)pair.Value.X << 32) | (uint)pair.Value.Y)).Value;
+                                           !ownSharpCutting.Contains(((long)pair.Value.X << 32) | (uint)pair.Value.Y) &&
+                                           !sharpLoading.Contains(((long)pair.Value.X << 32) | (uint)pair.Value.Y)).Value;
             if (next == null)
                 return;
             if (HasOwnPicture(next))
@@ -964,47 +1073,199 @@ namespace OmsiMapEditor.UI
                 CutSharpOwnPiece(next);
                 return;
             }
-            var watch = System.Diagnostics.Stopwatch.StartNew();
-            var stamp = session.ImageryFileStamp(next);
-            var cached = stamp == null ? null : SharpTextureFromCache(next, stamp);
-            if (cached != null)
-            {
-                groundRenderer.SetSharpImagery(next.X, next.Y, cached);
-                LogSlowSharp(next, watch.Elapsed.TotalMilliseconds, "from the kept copy");
+            StartSharpImageryLoad(next);
+        }
+
+        private void StartSharpImageryLoad(OmsiTileSummary tile, bool skipCache = false)
+        {
+            var key = ((long)tile.X << 32) | (uint)tile.Y;
+            if (!sharpLoading.Add(key))
                 return;
-            }
-            var bytes = session.ReadImagery(next, out _);
-            var readMs = watch.Elapsed.TotalMilliseconds;
-            var texture = new Texture2D(2, 2, TextureFormat.RGB24, true)
+            var generation = aerialGeneration;
+            var currentSession = session;
+            var sharpPath = SharpFile(tile);
+            Task.Run(() =>
             {
-                wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Trilinear, anisoLevel = 4, name = "Sharp imagery " + next.X + ", " + next.Y
-            };
-            if (bytes == null || !texture.LoadImage(bytes, false))
-            {
-                Destroy(texture);
-                return;
-            }
-            var decodedMs = watch.Elapsed.TotalMilliseconds;
-            texture.Compress(false);
-            var compressedMs = watch.Elapsed.TotalMilliseconds;
-            // The compressed picture is kept in the project: the next time this tile is near the view it takes milliseconds, not half a second.
-            if (stamp != null)
-            {
+                var queued = false;
                 try
                 {
-                    sharpStore.Write(SharpFile(next), OmsiSharpCache.Write(texture.width, texture.height, texture.mipmapCount, (int)texture.format, stamp, texture.GetRawTextureData()));
+                    var stamp = currentSession.ImageryFileStamp(tile);
+                    byte[] cachedBytes = null;
+                    int cachedWidth = 0, cachedHeight = 0, cachedMips = 0, cachedFormat = 0, cachedOffset = 0, cachedLength = 0;
+                    var hasCached = false;
+                    if (!skipCache && stamp != null)
+                    {
+                        try
+                        {
+                            var bytes = sharpStore.Read(sharpPath);
+                            if (OmsiSharpCache.TryRead(bytes, stamp, out cachedWidth, out cachedHeight, out cachedMips, out cachedFormat, out cachedOffset, out cachedLength))
+                            {
+                                cachedBytes = bytes;
+                                hasCached = true;
+                            }
+                        }
+                        catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+                        {
+                            aerialMainThread.Enqueue(() => Debug.LogWarning("The compressed picture of tile " + tile.X + ", " + tile.Y + " could not be read: " + exception.Message));
+                        }
+                    }
+                    if (hasCached)
+                    {
+                        queued = true;
+                        aerialMainThread.Enqueue(() =>
+                        {
+                            sharpLoading.Remove(key);
+                            if (generation != aerialGeneration || groundRenderer == null)
+                                return;
+                            var watch = System.Diagnostics.Stopwatch.StartNew();
+                            var cached = SharpTextureFromBytes(tile, cachedBytes, cachedWidth, cachedHeight, cachedMips, cachedFormat, cachedOffset, cachedLength);
+                            if (cached != null)
+                            {
+                                groundRenderer.SetSharpImagery(tile.X, tile.Y, cached);
+                                LogSlowSharp(tile, watch.Elapsed.TotalMilliseconds, "from the kept copy");
+                            }
+                            else
+                            {
+                                StartSharpImageryLoad(tile, skipCache: true);
+                            }
+                        });
+                        return;
+                    }
+
+                    var encoded = currentSession.ReadImagery(tile, out _);
+                    var decoded = TryDecodeAerialRgb(encoded, out var width, out var height, out var rgb);
+                    byte[] compressedDxt = null;
+                    var compressedMips = 0;
+                    if (decoded && width % 4 == 0 && height % 4 == 0)
+                    {
+                        // Compress DXT1 + mipmaps on the worker thread so sharp tiles never stall LateUpdate (ADR 062).
+                        compressedDxt = OmsiDxt.EncodeWithMips(rgb, width, height, out compressedMips);
+                        rgb = null;
+                        if (stamp != null)
+                        {
+                            try
+                            {
+                                sharpStore.Write(sharpPath, OmsiSharpCache.Write(width, height, compressedMips, OmsiDxt.Dxt1Format, stamp, compressedDxt));
+                            }
+                            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+                            {
+                                aerialMainThread.Enqueue(() => Debug.LogWarning("The compressed picture of tile " + tile.X + ", " + tile.Y + " could not be kept: " + exception.Message));
+                            }
+                        }
+                    }
+                    queued = true;
+                    aerialMainThread.Enqueue(() =>
+                    {
+                        sharpLoading.Remove(key);
+                        if (generation != aerialGeneration || groundRenderer == null || encoded == null)
+                            return;
+                        var watch = System.Diagnostics.Stopwatch.StartNew();
+                        if (compressedDxt != null)
+                        {
+                            var dxtTexture = Dxt1TextureFromBytes("Sharp imagery " + tile.X + ", " + tile.Y, compressedDxt, width, height, compressedMips);
+                            groundRenderer.SetSharpImagery(tile.X, tile.Y, dxtTexture);
+                            LogSlowSharp(tile, watch.Elapsed.TotalMilliseconds, "worker dxt1 upload");
+                            return;
+                        }
+                        Texture2D texture;
+                        if (decoded)
+                        {
+                            texture = new Texture2D(width, height, TextureFormat.RGB24, true)
+                            {
+                                wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Trilinear, anisoLevel = 4, name = "Sharp imagery " + tile.X + ", " + tile.Y
+                            };
+                            texture.SetPixelData(rgb, 0);
+                            texture.Apply(true, false);
+                        }
+                        else
+                        {
+                            texture = new Texture2D(2, 2, TextureFormat.RGB24, true)
+                            {
+                                wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Trilinear, anisoLevel = 4, name = "Sharp imagery " + tile.X + ", " + tile.Y
+                            };
+                            if (!texture.LoadImage(encoded, false))
+                            {
+                                Destroy(texture);
+                                return;
+                            }
+                        }
+                        var decodedMs = watch.Elapsed.TotalMilliseconds;
+                        texture.Compress(false);
+                        var compressedMs = watch.Elapsed.TotalMilliseconds;
+                        byte[] raw = null;
+                        int rawWidth = 0, rawHeight = 0, rawMips = 0, rawFormat = 0;
+                        if (stamp != null)
+                        {
+                            raw = texture.GetRawTextureData();
+                            rawWidth = texture.width;
+                            rawHeight = texture.height;
+                            rawMips = texture.mipmapCount;
+                            rawFormat = (int)texture.format;
+                        }
+                        texture.Apply(false, true);
+                        groundRenderer.SetSharpImagery(tile.X, tile.Y, texture);
+                        LogSlowSharp(tile, watch.Elapsed.TotalMilliseconds, "upload " + decodedMs.ToString("0") + ", compress " +
+                                                                            (compressedMs - decodedMs).ToString("0") + ", apply " +
+                                                                            (watch.Elapsed.TotalMilliseconds - compressedMs).ToString("0") + " ms");
+                        if (raw != null)
+                        {
+                            Task.Run(() =>
+                            {
+                                try
+                                {
+                                    sharpStore.Write(sharpPath, OmsiSharpCache.Write(rawWidth, rawHeight, rawMips, rawFormat, stamp, raw));
+                                }
+                                catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+                                {
+                                    aerialMainThread.Enqueue(() => Debug.LogWarning("The compressed picture of tile " + tile.X + ", " + tile.Y + " could not be kept: " + exception.Message));
+                                }
+                            });
+                        }
+                    });
                 }
                 catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
                 {
-                    Debug.LogWarning("The compressed picture of tile " + next.X + ", " + next.Y + " could not be kept: " + exception.Message);
+                    if (!queued)
+                        aerialMainThread.Enqueue(() =>
+                        {
+                            sharpLoading.Remove(key);
+                            Debug.LogWarning("The full picture of tile " + tile.X + ", " + tile.Y + " could not be read: " + exception.Message);
+                        });
                 }
+                finally
+                {
+                    if (!queued)
+                        aerialMainThread.Enqueue(() => sharpLoading.Remove(key));
+                }
+            });
+        }
+
+        private static bool TryDecodeAerialRgb(byte[] encoded, out int width, out int height, out byte[] rgb)
+        {
+            width = 0;
+            height = 0;
+            rgb = null;
+            if (encoded == null || encoded.Length < 8)
+                return false;
+            try
+            {
+                var image = StbImageSharp.ImageResult.FromMemory(encoded, StbImageSharp.ColorComponents.RedGreenBlue);
+                if (image == null || image.Width <= 0 || image.Height <= 0 || image.Data == null || image.Data.Length != image.Width * image.Height * 3)
+                    return false;
+                // Flip top-to-bottom rows into Unity's bottom-up texture row order to match Texture2D.LoadImage.
+                var rowBytes = image.Width * 3;
+                var flipped = new byte[image.Data.Length];
+                for (var row = 0; row < image.Height; row++)
+                    Buffer.BlockCopy(image.Data, row * rowBytes, flipped, (image.Height - 1 - row) * rowBytes, rowBytes);
+                width = image.Width;
+                height = image.Height;
+                rgb = flipped;
+                return true;
             }
-            var keptMs = watch.Elapsed.TotalMilliseconds;
-            texture.Apply(false, true);
-            groundRenderer.SetSharpImagery(next.X, next.Y, texture);
-            LogSlowSharp(next, watch.Elapsed.TotalMilliseconds, "read " + readMs.ToString("0") + ", decode " + (decodedMs - readMs).ToString("0") + ", compress " +
-                                                                (compressedMs - decodedMs).ToString("0") + ", keep " + (keptMs - compressedMs).ToString("0") + ", upload " +
-                                                                (watch.Elapsed.TotalMilliseconds - keptMs).ToString("0") + " ms");
+            catch (Exception exception) when (exception is InvalidOperationException || exception is IOException || exception is ArgumentException)
+            {
+                return false;
+            }
         }
 
         /// <summary>Where a tile's compressed full picture is kept: the cache folder, under a name of this project.</summary>
@@ -1013,21 +1274,8 @@ namespace OmsiMapEditor.UI
             return sharpStore.FileFor(OmsiSharpStore.ProjectKey(session.Workspace.WorkspacePath), tile.FileName);
         }
 
-        /// <summary>The full picture of a tile from its kept compressed copy, or null when there is none or it is out of date.</summary>
-        private Texture2D SharpTextureFromCache(OmsiTileSummary tile, string stamp)
+        private static Texture2D SharpTextureFromBytes(OmsiTileSummary tile, byte[] bytes, int width, int height, int mips, int format, int offset, int length)
         {
-            byte[] bytes;
-            try
-            {
-                bytes = sharpStore.Read(SharpFile(tile));
-            }
-            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
-            {
-                Debug.LogWarning("The compressed picture of tile " + tile.X + ", " + tile.Y + " could not be read: " + exception.Message);
-                return null;
-            }
-            if (!OmsiSharpCache.TryRead(bytes, stamp, out var width, out var height, out var mips, out var format, out var offset, out var length))
-                return null;
             var texture = new Texture2D(width, height, (TextureFormat)format, mips > 1)
             {
                 wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Trilinear, anisoLevel = 4, name = "Sharp imagery " + tile.X + ", " + tile.Y
@@ -1061,6 +1309,17 @@ namespace OmsiMapEditor.UI
                 Debug.Log("Sharp imagery " + tile.X + ", " + tile.Y + " took " + milliseconds.ToString("0") + " ms: " + detail + ".");
         }
 
+        private static Texture2D Dxt1TextureFromBytes(string name, byte[] bytes, int width, int height, int mips)
+        {
+            var texture = new Texture2D(width, height, TextureFormat.DXT1, mips > 1)
+            {
+                wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Trilinear, anisoLevel = 4, name = name
+            };
+            texture.LoadRawTextureData(bytes);
+            texture.Apply(false, true);
+            return texture;
+        }
+
         private void LayPicture(OmsiTileSummary tile, Texture2D texture, OmsiImageryMeta meta)
         {
             // An own picture on the tile stays on top; the picture from the air waits in the project.
@@ -1069,8 +1328,11 @@ namespace OmsiMapEditor.UI
                 Destroy(texture);
                 return;
             }
-            texture.Compress(false);
-            texture.Apply(false, true);
+            if (texture.format != TextureFormat.DXT1)
+            {
+                texture.Compress(false);
+                texture.Apply(false, true);
+            }
             groundRenderer.SetImagery(tile.X, tile.Y, texture);
             imagerySources[MapTileKey(tile)] = meta?.Source;
             if (meta?.Stamp != null)
@@ -1154,6 +1416,15 @@ namespace OmsiMapEditor.UI
                     return null;
                 }
             }
+            try
+            {
+                var image = StbImageSharp.ImageResult.FromMemory(bytes, StbImageSharp.ColorComponents.RedGreenBlue);
+                if (image != null && image.Width > 0 && image.Height > 0 && image.Data != null && image.Data.Length == image.Width * image.Height * 3)
+                    return new OmsiRgbImage(image.Width, image.Height, image.Data);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException || exception is IOException || exception is ArgumentException)
+            {
+            }
             OmsiRgbImage result = null;
             var done = new ManualResetEventSlim();
             aerialMainThread.Enqueue(() =>
@@ -1229,6 +1500,7 @@ namespace OmsiMapEditor.UI
                 return;
             }
             aerialMapKey = mapKey;
+            loadedElevationSource = null;
             satelliteTabChosen = false;
             autoTiles.Clear();
             steppedEdges = new List<OmsiTerrainEdge>();
@@ -1238,6 +1510,10 @@ namespace OmsiMapEditor.UI
             aerialCancel = null;
             aerialTask = null;
             storedImagery.Clear();
+            sharpLoading.Clear();
+            sharpTileAvailable.Clear();
+            sharpTileWriteCount = -1;
+            storedImageryReading = false;
             imagerySources.Clear();
             imageryStamps.Clear();
             for (var index = 0; index < fitPoints.Length; index++)
@@ -1245,14 +1521,19 @@ namespace OmsiMapEditor.UI
             groundRenderer?.ClearImagery();
             geoSettings = session?.Workspace != null ? session.ReadGeoSettings() : null;
             // Compressed pictures that an earlier version kept in the project go; they are kept in the cache folder now.
-            try
-            {
-                session?.RemoveLegacySharpCopies();
-            }
-            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
-            {
-                Debug.LogWarning("Old compressed pictures could not be taken out of the project: " + exception.Message);
-            }
+            var cleanupSession = session;
+            if (cleanupSession?.Workspace != null)
+                Task.Run(() =>
+                {
+                    try
+                    {
+                        cleanupSession.RemoveLegacySharpCopies();
+                    }
+                    catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+                    {
+                        aerialMainThread.Enqueue(() => Debug.LogWarning("Old compressed pictures could not be taken out of the project: " + exception.Message));
+                    }
+                });
             if (groundRenderer != null)
             {
                 groundRenderer.ImageryVisible = geoSettings?.ShowImagery ?? true;
@@ -1299,27 +1580,70 @@ namespace OmsiMapEditor.UI
                 action();
             TickOwnPictures();
             TickSharpImagery();
-            while (Time.realtimeSinceStartup - started < 0.012f && storedImagery.Count > 0)
+            if (!storedImageryReading && storedImagery.Count > 0 && session != null)
             {
                 var tile = storedImagery.Dequeue();
-                if (session == null)
-                    break;
-                var bytes = session.ReadImageryForView(tile, out var meta, out _);
-                if (bytes == null)
-                    continue;
-                var texture = new Texture2D(2, 2, TextureFormat.RGB24, true)
+                var generation = aerialGeneration;
+                var currentSession = session;
+                storedImageryReading = true;
+                Task.Run(() =>
                 {
-                    wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Trilinear, anisoLevel = 4, name = "Imagery " + tile.X + ", " + tile.Y
-                };
-                if (!texture.LoadImage(bytes, false))
-                {
-                    Destroy(texture);
-                    Debug.LogWarning("The picture of tile " + tile.X + ", " + tile.Y + " could not be read.");
-                    continue;
-                }
-                if (meta != null && geoSettings != null && meta.Stamp != Georeference()?.Stamp)
-                    Debug.Log("The picture of tile " + tile.X + ", " + tile.Y + " was made for another place of the map.");
-                LayPicture(tile, texture, meta);
+                    var queued = false;
+                    try
+                    {
+                        var bytes = currentSession.ReadImageryForView(tile, out var meta, out _);
+                        var decoded = TryDecodeAerialRgb(bytes, out var width, out var height, out var rgb);
+                        byte[] viewDxt = null;
+                        var viewMips = 0;
+                        if (decoded && width % 4 == 0 && height % 4 == 0)
+                        {
+                            viewDxt = OmsiDxt.EncodeWithMips(rgb, width, height, out viewMips);
+                            rgb = null;
+                        }
+                        queued = true;
+                        aerialMainThread.Enqueue(() =>
+                        {
+                            storedImageryReading = false;
+                            if (generation != aerialGeneration || groundRenderer == null || bytes == null)
+                                return;
+                            Texture2D texture;
+                            if (viewDxt != null)
+                            {
+                                texture = Dxt1TextureFromBytes("Imagery " + tile.X + ", " + tile.Y, viewDxt, width, height, viewMips);
+                            }
+                            else if (decoded)
+                            {
+                                texture = new Texture2D(width, height, TextureFormat.RGB24, true)
+                                {
+                                    wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Trilinear, anisoLevel = 4, name = "Imagery " + tile.X + ", " + tile.Y
+                                };
+                                texture.SetPixelData(rgb, 0);
+                                texture.Apply(true, false);
+                            }
+                            else
+                            {
+                                texture = new Texture2D(2, 2, TextureFormat.RGB24, true)
+                                {
+                                    wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Trilinear, anisoLevel = 4, name = "Imagery " + tile.X + ", " + tile.Y
+                                };
+                                if (!texture.LoadImage(bytes, false))
+                                {
+                                    Destroy(texture);
+                                    Debug.LogWarning("The picture of tile " + tile.X + ", " + tile.Y + " could not be read.");
+                                    return;
+                                }
+                            }
+                            if (meta != null && geoSettings != null && meta.Stamp != Georeference()?.Stamp)
+                                Debug.Log("The picture of tile " + tile.X + ", " + tile.Y + " was made for another place of the map.");
+                            LayPicture(tile, texture, meta);
+                        });
+                    }
+                    finally
+                    {
+                        if (!queued)
+                            aerialMainThread.Enqueue(() => storedImageryReading = false);
+                    }
+                });
             }
             if (satelliteWindow != null && IsShown(satelliteWindow))
             {
@@ -1343,6 +1667,7 @@ namespace OmsiMapEditor.UI
         {
             aerialCancel?.Cancel();
             satelliteWindow?.WorldMap.Shutdown();
+            ReleaseProfiler();
             ReleaseLocalization();
         }
 
@@ -1429,6 +1754,14 @@ namespace OmsiMapEditor.UI
                 geoSettings.PictureSize = pictureSize;
                 SaveGeo();
             }
+            var elevation = Argument("-satelliteElevation", 1);
+            if (elevation != null && geoSettings != null)
+            {
+                loadedElevationSource = null;
+                geoSettings.ElevationSource = string.Equals(elevation, "best", StringComparison.OrdinalIgnoreCase) ? null : elevation;
+                SaveGeo();
+                ShowGeo();
+            }
             var source = Argument("-satelliteSource", 1);
             if (source != null && geoSettings != null)
             {
@@ -1457,6 +1790,9 @@ namespace OmsiMapEditor.UI
                     LoadOwnPicture(pictureWest, pictureSouth, pictureEast, pictureNorth, pictureFile);
                 else
                     LoadOwnPicture(0, 0, 0, 0, pictureFile);
+                var pictureWait = Time.realtimeSinceStartup;
+                while (ownPictureLoadCount > 0 && Time.realtimeSinceStartup - pictureWait < 30f)
+                    yield return null;
                 if (double.TryParse(Argument("-pictureFit", 1), NumberStyles.Float, CultureInfo.InvariantCulture, out var turn) &&
                     double.TryParse(Argument("-pictureFit", 2), NumberStyles.Float, CultureInfo.InvariantCulture, out var east) &&
                     double.TryParse(Argument("-pictureFit", 3), NumberStyles.Float, CultureInfo.InvariantCulture, out var north) &&

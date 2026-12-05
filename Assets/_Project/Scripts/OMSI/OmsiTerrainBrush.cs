@@ -68,28 +68,59 @@ namespace OmsiMapEditor.OMSI
         /// <summary>The height of a sample, from whichever tile holds it; null where the map has no terrain.</summary>
         public float? Get(long gx, long gy)
         {
-            foreach (var tx in Owners(gx))
-                foreach (var ty in Owners(gy))
+            var tx = FloorDiv(gx, Cells);
+            var ty = FloorDiv(gy, Cells);
+            var lx = gx - tx * Cells;
+            var ly = gy - ty * Cells;
+            var data = Heights(tx, ty, out _);
+            if (data != null)
+                return data[ly * OmsiTerrain.Resolution + lx];
+            if (lx == 0)
+            {
+                data = Heights(tx - 1, ty, out _);
+                if (data != null)
+                    return data[ly * OmsiTerrain.Resolution + Cells];
+            }
+            if (ly == 0)
+            {
+                data = Heights(tx, ty - 1, out _);
+                if (data != null)
+                    return data[Cells * OmsiTerrain.Resolution + lx];
+                if (lx == 0)
                 {
-                    var data = Heights(tx, ty, out _);
+                    data = Heights(tx - 1, ty - 1, out _);
                     if (data != null)
-                        return data[(gy - ty * Cells) * OmsiTerrain.Resolution + (gx - tx * Cells)];
+                        return data[Cells * OmsiTerrain.Resolution + Cells];
                 }
+            }
             return null;
         }
 
         /// <summary>Sets a sample in every tile that holds it.</summary>
         public void Set(long gx, long gy, float height)
         {
-            foreach (var tx in Owners(gx))
-                foreach (var ty in Owners(gy))
-                {
-                    var data = Heights(tx, ty, out var tile);
-                    if (data == null)
-                        continue;
-                    data[(gy - ty * Cells) * OmsiTerrain.Resolution + (gx - tx * Cells)] = height;
-                    Changed.Add(tile);
-                }
+            var tx = FloorDiv(gx, Cells);
+            var ty = FloorDiv(gy, Cells);
+            var lx = gx - tx * Cells;
+            var ly = gy - ty * Cells;
+            SetInTile(tx, ty, lx, ly, height);
+            if (lx == 0)
+                SetInTile(tx - 1, ty, Cells, ly, height);
+            if (ly == 0)
+            {
+                SetInTile(tx, ty - 1, lx, Cells, height);
+                if (lx == 0)
+                    SetInTile(tx - 1, ty - 1, Cells, Cells, height);
+            }
+        }
+
+        private void SetInTile(long tx, long ty, long lx, long ly, float height)
+        {
+            var data = Heights(tx, ty, out var tile);
+            if (data == null)
+                return;
+            data[ly * OmsiTerrain.Resolution + lx] = height;
+            Changed.Add(tile);
         }
 
         /// <summary>The ground's height at a world position, between the samples around it; null outside the terrain.</summary>
@@ -108,15 +139,6 @@ namespace OmsiMapEditor.OMSI
             var u = fx - gx;
             var v = fy - gy;
             return (a.Value * (1 - u) + b.Value * u) * (1 - v) + (c.Value * (1 - u) + d.Value * u) * v;
-        }
-
-        /// <summary>The tiles along one axis that hold a sample: two on an edge between tiles, else one.</summary>
-        private static IEnumerable<long> Owners(long g)
-        {
-            var tile = FloorDiv(g, Cells);
-            yield return tile;
-            if (g - tile * Cells == 0)
-                yield return tile - 1;
         }
 
         private float[] Heights(long tx, long ty, out OmsiTileSummary tile)
@@ -171,19 +193,22 @@ namespace OmsiMapEditor.OMSI
             if (!(radius > 0.0) || !(seconds > 0.0))
                 return;
             var cell = grid.CellMeters;
+            var radiusSquared = radius * radius;
             var changes = new List<KeyValuePair<KeyValuePair<long, long>, float>>();
             for (var gy = (long)Math.Floor((y - radius) / cell); gy <= (long)Math.Ceiling((y + radius) / cell); gy++)
                 for (var gx = (long)Math.Floor((x - radius) / cell); gx <= (long)Math.Ceiling((x + radius) / cell); gx++)
                 {
                     var px = gx * cell;
                     var py = gy * cell;
-                    var distance = Math.Sqrt((px - x) * (px - x) + (py - y) * (py - y));
-                    if (distance > radius)
+                    var offsetX = px - x;
+                    var offsetY = py - y;
+                    var distanceSquared = offsetX * offsetX + offsetY * offsetY;
+                    if (distanceSquared > radiusSquared)
                         continue;
                     var current = grid.Get(gx, gy);
                     if (!current.HasValue)
                         continue;
-                    var falloff = 1.0 - distance / radius * (distance / radius);
+                    var falloff = 1.0 - distanceSquared / radiusSquared;
                     var weight = falloff * falloff;
                     var height = (double)current.Value;
                     double next;
@@ -330,16 +355,29 @@ namespace OmsiMapEditor.OMSI
         {
             if (summary == null)
                 throw new ArgumentNullException(nameof(summary));
+            return RoadPointsNear(summary.Tiles, summary.TileSizeMeters, profiles, x, y, within);
+        }
+
+        /// <summary>
+        /// Like <see cref="RoadPointsNear(OmsiMapSummary, OmsiSplineProfileCatalog, double, double, double)"/> over a pre-filtered set of tiles.
+        /// </summary>
+        internal static List<OmsiRoadPoint> RoadPointsNear(IEnumerable<OmsiTileSummary> tiles, double size, OmsiSplineProfileCatalog profiles, double x, double y, double within)
+        {
             var result = new List<OmsiRoadPoint>();
-            if (profiles == null)
+            if (profiles == null || tiles == null)
                 return result;
-            var size = summary.TileSizeMeters;
-            foreach (var tile in summary.Tiles)
+            foreach (var tile in tiles)
+            {
+                if (tile.Splines.Count == 0)
+                    continue;
+                var tileOriginX = tile.X * size;
+                var tileOriginY = tile.Y * size;
                 foreach (var spline in tile.Splines)
                 {
-                    var startX = tile.X * size + spline.LocalX;
-                    var startY = tile.Y * size + spline.LocalY;
-                    if (Math.Sqrt((startX - x) * (startX - x) + (startY - y) * (startY - y)) > spline.LengthMeters + within + 20.0)
+                    var dx = tileOriginX + spline.LocalX - x;
+                    var dy = tileOriginY + spline.LocalY - y;
+                    var reach = spline.LengthMeters + within + 20.0;
+                    if (dx * dx + dy * dy > reach * reach)
                         continue;
                     var profile = profiles.Get(spline.AssetPath);
                     if (profile == null || profile.EditorOnly || profile.LineKind != OmsiSplineLineKind.None)
@@ -347,17 +385,21 @@ namespace OmsiMapEditor.OMSI
                     var halfWidth = Math.Max(profile.RightEdge, -profile.LeftEdge);
                     if (!(halfWidth > 0.0))
                         continue;
+                    var pointReachSquared = (within + halfWidth) * (within + halfWidth);
                     var steps = Math.Max(1, (int)Math.Ceiling(spline.LengthMeters));
                     for (var step = 0; step <= steps; step++)
                     {
                         var along = spline.LengthMeters * step / steps;
                         OmsiMapGeometry.GetLocalFrameAt(spline, along, out var local, out _);
-                        var px = tile.X * size + local.X;
-                        var py = tile.Y * size + local.Y;
-                        if (Math.Sqrt((px - x) * (px - x) + (py - y) * (py - y)) <= within + halfWidth)
+                        var px = tileOriginX + local.X;
+                        var py = tileOriginY + local.Y;
+                        var pdx = px - x;
+                        var pdy = py - y;
+                        if (pdx * pdx + pdy * pdy <= pointReachSquared)
                             result.Add(new OmsiRoadPoint { X = px, Y = py, Height = spline.HeightAt(along), HalfWidth = halfWidth });
                     }
                 }
+            }
             return result;
         }
 
@@ -372,12 +414,20 @@ namespace OmsiMapEditor.OMSI
             var cell = grid.CellMeters;
             var px = gx * cell;
             var py = gy * cell;
+            var margin = cell * Math.Sqrt(2.0) + 0.1;
             double? cap = null;
-            foreach (var road in roads)
+            for (var index = 0; index < roads.Count; index++)
             {
-                var distance = Math.Sqrt((road.X - px) * (road.X - px) + (road.Y - py) * (road.Y - py));
-                if (distance <= road.HalfWidth + cell * Math.Sqrt(2.0) + 0.1)
-                    cap = Math.Min(cap ?? double.MaxValue, road.Height - BelowRoadMeters);
+                var road = roads[index];
+                var dx = road.X - px;
+                var dy = road.Y - py;
+                var limit = road.HalfWidth + margin;
+                if (dx * dx + dy * dy <= limit * limit)
+                {
+                    var candidate = road.Height - BelowRoadMeters;
+                    if (!cap.HasValue || candidate < cap.Value)
+                        cap = candidate;
+                }
             }
             if (!cap.HasValue)
                 return height;

@@ -130,5 +130,119 @@ namespace OmsiMapEditor.Tests
             Assert.AreEqual(OmsiJunctionPortState.Connected, met[2].State, met[2].Message);
             Assert.IsNull(OmsiJunctionCatalog.FindFree(summary, all, 110.2, 100, 1.0));
         }
+
+        [Test]
+        public void UpdateChecksForTilesMatchesFullCheckAfterSplineEdit()
+        {
+            var mapFolder = CreateTwoTileJunctionMap();
+            try
+            {
+                var source = new OmsiFolderSource(mapFolder);
+                var summary = OmsiMapReader.Read(source, "global.cfg");
+                var catalog = new OmsiJunctionCatalog(Path.GetDirectoryName(Path.GetDirectoryName(mapFolder)));
+                var ports = catalog.AllPorts(summary);
+                var initial = OmsiJunctionCatalog.Check(summary, ports);
+
+                // Remove spline on tile (0,0) in summary and compare incremental update against full check.
+                summary.Tiles[0].Splines.Clear();
+                var updated = OmsiJunctionCatalog.UpdateChecksForTiles(summary, ports, initial, new[] { summary.Tiles[0] });
+                var full = OmsiJunctionCatalog.Check(summary, ports);
+
+                Assert.AreEqual(full.Count, updated.Count);
+                for (var i = 0; i < full.Count; i++)
+                {
+                    Assert.AreSame(full[i].Port, updated[i].Port);
+                    Assert.AreEqual(full[i].State, updated[i].State);
+                    Assert.AreEqual(full[i].Message, updated[i].Message);
+                }
+
+                // Null or mismatched existingChecks falls back to full check.
+                var fromNull = OmsiJunctionCatalog.UpdateChecksForTiles(summary, ports, null, new[] { summary.Tiles[0] });
+                Assert.AreEqual(full.Count, fromNull.Count);
+                for (var i = 0; i < full.Count; i++)
+                    Assert.AreEqual(full[i].State, fromNull[i].State);
+            }
+            finally
+            {
+                if (Directory.Exists(mapFolder))
+                    Directory.Delete(mapFolder, true);
+            }
+        }
+
+        [Test]
+        public void CheckHandlesCrossTilePartnersAndNegativeTileCoordinates()
+        {
+            var catalog = new OmsiJunctionCatalog(installation);
+            var summary = new OmsiMapSummary();
+            var west = new OmsiTileSummary { X = -1, Y = -1, IsAvailable = true };
+            var east = new OmsiTileSummary { X = 0, Y = -1, IsAvailable = true };
+            var far = new OmsiTileSummary { X = 3, Y = 0, IsAvailable = true };
+            summary.Tiles.Add(west);
+            summary.Tiles.Add(east);
+            summary.Tiles.Add(far);
+
+            // Port 0 of west junction is at world (-0.01, -200), facing east (90°).
+            var westJunction = new OmsiObjectRecord { AssetPath = Junction, Id = 1, LocalX = 289.99, LocalY = 100, Height = 2, HeadingDegrees = 90 };
+            west.Objects.Add(westJunction);
+            // Port 0 of east junction is at world (0.01, -200), facing west (270°): meets westJunction across x=0 tile border.
+            var eastJunction = new OmsiObjectRecord { AssetPath = Junction, Id = 2, LocalX = 10.01, LocalY = 100, Height = 2, HeadingDegrees = 270 };
+            east.Objects.Add(eastJunction);
+            // Distant junction on tile (3, 0).
+            var farJunction = new OmsiObjectRecord { AssetPath = Junction, Id = 3, LocalX = 50, LocalY = 50, Height = 0, HeadingDegrees = 0 };
+            far.Objects.Add(farJunction);
+
+            var ports = catalog.AllPorts(summary);
+            var checks = OmsiJunctionCatalog.Check(summary, ports);
+
+            Assert.AreEqual(OmsiJunctionPortState.Connected, checks[0].State, checks[0].Message);
+            Assert.AreSame(eastJunction, checks[0].Partner.Object);
+            Assert.AreEqual(OmsiJunctionPortState.Connected, checks[2].State, checks[2].Message);
+            Assert.AreSame(westJunction, checks[2].Partner.Object);
+            Assert.AreEqual(OmsiJunctionPortState.Unconnected, checks[4].State);
+
+            // Incremental update on tile (-1, -1) must preserve the distant tile (3, 0) check instance.
+            var updated = OmsiJunctionCatalog.UpdateChecksForTiles(summary, ports, checks, new[] { west });
+            Assert.AreSame(checks[4], updated[4]);
+            Assert.AreSame(checks[5], updated[5]);
+        }
+
+        [Test]
+        public void HelpersIsThreadSafeUnderConcurrentReads()
+        {
+            var catalog = new OmsiJunctionCatalog(installation);
+            var tasks = Enumerable.Range(0, 16)
+                .Select(i => System.Threading.Tasks.Task.Run(() =>
+                {
+                    var list = catalog.Helpers(Junction);
+                    Assert.AreEqual(2, list.Count);
+                    var missing = catalog.Problem(@"Sceneryobjects\Test\missing-" + (i % 4) + ".sco");
+                    Assert.IsNotNull(missing);
+                }))
+                .ToArray();
+            System.Threading.Tasks.Task.WaitAll(tasks);
+        }
+
+        private string CreateTwoTileJunctionMap()
+        {
+            var mapFolder = Path.Combine(installation, "maps", "TwoTile-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(mapFolder);
+            File.WriteAllBytes(Path.Combine(mapFolder, "global.cfg"), Encoding.ASCII.GetBytes(
+                "File created with a test\r\n\r\n" +
+                "[name]\r\nTwoTile\r\n\r\n" +
+                "[map]\r\n0\r\n0\r\ntile_0_0.map\r\n\r\n" +
+                "[map]\r\n1\r\n0\r\ntile_1_0.map\r\n"));
+            // Tile (0,0): junction at (280, 100) facing east (port 0 at world 290,100), spline leaving east into tile (1,0).
+            File.WriteAllBytes(Path.Combine(mapFolder, "tile_0_0.map"), Encoding.ASCII.GetBytes(
+                "[version]\r\n14\r\n\r\n" +
+                "[object]\r\n0\r\n" + Junction + "\r\n10\r\n280\r\n100\r\n2\r\n90\r\n0\r\n0\r\n0\r\n\r\n" +
+                "[spline]\r\n0\r\nSplines\\road.sli\r\n20\r\n0\r\n0\r\n290\r\n2\r\n100\r\n90\r\n30\r\n0\r\n0\r\n0\r\n0\r\n0\r\n0\r\n0\r\n0\r\n\r\n"));
+            // Tile (1,0): junction at local (30, 100) = world (330, 100) facing west (port 0 at world 320,100), meeting spline #20's end,
+            // plus a second spline leaving its other port.
+            File.WriteAllBytes(Path.Combine(mapFolder, "tile_1_0.map"), Encoding.ASCII.GetBytes(
+                "[version]\r\n14\r\n\r\n" +
+                "[object]\r\n0\r\n" + Junction + "\r\n11\r\n30\r\n100\r\n2\r\n270\r\n0\r\n0\r\n0\r\n\r\n" +
+                "[spline]\r\n0\r\nSplines\\other.sli\r\n21\r\n0\r\n0\r\n30\r\n2.5\r\n90\r\n180\r\n20\r\n0\r\n0\r\n0\r\n0\r\n0\r\n0\r\n0\r\n0\r\n\r\n"));
+            return mapFolder;
+        }
     }
 }

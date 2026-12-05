@@ -15,11 +15,15 @@ namespace OmsiMapEditor.UI
     internal sealed class RoadSurfaceCatalog
     {
         private const int PreviewSize = 64;
+        private const int MaxPreviewsKept = 256;
 
         private readonly Dictionary<string, Texture2D> previews = new Dictionary<string, Texture2D>(StringComparer.OrdinalIgnoreCase);
+        private readonly Queue<string> previewAge = new Queue<string>();
         private readonly HashSet<string> previewRequested = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Queue<string> previewQueue = new Queue<string>();
         private readonly object previewLock = new object();
         private readonly List<KeyValuePair<string, OmsiImage>> previewsDone = new List<KeyValuePair<string, OmsiImage>>();
+        private Task previewWorker;
         private HashSet<string> excludedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private Task<List<string>> list;
 
@@ -48,8 +52,10 @@ namespace OmsiMapEditor.UI
                 if (texture != null)
                     UnityEngine.Object.Destroy(texture);
             previews.Clear();
+            previewAge.Clear();
             lock (previewLock)
             {
+                previewQueue.Clear();
                 previewRequested.Clear();
                 previewsDone.Clear();
             }
@@ -84,28 +90,48 @@ namespace OmsiMapEditor.UI
                 return texture;
             if (InstallationRoot == null)
                 return null;
+            var root = InstallationRoot;
             lock (previewLock)
+            {
                 if (!previewRequested.Add(path))
                     return null;
-            var root = InstallationRoot;
-            Task.Run(() =>
+                previewQueue.Enqueue(path);
+                if (previewWorker != null && !previewWorker.IsCompleted)
+                    return null;
+                previewWorker = Task.Run(() => DrainPreviewQueue(root));
+            }
+            return null;
+        }
+
+        private void DrainPreviewQueue(string root)
+        {
+            while (true)
             {
+                string path;
+                lock (previewLock)
+                {
+                    if (previewQueue.Count == 0 || !string.Equals(root, InstallationRoot, StringComparison.OrdinalIgnoreCase))
+                        return;
+                    path = previewQueue.Dequeue();
+                }
                 OmsiImage image = null;
                 try
                 {
                     var file = OmsiRelativePath.Resolve(root, path);
                     var bytes = File.Exists(file) ? File.ReadAllBytes(file) : File.ReadAllBytes(Path.ChangeExtension(file, ".dds"));
-                    if (OmsiImageReader.TryDecode(bytes, out var decoded))
-                        image = decoded.Reduce(PreviewSize);
+                    if (OmsiImageReader.TryDecode(bytes, PreviewSize, out var decoded))
+                        image = decoded;
                 }
                 catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException || exception is ArgumentException)
                 {
                     // Without a preview the tile stays plain.
                 }
                 lock (previewLock)
-                    previewsDone.Add(new KeyValuePair<string, OmsiImage>(path, image));
-            });
-            return null;
+                {
+                    if (string.Equals(root, InstallationRoot, StringComparison.OrdinalIgnoreCase))
+                        previewsDone.Add(new KeyValuePair<string, OmsiImage>(path, image));
+                }
+            }
         }
 
         /// <summary>Turns previews read on the worker threads into textures. True when there were some.</summary>
@@ -140,6 +166,22 @@ namespace OmsiMapEditor.UI
                     texture.Apply(false, true);
                 }
                 previews[pair.Key] = texture;
+                if (texture != null)
+                {
+                    previewAge.Enqueue(pair.Key);
+                    while (previewAge.Count > MaxPreviewsKept)
+                    {
+                        var oldest = previewAge.Dequeue();
+                        if (previews.TryGetValue(oldest, out var dropped))
+                        {
+                            previews.Remove(oldest);
+                            lock (previewLock)
+                                previewRequested.Remove(oldest);
+                            if (dropped != null)
+                                UnityEngine.Object.Destroy(dropped);
+                        }
+                    }
+                }
             }
             PreviewsChanged?.Invoke();
             return true;

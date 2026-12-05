@@ -113,6 +113,8 @@ namespace OmsiMapEditor.UI
         /// <summary>Esc with the focus on nothing: the key targets the panel root and would never reach the shell root's handler.</summary>
         private void OnPanelRootKey(KeyDownEvent evt)
         {
+            if (TryCaptureKeybind(evt))
+                return;
             if (evt.keyCode != KeyCode.Escape || evt.target != rootElement?.panel?.visualTree || !AnyModalDialogShown())
                 return;
             OnEscape(evt);

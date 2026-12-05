@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using OmsiMapEditor.Core.Localization;
 using OmsiMapEditor.OMSI;
 using UnityEngine;
@@ -37,6 +38,15 @@ namespace OmsiMapEditor.UI
         private bool timetableNewLineOpen;
         private string timetableNewLineName = string.Empty;
         private string timetableNewLineGroup;
+        private int timetableLoadGeneration;
+
+        private struct TimetableLoadResult
+        {
+            public List<string> LineNames;
+            public List<string> TripNames;
+            public Dictionary<int, string> StopNames;
+            public Exception StopNamesError;
+        }
 
         private void SetUpTimetable(VisualElement root)
         {
@@ -68,19 +78,62 @@ namespace OmsiMapEditor.UI
             return button;
         }
 
-        private void OpenTimetable(string line)
+        private static TimetableLoadResult ReadTimetableData(OmsiMapSession activeSession)
+        {
+            var lineNames = activeSession.TimetableLineNames();
+            var tripNames = activeSession.Workspace.EnumerateFiles("TTData", "*.ttp", false)
+                .Select(path => Path.GetFileNameWithoutExtension(path))
+                .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            Dictionary<int, string> stopNames;
+            Exception stopNamesError = null;
+            try
+            {
+                stopNames = OmsiTimetable.Read(activeSession.Workspace).BusStops
+                    .GroupBy(stop => stop.ObjectId)
+                    .ToDictionary(group => group.Key, group => group.First().Name);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException || exception is IOException)
+            {
+                stopNames = new Dictionary<int, string>();
+                stopNamesError = exception;
+            }
+            return new TimetableLoadResult
+            {
+                LineNames = lineNames,
+                TripNames = tripNames,
+                StopNames = stopNames,
+                StopNamesError = stopNamesError
+            };
+        }
+
+        private void ApplyTimetableData(TimetableLoadResult data, string line)
+        {
+            if (data.StopNamesError != null)
+                Debug.LogException(data.StopNamesError);
+            timetableLineNames = data.LineNames;
+            timetableTripNames = data.TripNames;
+            timetableStopNames = data.StopNames;
+            timetableLine = timetableLineNames.Find(name => string.Equals(name, line, StringComparison.OrdinalIgnoreCase)) ??
+                            (timetableLineNames.Count > 0 ? timetableLineNames[0] : null);
+            timetableTour = 0;
+            seriesTrip = null;
+            RefreshTimetable();
+        }
+
+        private void OpenTimetableSync(string line)
         {
             if (timetableDialog == null || currentSummary == null || session == null || !session.CanEdit || EditingVariant)
                 return;
+            timetableLoadGeneration++;
             timetableLines.Clear();
             timetableTrips.Clear();
             timetableDirtyLines.Clear();
             timetableDirtyTrips.Clear();
+            TimetableLoadResult data;
             try
             {
-                timetableLineNames = session.TimetableLineNames();
-                timetableTripNames = session.Workspace.EnumerateFiles("TTData", "*.ttp", false)
-                    .Select(path => Path.GetFileNameWithoutExtension(path)).OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToList();
+                data = ReadTimetableData(session);
             }
             catch (Exception exception) when (exception is InvalidOperationException || exception is IOException)
             {
@@ -88,25 +141,58 @@ namespace OmsiMapEditor.UI
                 SetStatusT("timetable.status.failed", ("reason", exception.Message));
                 return;
             }
-            try
+            ApplyTimetableData(data, line);
+            timetableDialog.Show();
+        }
+
+        private void OpenTimetable(string line)
+        {
+            if (timetableDialog == null || currentSummary == null || session == null || !session.CanEdit || EditingVariant)
+                return;
+            if (rootElement == null)
             {
-                timetableStopNames = OmsiTimetable.Read(session.Workspace).BusStops.GroupBy(stop => stop.ObjectId).ToDictionary(group => group.Key, group => group.First().Name);
+                OpenTimetableSync(line);
+                return;
             }
-            catch (Exception exception) when (exception is InvalidOperationException || exception is IOException)
-            {
-                Debug.LogException(exception);
-                timetableStopNames = new Dictionary<int, string>();
-            }
-            timetableLine = timetableLineNames.Find(name => string.Equals(name, line, StringComparison.OrdinalIgnoreCase)) ??
-                            (timetableLineNames.Count > 0 ? timetableLineNames[0] : null);
+            timetableLines.Clear();
+            timetableTrips.Clear();
+            timetableDirtyLines.Clear();
+            timetableDirtyTrips.Clear();
+            timetableLineNames = new List<string>();
+            timetableTripNames = new List<string>();
+            timetableLine = null;
             timetableTour = 0;
             seriesTrip = null;
-            RefreshTimetable();
+            timetableBody.Clear();
             timetableDialog.Show();
+            var generation = ++timetableLoadGeneration;
+            var activeSession = session;
+            var summary = currentSummary;
+            var requestedLine = line;
+            var task = Task.Run(() => ReadTimetableData(activeSession));
+            IVisualElementScheduledItem poll = null;
+            poll = rootElement.schedule.Execute(() =>
+            {
+                if (!task.IsCompleted)
+                    return;
+                poll.Pause();
+                if (generation != timetableLoadGeneration || currentSummary != summary || session != activeSession || !OverlayRegistry.IsShown(timetableDialog.Overlay))
+                    return;
+                if (task.IsFaulted)
+                {
+                    var failure = task.Exception?.GetBaseException() ?? task.Exception;
+                    Debug.LogException(failure);
+                    SetStatusT("timetable.status.failed", ("reason", failure?.Message ?? string.Empty));
+                    timetableDialog.Hide();
+                    return;
+                }
+                ApplyTimetableData(task.Result, requestedLine);
+            }).Every(50);
         }
 
         private void CloseTimetable()
         {
+            timetableLoadGeneration++;
             timetableDialog.Hide();
         }
 
@@ -575,7 +661,7 @@ namespace OmsiMapEditor.UI
             if (Array.IndexOf(args, "-timetable") < 0 || session == null || !session.CanEdit)
                 return;
             var line = argument("-timetable", 1);
-            OpenTimetable(line != null && line.StartsWith("-", StringComparison.Ordinal) ? null : line);
+            OpenTimetableSync(line != null && line.StartsWith("-", StringComparison.Ordinal) ? null : line);
             // -timetableShift minutes, -timetableSeries trip profile from to every, -timetableApply
             if (double.TryParse(argument("-timetableShift", 1), NumberStyles.Float, CultureInfo.InvariantCulture, out var shift) && timetableLine != null)
             {

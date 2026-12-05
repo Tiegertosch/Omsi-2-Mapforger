@@ -62,6 +62,14 @@ namespace OmsiMapEditor.OMSI
             return (float[])heights.Clone();
         }
 
+        /// <summary>An immutable terrain built from 61 × 61 heights (copied), row by row from the south edge.</summary>
+        public static OmsiTerrain FromHeights(float[] heights)
+        {
+            if (heights == null || heights.Length != Resolution * Resolution)
+                throw new ArgumentException("A terrain has 61 × 61 heights.", nameof(heights));
+            return new OmsiTerrain((float[])heights.Clone());
+        }
+
         /// <summary>A terrain file with these heights, as <see cref="Parse"/> reads it.</summary>
         public static byte[] Encode(float[] heights)
         {

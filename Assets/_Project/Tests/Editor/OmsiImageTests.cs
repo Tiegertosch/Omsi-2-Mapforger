@@ -94,6 +94,81 @@ namespace OmsiMapEditor.Tests
         }
 
         [Test]
+        public void TryReadCompressedSlicesKeptMipsAndTryDecodeSelectsMipWithinLimit()
+        {
+            // 8 × 8 DXT1 with two mip levels: mip 0 (32 bytes) pure red, mip 1 (8 bytes) pure blue.
+            var mipData = new byte[32 + 8];
+            for (var block = 0; block < 4; block++)
+            {
+                mipData[block * 8 + 0] = 0x00;
+                mipData[block * 8 + 1] = 0xF8;
+            }
+            mipData[32 + 0] = 0x1F;
+            mipData[32 + 1] = 0x00;
+
+            var bytes = Dds(8, 8, 0x4, 0x31545844, 0, 0, 0, 0, 0, mipData);
+            BitConverter.GetBytes(0x20000).CopyTo(bytes, 8);
+            BitConverter.GetBytes(2).CopyTo(bytes, 28);
+
+            Assert.IsTrue(OmsiImageReader.TryReadCompressed(bytes, 4, out var compressed));
+            Assert.AreEqual(4, compressed.Width);
+            Assert.AreEqual(1, compressed.LevelCount);
+            Assert.AreEqual(0, compressed.LevelOffset(0));
+            Assert.AreEqual(8, compressed.Data.Length);
+            Assert.AreEqual(0x1F, compressed.Data[0]);
+
+            Assert.IsTrue(OmsiImageReader.TryDecode(bytes, 4, out var decoded));
+            Assert.AreEqual(4, decoded.Width);
+            Assert.AreEqual(4, decoded.Height);
+            CollectionAssert.AreEqual(new byte[] { 0, 0, 255, 255 }, decoded.Pixels.Take(4).ToArray());
+        }
+
+        [Test]
+        public void ReduceDownscalesMultiStepInOnePass()
+        {
+            var pixels = new byte[16 * 16];
+            for (var y = 0; y < 16; y++)
+                for (var x = 0; x < 16; x++)
+                    pixels[y * 16 + x] = (byte)((x / 4) * 20 + (y / 4) * 40);
+
+            var reduced = new OmsiImage(16, 16, 1, pixels).Reduce(4);
+
+            Assert.AreEqual(4, reduced.Width);
+            Assert.AreEqual(4, reduced.Height);
+            Assert.AreEqual(0, reduced.Pixels[0]);
+            Assert.AreEqual(20, reduced.Pixels[1]);
+            Assert.AreEqual(40, reduced.Pixels[4]);
+            Assert.AreEqual(180, reduced.Pixels[15]);
+        }
+
+        [Test]
+        public void PngRgba32RoundTripsExactPixels()
+        {
+            var pixels = new byte[4 * 3 * 4];
+            for (var i = 0; i < pixels.Length; i++)
+                pixels[i] = (byte)((i * 37 + 13) & 255);
+
+            var png = OmsiPng.EncodeRgba32(4, 3, pixels);
+            Assert.IsTrue(OmsiPng.TryDecodeRgba32(png, out var width, out var height, out var decoded));
+            Assert.AreEqual(4, width);
+            Assert.AreEqual(3, height);
+            CollectionAssert.AreEqual(pixels, decoded);
+        }
+
+        [Test]
+        public void PngTryDecodeRgba32RejectsCorruptAndNonRgbaFiles()
+        {
+            var grey16 = OmsiPng.EncodeGrey16(2, 2, new ushort[] { 0, 100, 200, 65535 });
+            var valid = OmsiPng.EncodeRgba32(2, 2, new byte[16]);
+            var truncated = valid.Take(valid.Length - 10).ToArray();
+
+            Assert.IsFalse(OmsiPng.TryDecodeRgba32(null, out _, out _, out _));
+            Assert.IsFalse(OmsiPng.TryDecodeRgba32(new byte[] { 1, 2, 3, 4 }, out _, out _, out _));
+            Assert.IsFalse(OmsiPng.TryDecodeRgba32(grey16, out _, out _, out _));
+            Assert.IsFalse(OmsiPng.TryDecodeRgba32(truncated, out _, out _, out _));
+        }
+
+        [Test]
         public void ReadsGroundTexturesAndTheirMaskPaths()
         {
             var folder = Path.Combine(Path.GetTempPath(), "mapforge-ground-" + Guid.NewGuid().ToString("N"));

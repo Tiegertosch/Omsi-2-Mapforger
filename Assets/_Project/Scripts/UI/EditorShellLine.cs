@@ -40,6 +40,16 @@ namespace OmsiMapEditor.UI
         private List<OmsiMapPoint[]> lineHoverLines = new List<OmsiMapPoint[]>();
         private string lineHoverText = string.Empty;
         private int lineHoverKey = -1;
+        private int lineLoadGeneration;
+        private Task<LineToolLoadResult> lineLoadTask;
+
+        private struct LineToolLoadResult
+        {
+            public OmsiTimetable Timetable;
+            public bool RightHand;
+            public List<OmsiTripStopChoice> Stops;
+            public List<string> Groups;
+        }
 
         private List<OmsiTripStopChoice> CurrentLineList => lineBackMode ? lineBack : lineOut;
 
@@ -118,6 +128,52 @@ namespace OmsiMapEditor.UI
             host.Add(lineOptions);
         }
 
+        private static LineToolLoadResult ReadLineToolData(OmsiMapSession activeSession, OmsiMapSummary summary)
+        {
+            return new LineToolLoadResult
+            {
+                Timetable = OmsiTimetable.Read(activeSession.Workspace),
+                RightHand = !activeSession.HasLeftHandTraffic(),
+                Stops = activeSession.ListStopObjects(summary),
+                Groups = activeSession.ReadAiGroups()
+            };
+        }
+
+        private void ApplyLineToolData(LineToolLoadResult data)
+        {
+            lineTimetable = data.Timetable;
+            lineRightHand = data.RightHand;
+            lineObjects = data.Stops;
+            // Stops the draft holds stay the same objects, so renaming and the lists keep agreeing.
+            ReplaceDraftStops();
+            var groups = data.Groups;
+            if (lineGroup == null || groups.Count > 0 && !groups.Contains(lineGroup))
+                lineGroup = groups.Find(each => each.IndexOf("bus", StringComparison.OrdinalIgnoreCase) >= 0) ?? (groups.Count > 0 ? groups[0] : string.Empty);
+            lineOptions.SetGroups(groups, lineGroup);
+            lineOptions.SetName(lineName);
+            ApplyTripEditDraft();
+            LineChanged(true);
+            SetStatusT("line.status.start");
+        }
+
+        private void WaitForLineLoad()
+        {
+            var task = lineLoadTask;
+            if (task == null)
+                return;
+            lineLoadGeneration++;
+            lineLoadTask = null;
+            try
+            {
+                ApplyLineToolData(task.GetAwaiter().GetResult());
+            }
+            catch (Exception exception) when (exception is InvalidOperationException || exception is IOException)
+            {
+                Debug.LogException(exception);
+                SetStatusT("line.status.failed", ("reason", exception.Message));
+            }
+        }
+
         private void BeginLineTool()
         {
             if (lineOptions == null || mapCanvas == null || currentSummary == null || session == null)
@@ -128,30 +184,49 @@ namespace OmsiMapEditor.UI
             lineOptions.style.display = DisplayStyle.Flex;
             objectsPanelHost.style.display = DisplayStyle.Flex;
             mapCanvas.BeginRoad();
-            try
-            {
-                lineTimetable = OmsiTimetable.Read(session.Workspace);
-                lineRightHand = !session.HasLeftHandTraffic();
-                lineObjects = session.ListStopObjects(currentSummary);
-            }
-            catch (Exception exception) when (exception is InvalidOperationException || exception is IOException)
-            {
-                Debug.LogException(exception);
-                SetStatusT("line.status.failed", ("reason", exception.Message));
-                return;
-            }
-            // Stops the draft holds stay the same objects, so renaming and the lists keep agreeing.
-            ReplaceDraftStops();
-            var groups = session.ReadAiGroups();
-            if (lineGroup == null || groups.Count > 0 && !groups.Contains(lineGroup))
-                lineGroup = groups.Find(each => each.IndexOf("bus", StringComparison.OrdinalIgnoreCase) >= 0) ?? (groups.Count > 0 ? groups[0] : string.Empty);
-            lineOptions.SetGroups(groups, lineGroup);
             lineOptions.SetName(lineName);
-            ApplyTripEditDraft();
             lineNetwork = null;
             StartLineNetwork();
-            LineChanged(true);
-            SetStatusT("line.status.start");
+            var activeSession = session;
+            var summary = currentSummary;
+            var synchronousEditTrip = lineEditTrip != null && Array.IndexOf(Environment.GetCommandLineArgs(), "-editTrip") >= 0;
+            if (rootElement == null || synchronousEditTrip)
+            {
+                lineLoadGeneration++;
+                lineLoadTask = null;
+                try
+                {
+                    ApplyLineToolData(ReadLineToolData(activeSession, summary));
+                }
+                catch (Exception exception) when (exception is InvalidOperationException || exception is IOException)
+                {
+                    Debug.LogException(exception);
+                    SetStatusT("line.status.failed", ("reason", exception.Message));
+                }
+                return;
+            }
+            var generation = ++lineLoadGeneration;
+            var task = Task.Run(() => ReadLineToolData(activeSession, summary));
+            lineLoadTask = task;
+            LineChanged(false);
+            IVisualElementScheduledItem poll = null;
+            poll = rootElement.schedule.Execute(() =>
+            {
+                if (!task.IsCompleted)
+                    return;
+                poll.Pause();
+                if (generation != lineLoadGeneration || activeTool != EditorTool.Line || currentSummary != summary || session != activeSession)
+                    return;
+                lineLoadTask = null;
+                if (task.IsFaulted)
+                {
+                    var failure = task.Exception?.GetBaseException() ?? task.Exception;
+                    Debug.LogException(failure);
+                    SetStatusT("line.status.failed", ("reason", failure?.Message ?? string.Empty));
+                    return;
+                }
+                ApplyLineToolData(task.Result);
+            }).Every(50);
         }
 
         /// <summary>The draft's stops after the map was read again: the same objects by ID.</summary>
@@ -255,6 +330,8 @@ namespace OmsiMapEditor.UI
             mapCanvas?.EndRoad();
             mapCanvas?.ClearRoadPreview();
             lineNetworkTask = null;
+            lineLoadGeneration++;
+            lineLoadTask = null;
             LeaveTripEdit();
             if (lineOptions != null)
                 lineOptions.style.display = DisplayStyle.None;
@@ -535,9 +612,11 @@ namespace OmsiMapEditor.UI
             StartRoutesBuild(currentSummary);
             // The files just written are checked as the map check does: a line that OMSI would not run is reported now, not in the game.
             var findings = new List<string>();
+            OmsiTimetable refreshedTimetable = null;
             try
             {
-                foreach (var problem in OmsiTimetableCheck.Check(OmsiTimetable.Read(session.Workspace), currentSummary).Problems)
+                refreshedTimetable = OmsiTimetable.Read(session.Workspace);
+                foreach (var problem in OmsiTimetableCheck.Check(refreshedTimetable, currentSummary).Problems)
                     findings.Add(problem.ToString());
             }
             catch (Exception exception) when (exception is InvalidOperationException || exception is IOException)
@@ -559,7 +638,8 @@ namespace OmsiMapEditor.UI
             lineName = string.Empty;
             lineOptions.SetName(string.Empty);
             OpenTimetable(line);
-            lineTimetable = OmsiTimetable.Read(session.Workspace);
+            if (refreshedTimetable != null)
+                lineTimetable = refreshedTimetable;
             LineChanged(true);
         }
 
@@ -569,6 +649,7 @@ namespace OmsiMapEditor.UI
             if (Array.IndexOf(args, "-line") < 0 || session == null || !session.CanEdit)
                 return;
             SetTool(EditorTool.Line);
+            WaitForLineLoad();
             if (lineNetworkTask != null)
                 lineNetworkTask.Wait();
             lineNetwork = lineNetworkTask?.Result ?? lineNetwork ?? OmsiPathNetwork.ForMap(currentSummary, OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath));

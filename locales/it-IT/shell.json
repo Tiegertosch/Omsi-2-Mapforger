@@ -34,6 +34,8 @@
   "menu.view.satellite.tooltip": "Posiziona la mappa sulla Terra e carica le immagini dall'alto e dall'altezza del terreno per il suo tiles, senza alcun tasto, come fa openMapper.",
   "menu.view.road_builder": "Costruttore di strade...",
   "menu.view.check": "Controlla la mappa...",
+  "menu.view.profiler": "Profiler delle prestazioni...",
+  "menu.view.profiler.tooltip": "Apri la finestra del profiler delle prestazioni in tempo reale (F8).",
   "menu.help.check_updates": "Controlla aggiornamenti...",
   "menu.help.check_updates.tooltip": "Cerca su GitHub una versione più recente di MapWorks e installala",
   "menu.help.report_bug": "Segnala un errore...",

@@ -30,7 +30,7 @@
   "terrain.export": "Exportieren...",
   "terrain.export.tooltip": "Schreibt den Boden aller Kacheln als 16-Bit-Grau-PNG, ein Pixel je Geländepunkt, mit tiefster und höchster Höhe in einer .txt daneben",
   "terrain.import": "Importieren...",
-  "terrain.import.tooltip": "Legt ein graues Bild (PNG mit 8 oder 16 Bit oder TIFF; ein TIFF mit echten Höhen bringt seine Meter mit) über alle Kacheln, auf die äußeren Ränder der Karte gestreckt",
+  "terrain.import.tooltip": "Importiert PNG, TIFF oder ASCII-DEM (.asc); verortete Höhenmodelle lassen sich nach Koordinaten platzieren oder über alle Kacheln strecken",
   "terrain.black.tooltip": "Die Höhe, für die Schwarz steht",
   "terrain.white.tooltip": "Die Höhe, für die Weiß steht",
   "terrain.smoothing.tooltip": "Durchgänge, die jedes Pixel mit seinen Nachbarn mitteln und so die Stufen eines 8-Bit-Bilds verbergen",
@@ -46,5 +46,12 @@
   "terrain.black_adds": "Schwarz addiert (m)",
   "terrain.black_is": "Schwarz ist (m)",
   "terrain.white_adds": "Weiß addiert (m)",
-  "terrain.white_is": "Weiß ist (m)"
+  "terrain.white_is": "Weiß ist (m)",
+  "terrain.import.georef": "Nach Kartenkoordinaten platzieren",
+  "terrain.import.georef.tooltip": "Liest das Höhenmodell an der geografischen Position jeder Kachel, statt es über die Karte zu strecken",
+  "terrain.import.crs": "Koordinatensystem",
+  "terrain.import.crs.tooltip": "Projektion der DEM-Datei (aus GeoTIFF-Tags oder einer vorhandenen .prj-Begleitdatei erkannt)",
+  "terrain.import.vertical_offset": "Höhenversatz (m)",
+  "terrain.import.vertical_offset.tooltip": "Wird zu jeder DEM-Höhe addiert (z. B. -1,30 m von Hong Kong Principal Datum auf mittleren Meeresspiegel)",
+  "terrain.import.no_overlap": "Das Höhenmodell überlappt die Koordinaten dieser Karte nicht."
 }

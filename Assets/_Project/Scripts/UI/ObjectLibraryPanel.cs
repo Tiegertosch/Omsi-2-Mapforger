@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using OmsiMapEditor.Core;
 using OmsiMapEditor.Core.Localization;
 using OmsiMapEditor.OMSI;
 using UnityEngine;
@@ -19,14 +20,12 @@ namespace OmsiMapEditor.UI
     /// </summary>
     internal sealed class ObjectLibraryPanel : VisualElement
     {
-        private enum Tab { InMap, Favorites, Library, Category }
-
-        /// <summary>At most this many tiles are built at once; a last tile shows more.</summary>
-        private const int PageSize = 120;
+        private enum Tab { InMap, Recent, Favorites, Library, Category }
 
         /// <summary>The list follows the search field this long after the last key, so typing does not sort a large library per letter.</summary>
         private const int SearchDelayMilliseconds = 150;
 
+        private const string RecentKey = "Mapforge.RecentObjects";
         private const string FavoritesKey = "Mapforge.ObjectFavorites";
         private const string RandomHeadingKey = "Mapforge.RandomHeading";
         private const string DlcFoldersKey = "Mapforge.DlcFolders";
@@ -34,27 +33,23 @@ namespace OmsiMapEditor.UI
 
         private sealed class Entry
         {
-            public bool IsFolder;
             public string Path;
             public string Name;
             public bool IsDlc;
 
-            /// <summary>A folder the user marked as DLC, or an object below one.</summary>
+            /// <summary>An object below a folder the user marked as DLC.</summary>
             public bool IsMarked;
-
-            /// <summary>A folder whose objects all come with the base game; every player has them, so it cannot be marked as DLC.</summary>
-            public bool IsBaseGame;
 
             public int Count;
         }
 
         private readonly List<Entry> entries = new List<Entry>();
         private readonly Dictionary<Button, KeyValuePair<Tab, OmsiObjectCategory>> tabButtons = new Dictionary<Button, KeyValuePair<Tab, OmsiObjectCategory>>();
+        private readonly RecentAssetStore recent = new RecentAssetStore();
         private readonly HashSet<string> favorites = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly SortedSet<string> dlcFolders = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> expandedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly TextField search;
-        private readonly VisualElement folderBar;
-        private readonly Label folderLabel;
         private readonly ScrollView tiles;
         private readonly Label emptyLabel;
         private string hint;
@@ -71,6 +66,7 @@ namespace OmsiMapEditor.UI
         private string rowPlan;
         private bool rowPlanWarning;
         private readonly Dictionary<string, VisualElement> tileByPath = new Dictionary<string, VisualElement>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> previewRequested = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private IVisualElementScheduledItem searchRefresh;
 
         private IReadOnlyList<string> library;
@@ -82,7 +78,7 @@ namespace OmsiMapEditor.UI
         private OmsiObjectCategory category = OmsiObjectCategory.Buildings;
         private string folder = RootFolder;
         private string chosen;
-        private int shownPages = 1;
+        private int currentPage = 1;
 
         // The options column beside the picker: for placing objects, or another tool's, such as the row tool's.
         private readonly VisualElement placingOptions;
@@ -97,6 +93,7 @@ namespace OmsiMapEditor.UI
             pickingMode = PickingMode.Ignore;
             LoadFavorites();
             LoadDlcFolders();
+            recent.Load(PlayerPrefs.GetString(RecentKey, string.Empty));
 
             // The options on the left.
             // The options scroll once they are taller than the panels of the bar may be (ADR 098, 210 px).
@@ -139,8 +136,9 @@ namespace OmsiMapEditor.UI
             shownOptions = options;
 
             // The catalog beside them.
-            catalog = new ToolCatalog("objects.close.tooltip", () => CloseRequested?.Invoke(), "objects.search");
+            catalog = new ToolCatalog("objects.close.tooltip", () => CloseRequested?.Invoke(), "objects.search", scrollingTiles: true, withFolderSidebar: true, withPagination: true);
             AddTab(Tab.InMap, OmsiObjectCategory.Other, "map-pin", "objects.tab.in_map", "objects.tab.in_map.tooltip");
+            AddTab(Tab.Recent, OmsiObjectCategory.Other, "clock", "objects.tab.recent", "objects.tab.recent.tooltip");
             AddTab(Tab.Favorites, OmsiObjectCategory.Other, "star", "objects.tab.favorites", "objects.tab.favorites.tooltip");
             AddTab(Tab.Library, OmsiObjectCategory.Other, "library", "objects.tab.library", "objects.tab.library.tooltip");
             foreach (OmsiObjectCategory each in Enum.GetValues(typeof(OmsiObjectCategory)))
@@ -148,24 +146,27 @@ namespace OmsiMapEditor.UI
             search = catalog.Search;
             search.RegisterValueChangedCallback(_ =>
             {
-                shownPages = 1;
+                currentPage = 1;
                 searchRefresh?.Pause();
                 searchRefresh = schedule.Execute(Refresh).StartingIn(SearchDelayMilliseconds);
             });
             tiles = catalog.Tiles;
+            tiles.verticalScroller.valueChanged += _ => RequestVisiblePreviews();
+            tiles.RegisterCallback<GeometryChangedEvent>(_ => RequestVisiblePreviews());
+            tiles.contentContainer.RegisterCallback<GeometryChangedEvent>(_ => RequestVisiblePreviews());
             emptyLabel = catalog.Empty;
-
-            folderBar = new VisualElement();
-            folderBar.AddToClassList("panel-folder-bar");
-            var back = LocBindings.WithTooltip(new Button(GoUp), "objects.up.tooltip");
-            back.AddToClassList("panel-icon-button");
-            back.Add(new IconElement("chevron-left"));
-            folderBar.Add(back);
-            folderLabel = new Label();
-            folderLabel.AddToClassList("panel-folder-label");
-            folderBar.Add(folderLabel);
-            // Between the header and the tiles.
-            catalog.Panel.Insert(1, folderBar);
+            catalog.PageSelected += page =>
+            {
+                currentPage = page;
+                BuildTiles();
+                tiles.scrollOffset = Vector2.zero;
+            };
+            catalog.PageSizeChanged += _ =>
+            {
+                currentPage = 1;
+                BuildTiles();
+                tiles.scrollOffset = Vector2.zero;
+            };
             Add(catalog.Panel);
 
             ShowTab(Tab.InMap, OmsiObjectCategory.Buildings);
@@ -291,14 +292,25 @@ namespace OmsiMapEditor.UI
                 if (hideDlc == value)
                     return;
                 hideDlc = value;
+                currentPage = 1;
                 Refresh();
             }
+        }
+
+        /// <summary>Records an object placed by the user in the MRU recent list.</summary>
+        public void RecordRecent(string path)
+        {
+            recent.Record(path);
+            PlayerPrefs.SetString(RecentKey, recent.Serialize());
+            PlayerPrefs.Save();
+            if (tab == Tab.Recent && string.IsNullOrWhiteSpace(search.value))
+                Refresh();
         }
 
         /// <summary>The language changed: what the panel wrote from the language files is written again.</summary>
         public void RefreshTexts()
         {
-            search.textEdition.placeholder = Loc.T("objects.search");
+            catalog.RefreshChromeTexts();
             placeLabel.tooltip = Loc.T(rowMode ? "rows.hint" : "objects.hint"); // i18n:keys
             Refresh();
         }
@@ -342,7 +354,7 @@ namespace OmsiMapEditor.UI
         }
 
         /// <summary>
-        /// Opens a tab by name (inmap, favorites, library or the name of a kind such as Trees) with a folder of the library
+        /// Opens a tab by name (inmap, recent, favorites, library or the name of a kind such as Trees) with a folder of the library
         /// and search terms, so a check from the command line can show a state without clicks. Unknown names are ignored.
         /// </summary>
         public void ShowState(string tabName, string location, string searchText)
@@ -361,7 +373,10 @@ namespace OmsiMapEditor.UI
                     }
             }
             if (!string.IsNullOrEmpty(location))
-                folder = location.Replace('/', Path.DirectorySeparatorChar);
+            {
+                folder = location.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar).Trim(Path.DirectorySeparatorChar);
+                ExpandAncestors(folder);
+            }
             if (searchText != null)
             {
                 search.SetValueWithoutNotify(searchText);
@@ -399,16 +414,35 @@ namespace OmsiMapEditor.UI
         {
             tab = kind;
             category = each;
-            shownPages = 1;
+            currentPage = 1;
             Refresh();
         }
 
-        private void GoUp()
+        private void SelectFolder(string path)
         {
-            var parent = Path.GetDirectoryName(folder);
-            folder = string.IsNullOrEmpty(parent) ? RootFolder : parent;
-            shownPages = 1;
+            folder = string.IsNullOrEmpty(path) ? RootFolder : path;
+            currentPage = 1;
             Refresh();
+        }
+
+        private void ToggleFolderExpand(string path)
+        {
+            if (!expandedFolders.Remove(path))
+                expandedFolders.Add(path);
+            Refresh();
+        }
+
+        private void ExpandAncestors(string targetFolder)
+        {
+            if (string.IsNullOrWhiteSpace(targetFolder))
+                return;
+            var normalized = targetFolder.Trim().Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar).Trim(Path.DirectorySeparatorChar);
+            var current = Path.GetDirectoryName(normalized);
+            while (!string.IsNullOrEmpty(current) && !string.Equals(current, RootFolder, StringComparison.OrdinalIgnoreCase))
+            {
+                expandedFolders.Add(current);
+                current = Path.GetDirectoryName(current);
+            }
         }
 
         private bool IsDlc(string path)
@@ -427,50 +461,95 @@ namespace OmsiMapEditor.UI
             return hideDlc && tab != Tab.InMap && IsDlc(path);
         }
 
-        /// <summary>Rebuilds the tiles for the tab, folder and search terms.</summary>
+        /// <summary>Rebuilds the sidebar tree and tiles for the tab, folder and search terms.</summary>
         private void Refresh()
         {
             entries.Clear();
             var terms = (search.value ?? string.Empty).Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-            var browsing = tab == Tab.Library && terms.Length == 0;
             foreach (var pair in tabButtons)
                 pair.Key.EnableInClassList("panel-tab-active", terms.Length == 0 && pair.Value.Key == tab && (tab != Tab.Category || pair.Value.Value == category));
-            folderBar.style.display = browsing && !string.Equals(folder, RootFolder, StringComparison.OrdinalIgnoreCase) ? DisplayStyle.Flex : DisplayStyle.None;
-            folderLabel.text = folder.Replace(Path.DirectorySeparatorChar.ToString(), "  ›  ");
 
-            if (browsing)
-                ListFolder();
-            else
+            var candidates = new List<string>();
+            if (terms.Length > 0 || tab == Tab.Library)
             {
-                var candidates = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
-                if (terms.Length > 0 || tab == Tab.Library)
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (library != null)
                 {
-                    if (library != null)
-                        candidates.UnionWith(library);
-                    candidates.UnionWith(used.Keys);
-                }
-                else if (tab == Tab.InMap)
-                    candidates.UnionWith(used.Keys);
-                else if (tab == Tab.Favorites)
-                    candidates.UnionWith(favorites);
-                else if (library != null)
                     foreach (var path in library)
-                        if (categories.TryGetValue(path, out var each) && each == category)
-                            candidates.Add(path);
-                var ordered = new List<string>(candidates);
-                // The map's objects come most used first; elsewhere objects follow their names, whatever folder they come from.
-                if (tab == Tab.InMap && terms.Length == 0)
-                    ordered.Sort((first, second) => Uses(second).CompareTo(Uses(first)));
-                else
-                    ordered.Sort((first, second) =>
                     {
-                        var order = string.Compare(Path.GetFileName(first), Path.GetFileName(second), StringComparison.OrdinalIgnoreCase);
-                        return order != 0 ? order : string.Compare(first, second, StringComparison.OrdinalIgnoreCase);
-                    });
-                foreach (var candidate in ordered)
-                    if ((terms.Length == 0 || Matches(candidate, terms) || GroupsMatch(candidate, terms)) && !Hidden(candidate))
-                        entries.Add(ObjectEntry(candidate));
+                        if (seen.Add(path) && (terms.Length == 0 || Matches(path, terms) || GroupsMatch(path, terms)) && !Hidden(path))
+                            candidates.Add(path);
+                    }
+                }
+                foreach (var path in used.Keys)
+                {
+                    if (seen.Add(path) && (terms.Length == 0 || Matches(path, terms) || GroupsMatch(path, terms)) && !Hidden(path))
+                        candidates.Add(path);
+                }
             }
+            else if (tab == Tab.InMap)
+            {
+                foreach (var path in used.Keys)
+                {
+                    if (!Hidden(path))
+                        candidates.Add(path);
+                }
+            }
+            else if (tab == Tab.Recent)
+            {
+                foreach (var path in recent.Items)
+                {
+                    if (!Hidden(path))
+                        candidates.Add(path);
+                }
+            }
+            else if (tab == Tab.Favorites)
+            {
+                foreach (var path in favorites)
+                {
+                    if (!Hidden(path))
+                        candidates.Add(path);
+                }
+            }
+            else if (library != null)
+            {
+                foreach (var path in library)
+                {
+                    if (categories.TryGetValue(path, out var each) && each == category && !Hidden(path))
+                        candidates.Add(path);
+                }
+            }
+
+            var tree = CatalogFolderTree.Build(RootFolder, candidates, IsBaseGame, IsMarkedFolder, ensureSelectedFolder: folder);
+            catalog.RenderFolderTree(
+                tree,
+                folder,
+                expandedFolders,
+                SelectFolder,
+                ToggleFolderExpand,
+                node => ToggleDlcFolder(node.Path));
+            catalog.UpdateActiveFolderPill(folder, RootFolder, () => SelectFolder(RootFolder));
+
+            var ordered = new List<string>(candidates.Count);
+            for (var index = 0; index < candidates.Count; index++)
+            {
+                if (CatalogFolderTree.ContainsPath(RootFolder, folder, candidates[index]))
+                    ordered.Add(candidates[index]);
+            }
+
+            // The map's objects come most used first; recent keeps MRU order; elsewhere objects follow their names.
+            if (tab == Tab.InMap && terms.Length == 0)
+                ordered.Sort((first, second) => Uses(second).CompareTo(Uses(first)));
+            else if (tab != Tab.Recent || terms.Length > 0)
+                ordered.Sort((first, second) =>
+                {
+                    var order = string.Compare(Path.GetFileName(first), Path.GetFileName(second), StringComparison.OrdinalIgnoreCase);
+                    return order != 0 ? order : string.Compare(first, second, StringComparison.OrdinalIgnoreCase);
+                });
+
+            foreach (var candidate in ordered)
+                entries.Add(ObjectEntry(candidate));
+
             BuildTiles();
             UpdateInfo();
         }
@@ -480,76 +559,12 @@ namespace OmsiMapEditor.UI
             return used.TryGetValue(path, out var count) ? count : 0;
         }
 
-        /// <summary>The subfolders and objects directly in the current folder, folders first.</summary>
-        private void ListFolder()
-        {
-            var prefix = folder + Path.DirectorySeparatorChar;
-            var subfolders = new SortedDictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            var objects = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
-            // Subfolders with at least one object that does not come with the base game; only these can be marked as DLC.
-            var withOwnContent = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            void Visit(string path)
-            {
-                if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || Hidden(path))
-                    return;
-                var rest = path.Substring(prefix.Length);
-                var separator = rest.IndexOf(Path.DirectorySeparatorChar);
-                if (separator < 0)
-                {
-                    objects.Add(path);
-                    return;
-                }
-                var name = rest.Substring(0, separator);
-                subfolders.TryGetValue(name, out var count);
-                subfolders[name] = count + 1;
-                if (!IsBaseGame(path))
-                    withOwnContent.Add(name);
-            }
-            if (library != null)
-                foreach (var path in library)
-                    Visit(path);
-            // Objects of the map whose file the installation lacks still show, but none counts twice.
-            foreach (var path in used.Keys)
-                if (library == null || !ContainsPath(library, path))
-                    Visit(path);
-
-            foreach (var pair in subfolders)
-            {
-                var path = prefix + pair.Key;
-                var baseGame = !withOwnContent.Contains(pair.Key);
-                // A mark on a base game folder changes nothing, since the base game wins; it is not shown either.
-                var marked = !baseGame && IsMarkedFolder(path);
-                entries.Add(new Entry { IsFolder = true, Path = path, Name = pair.Key, Count = pair.Value, IsDlc = marked, IsMarked = marked, IsBaseGame = baseGame });
-            }
-            foreach (var path in objects)
-                entries.Add(ObjectEntry(path));
-        }
-
         /// <summary>True when every search term appears in the object's path or one of its groups.</summary>
         private bool GroupsMatch(string path, string[] terms)
         {
             if (!objectGroups.TryGetValue(path, out var names))
                 return false;
             return Matches(path + "\n" + string.Join("\n", names), terms);
-        }
-
-        private static bool ContainsPath(IReadOnlyList<string> paths, string path)
-        {
-            // The library is sorted case-insensitively by the scan.
-            var low = 0;
-            var high = paths.Count - 1;
-            while (low <= high)
-            {
-                var middle = (low + high) / 2;
-                var order = string.Compare(paths[middle], path, StringComparison.OrdinalIgnoreCase);
-                if (order == 0)
-                    return true;
-                if (order < 0)
-                    low = middle + 1;
-                else
-                    high = middle - 1;
-            }
-            return false;
         }
 
         private Entry ObjectEntry(string path)
@@ -561,36 +576,51 @@ namespace OmsiMapEditor.UI
             };
         }
 
-        /// <summary>Builds the tiles of the current entries, a page at a time.</summary>
+        /// <summary>Builds the tiles for the current page of entries and updates pagination controls.</summary>
         private void BuildTiles()
         {
             tiles.Clear();
             tileByPath.Clear();
-            AddTiles(0);
+            previewRequested.Clear();
+            var state = CatalogPagination.Compute(entries.Count, currentPage, catalog.PageSize);
+            currentPage = state.CurrentPage;
+            for (var index = state.StartIndex; index < state.StartIndex + state.Count; index++)
+                tiles.Add(ObjectTile(entries[index]));
             emptyLabel.style.display = entries.Count > 0 ? DisplayStyle.None : DisplayStyle.Flex;
+            catalog.RenderPagination(state);
+            schedule.Execute(RequestVisiblePreviews);
         }
 
-        /// <summary>
-        /// Adds the tiles from an entry on up to the pages shown, and a last tile for the next page. That tile only adds
-        /// its page: the tiles before it stay as they are, so a long list is not built again with every page.
-        /// </summary>
-        private void AddTiles(int from)
+        /// <summary>Requests previews only for tiles near the visible viewport, or the first 24 before layout completes.</summary>
+        private void RequestVisiblePreviews()
         {
-            var limit = Math.Min(entries.Count, PageSize * shownPages);
-            for (var index = from; index < limit; index++)
-                tiles.Add(entries[index].IsFolder ? FolderTile(entries[index]) : ObjectTile(entries[index]));
-            if (limit >= entries.Count)
+            if (tileByPath.Count == 0)
                 return;
-            Button more = null;
-            more = new Button(() =>
+            var viewport = tiles.contentViewport.worldBound;
+            if (viewport.height <= 0f)
             {
-                more.RemoveFromHierarchy();
-                shownPages++;
-                AddTiles(limit);
-            }) { text = Loc.T("objects.more", ("n", Math.Min(PageSize, entries.Count - limit)), ("total", entries.Count - limit)), tooltip = Loc.T("objects.more.tooltip") };
-            more.AddToClassList("picker-tile");
-            more.AddToClassList("picker-more");
-            tiles.Add(more);
+                var count = 0;
+                foreach (var pair in tileByPath)
+                {
+                    if (count++ >= 24)
+                        break;
+                    if (previewRequested.Add(pair.Key))
+                        PreviewRequested?.Invoke(pair.Key);
+                }
+                return;
+            }
+            viewport.yMin -= 150f;
+            viewport.yMax += 150f;
+            foreach (var pair in tileByPath)
+            {
+                var bound = pair.Value.worldBound;
+                if (bound.width <= 0f && bound.height <= 0f)
+                    continue;
+                if (!bound.Overlaps(viewport))
+                    continue;
+                if (previewRequested.Add(pair.Key))
+                    PreviewRequested?.Invoke(pair.Key);
+            }
         }
 
         private VisualElement ObjectTile(Entry entry)
@@ -615,7 +645,6 @@ namespace OmsiMapEditor.UI
             var spinner = new SpinnerElement { name = "spinner" };
             spinner.AddToClassList("object-tile-spinner");
             preview.Add(spinner);
-            PreviewRequested?.Invoke(path);
             var name = new Label(entry.Name) { pickingMode = PickingMode.Ignore };
             name.AddToClassList("picker-tile-name");
             tile.Add(name);
@@ -649,62 +678,6 @@ namespace OmsiMapEditor.UI
                 Choose(path);
             });
             tileByPath[path] = tile;
-            return tile;
-        }
-
-        private VisualElement FolderTile(Entry entry)
-        {
-            var tile = new VisualElement
-            {
-                tooltip = Loc.T("objects.folder.tooltip", ("name", entry.Name), ("baseGame", entry.IsBaseGame ? "yes" : "no"))
-            };
-            tile.AddToClassList("picker-tile");
-            tile.AddToClassList("object-tile");
-            var preview = new VisualElement { pickingMode = PickingMode.Ignore };
-            preview.AddToClassList("picker-tile-preview");
-            preview.AddToClassList("object-tile-preview");
-            preview.AddToClassList("object-folder-preview");
-            var icon = new IconElement("folder") { pickingMode = PickingMode.Ignore };
-            icon.AddToClassList("object-tile-icon");
-            preview.Add(icon);
-            var count = new Label(Loc.T("objects.folder.count", ("count", entry.Count))) { pickingMode = PickingMode.Ignore };
-            count.AddToClassList("object-folder-count");
-            preview.Add(count);
-            tile.Add(preview);
-            var name = new Label(entry.Name) { pickingMode = PickingMode.Ignore };
-            name.AddToClassList("picker-tile-name");
-            tile.Add(name);
-            if (entry.IsDlc)
-            {
-                var tag = new Label(Loc.T("objects.dlc")) { tooltip = Loc.T("objects.folder.dlc_tooltip") };
-                tag.AddToClassList("picker-tile-tag");
-                tile.Add(tag);
-            }
-            // Folders can be marked as DLC, for add-ons bought outside Steam that look like user content otherwise.
-            Button mark = null;
-            if (!entry.IsBaseGame)
-            {
-                mark = new Button
-                {
-                    tooltip = Loc.T(entry.IsMarked ? "objects.folder.unmark" : "objects.folder.mark") // i18n:keys
-                };
-                mark.AddToClassList("panel-icon-button");
-                mark.AddToClassList("dlc-mark-button");
-                mark.AddToClassList("picker-tile-star");
-                mark.EnableInClassList("dlc-mark-on", entry.IsMarked);
-                mark.Add(new IconElement("tag"));
-                var path = entry.Path;
-                mark.clicked += () => ToggleDlcFolder(path);
-                tile.Add(mark);
-            }
-            tile.RegisterCallback<ClickEvent>(evt =>
-            {
-                if (mark != null && evt.target is VisualElement target && (target == mark || mark.Contains(target)))
-                    return;
-                folder = entry.Path;
-                shownPages = 1;
-                Refresh();
-            });
             return tile;
         }
 
@@ -761,14 +734,12 @@ namespace OmsiMapEditor.UI
 
         private void UpdateInfo()
         {
-            var folderCount = entries.FindAll(entry => entry.IsFolder).Count;
-            var objectCount = entries.Count - folderCount;
             var usesDlc = DlcUse(out var kinds, out var placements);
             var dlcWarning = chosen == null && tab == Tab.InMap && usesDlc;
             var planned = rowMode && rowPlan != null;
             var text = planned ? rowPlan : chosen != null ? Path.GetFileNameWithoutExtension(chosen) + ": " + (otherChosenHint ?? Loc.T("objects.hint.chosen"))
                 : dlcWarning ? Loc.T("objects.dlc_warning", ("kinds", kinds), ("placements", placements))
-                : Loc.T("objects.info", ("folders", folderCount), ("objects", objectCount), ("hasHint", otherIdleHint != null ? "yes" : "no"), ("hint", otherIdleHint ?? string.Empty));
+                : Loc.T("objects.info", ("folders", 0), ("objects", entries.Count), ("hasHint", otherIdleHint != null ? "yes" : "no"), ("hint", otherIdleHint ?? string.Empty));
             var warning = planned ? rowPlanWarning : dlcWarning;
             if (text != hint || warning != hintWarning)
             {
@@ -776,13 +747,14 @@ namespace OmsiMapEditor.UI
                 hintWarning = warning;
                 catalog.ShowHint(text, warning);
             }
-            emptyLabel.text = Loc.T(library == null && tab != Tab.InMap ? "objects.empty.listing" // i18n:keys
+            emptyLabel.text = Loc.T(library == null && tab != Tab.InMap && tab != Tab.Recent ? "objects.empty.listing" // i18n:keys
+                : tab == Tab.Recent && recent.Count == 0 ? "objects.empty.recent"
                 : tab == Tab.Favorites && favorites.Count == 0 ? "objects.empty.favorites"
                 : tab == Tab.InMap && used.Count == 0 ? "objects.empty.in_map"
                 : "objects.empty.none"); // i18n:keys
             // Only where a folder left out can be why the list is empty: a search and the lists of the installation, not the map's own
-            // objects and the favourites.
-            if (foldersLeftOut > 0 && library != null && (!string.IsNullOrWhiteSpace(search.value) || tab != Tab.InMap && tab != Tab.Favorites))
+            // objects, recent objects and the favourites.
+            if (foldersLeftOut > 0 && library != null && (!string.IsNullOrWhiteSpace(search.value) || tab != Tab.InMap && tab != Tab.Recent && tab != Tab.Favorites))
                 emptyLabel.text += "\n" + Loc.T("contentfolders.left_out", ("count", foldersLeftOut));
         }
 

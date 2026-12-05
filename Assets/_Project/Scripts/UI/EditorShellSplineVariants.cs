@@ -140,6 +140,7 @@ namespace OmsiMapEditor.UI
                 return;
             }
             PushHistory(new ObjectEditStep { SplineChange = change, Description = Loc.T("splinevar.step.road") });
+            roadPanel?.RecordRecent(roadPanel.Profile);
             RefreshSplineViews(change);
             ResetPaths(currentSummary);
             var warnings = plan.Issues.FindAll(issue => issue.Severity != OmsiRoadIssueSeverity.Note).Count;

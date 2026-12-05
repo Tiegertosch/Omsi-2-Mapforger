@@ -92,10 +92,41 @@ namespace OmsiMapEditor.OMSI
         {
             if (source == null)
                 throw new ArgumentNullException(nameof(source));
-            var config = OmsiRecordFile.Parse(source.ReadAllBytes(globalConfigRelativePath), OmsiGlobalConfigLayouts.Instance);
 
-            var nextIdCode = 0;
             var tileFiles = new List<string>();
+            ReadGlobalConfig(source, globalConfigRelativePath, out var nextIdCode, tileFiles);
+            tileFiles.AddRange(source.EnumerateFiles("Chrono", "tile_*.map", true));
+
+            var ids = new List<int>();
+            AddTileIds(source, tileFiles, ids);
+            return new OmsiIdAllocator(nextIdCode, ids);
+        }
+
+        /// <summary>
+        /// Builds an allocator using IDs already parsed in <paramref name="summary"/> for base tiles, reading only
+        /// Chrono tiles from <paramref name="source"/> instead of re-parsing every base tile file.
+        /// </summary>
+        public static OmsiIdAllocator FromSummary(OmsiMapSummary summary, IOmsiFileSource source, string globalConfigRelativePath = "global.cfg")
+        {
+            if (summary == null)
+                throw new ArgumentNullException(nameof(summary));
+            if (source == null)
+                throw new ArgumentNullException(nameof(source));
+
+            var ids = new List<int>();
+            if (summary.HighestBaseTileId > 0)
+                ids.Add(summary.HighestBaseTileId);
+            foreach (var tile in summary.Tiles)
+                AddSummaryTileIds(tile, ids);
+            AddTileIds(source, source.EnumerateFiles("Chrono", "tile_*.map", true), ids);
+
+            return new OmsiIdAllocator(summary.NextIdCode ?? 0, ids);
+        }
+
+        internal static void ReadGlobalConfig(IOmsiFileSource source, string globalConfigRelativePath, out int nextIdCode, List<string> tileFiles)
+        {
+            var config = OmsiRecordFile.Parse(source.ReadAllBytes(globalConfigRelativePath), OmsiGlobalConfigLayouts.Instance);
+            nextIdCode = 0;
             foreach (var record in config.Records)
             {
                 if (string.Equals(record.Name, "NextIDCode", StringComparison.OrdinalIgnoreCase) && record.TryGetInt(0, out var value))
@@ -103,26 +134,51 @@ namespace OmsiMapEditor.OMSI
                 else if (string.Equals(record.Name, "map", StringComparison.OrdinalIgnoreCase) && record.Fields.Count == 3)
                     tileFiles.Add(record.GetField(2));
             }
+        }
 
-            tileFiles.AddRange(source.EnumerateFiles("Chrono", "tile_*.map", true));
+        internal static void AddSummaryTileIds(OmsiTileSummary tile, List<int> ids)
+        {
+            foreach (var item in tile.Objects)
+                ids.Add(item.Id);
+            foreach (var attached in tile.AttachedObjects)
+                ids.Add(attached.Id);
+            foreach (var spline in tile.Splines)
+                ids.Add(spline.Id);
+            foreach (var attachment in tile.SplineAttachments)
+                if (!attachment.IsRepeater)
+                    ids.Add(attachment.Id);
+        }
 
-            var ids = new List<int>();
+        internal static void AddTileIds(IOmsiFileSource source, IEnumerable<string> tileFiles, List<int> ids)
+        {
             foreach (var tile in tileFiles)
             {
-                string relative;
-                try
-                {
-                    relative = OmsiRelativePath.Normalize(tile);
-                }
-                catch (ArgumentException)
-                {
+                if (!TryNormalizeRelativePath(tile, out var relative))
                     continue;
-                }
                 if (source.FileExists(relative))
                     ids.AddRange(OmsiTileRecords.DefinedIds(OmsiRecordFile.Parse(source.ReadAllBytes(relative), OmsiTileRecordLayouts.Instance)));
             }
+        }
 
-            return new OmsiIdAllocator(nextIdCode, ids);
+        internal static bool TryNormalizeRelativePath(string path, out string relative)
+        {
+            try
+            {
+                relative = OmsiRelativePath.Normalize(path);
+                return true;
+            }
+            catch (ArgumentException)
+            {
+                relative = null;
+                return false;
+            }
+        }
+
+        internal static int MaxId(IEnumerable<int> ids, int currentMax = 0)
+        {
+            foreach (var id in ids)
+                currentMax = Math.Max(currentMax, id);
+            return currentMax;
         }
     }
 }

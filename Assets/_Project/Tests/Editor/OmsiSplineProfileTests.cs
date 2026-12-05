@@ -28,7 +28,7 @@ namespace OmsiMapEditor.Tests
             var profile = OmsiSplineProfile.Parse(Encoding.ASCII.GetBytes(Street), @"Splines\Test\street.sli");
 
             Assert.AreEqual(2, profile.Textures.Count);
-            Assert.AreEqual(Path.Combine(@"Splines\Test", "texture", "str_side1.bmp"), profile.Textures[0].Path);
+            Assert.AreEqual(Path.Combine("Splines", "Test", "texture", "str_side1.bmp"), profile.Textures[0].Path);
             Assert.IsFalse(profile.Textures[0].UsesAlpha);
             Assert.IsTrue(profile.Textures[1].UsesAlpha);
             // The profile with a single point is dropped.
@@ -38,6 +38,34 @@ namespace OmsiMapEditor.Tests
             Assert.AreEqual(0.5, profile.Strips[1].Points[1].VPerMeter);
             Assert.IsFalse(profile.EditorOnly);
             Assert.IsTrue(OmsiSplineProfile.Parse(Encoding.ASCII.GetBytes("Invisible Street\r\n[onlyeditor]\r\n" + Street), "invis.sli").EditorOnly);
+        }
+
+        [Test]
+        public void CatalogReadsSplineProfilesReferencedWithDifferentCasing()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "mapforge-spline-" + Guid.NewGuid().ToString("N"));
+            var folder = Path.Combine(root, "Splines", "Roads");
+            Directory.CreateDirectory(folder);
+            try
+            {
+                File.WriteAllText(Path.Combine(folder, "Street.SLI"), Street);
+                var textureFolder = Path.Combine(folder, "Texture");
+                Directory.CreateDirectory(textureFolder);
+                var textureFile = Path.Combine(textureFolder, "Str_Side1.BMP");
+                File.WriteAllBytes(textureFile, new byte[] { 1 });
+
+                var profile = new OmsiSplineProfileCatalog(root).Get(@"splines\roads\street.sli");
+
+                Assert.IsNotNull(profile);
+                Assert.AreEqual(2, profile.Textures.Count);
+                var resolved = OmsiRelativePath.ResolveExistingFile(root, profile.Textures[0].Path);
+                Assert.IsNotNull(resolved);
+                CollectionAssert.AreEqual(new byte[] { 1 }, File.ReadAllBytes(resolved));
+            }
+            finally
+            {
+                Directory.Delete(root, true);
+            }
         }
 
         [Test]
@@ -194,6 +222,88 @@ namespace OmsiMapEditor.Tests
             finally
             {
                 Directory.Delete(folder, true);
+            }
+        }
+
+        [Test]
+        public void ProfileCatalogIsThreadSafeAndSupportsTryGetCachedAndInvalidate()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "mapforge-sli-cat-" + Guid.NewGuid().ToString("N"));
+            var splineDir = Path.Combine(root, "Splines");
+            Directory.CreateDirectory(splineDir);
+            var file = Path.Combine(splineDir, "test.sli");
+            File.WriteAllText(file, "[profile]\n0\n[profilepnt]\n-2\n0\n0\n0.2\n[profilepnt]\n2\n0\n1\n0.2\n");
+            try
+            {
+                var catalog = new OmsiSplineProfileCatalog(root);
+                Assert.IsFalse(catalog.TryGetCached(@"Splines\test.sli", out _));
+
+                var results = new OmsiSplineProfile[16];
+                System.Threading.Tasks.Parallel.For(0, results.Length, i =>
+                {
+                    results[i] = catalog.Get(@"Splines\test.sli");
+                });
+                foreach (var profile in results)
+                    Assert.IsNotNull(profile);
+                Assert.IsTrue(catalog.TryGetCached(@"Splines\test.sli", out var cached));
+                Assert.AreSame(results[0], cached);
+
+                File.WriteAllText(file, "[profile]\n0\n[profilepnt]\n-4\n0\n0\n0.2\n[profilepnt]\n4\n0\n1\n0.2\n");
+                catalog.Invalidate(@"Splines\test.sli");
+                Assert.IsFalse(catalog.TryGetCached(@"Splines\test.sli", out _));
+                var reloaded = catalog.Get(@"Splines\test.sli");
+                Assert.AreEqual(4.0, reloaded.RightEdge, 1e-6);
+            }
+            finally
+            {
+                if (Directory.Exists(root))
+                    Directory.Delete(root, true);
+            }
+        }
+
+        [Test]
+        public void ProfileCatalogSupportsClearSnapshotProblemsInstallationRootAndSessionSharing()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "mapforge-sli-share-" + Guid.NewGuid().ToString("N"));
+            var mapDir = Path.Combine(root, "maps", "TestMap");
+            var splineDir = Path.Combine(root, "Splines");
+            Directory.CreateDirectory(mapDir);
+            Directory.CreateDirectory(splineDir);
+            var globalCfg = Path.Combine(mapDir, "global.cfg");
+            File.WriteAllBytes(globalCfg, OmsiTextFile.Encode("[map]\r\n0\r\n0\r\n", OmsiTextEncoding.Utf16LittleEndian));
+            var fileA = Path.Combine(splineDir, "a.sli");
+            var fileB = Path.Combine(splineDir, "b.sli");
+            File.WriteAllText(fileA, "[profile]\n0\n[profilepnt]\n-1\n0\n0\n0.2\n[profilepnt]\n1\n0\n1\n0.2\n");
+            File.WriteAllText(fileB, "[profile]\n0\n[profilepnt]\n-2\n0\n0\n0.2\n[profilepnt]\n2\n0\n1\n0.2\n");
+            try
+            {
+                var catalog = new OmsiSplineProfileCatalog(root);
+                Assert.AreEqual(Path.GetFullPath(root), catalog.InstallationRoot);
+
+                Assert.IsNull(catalog.Get(@"Splines\missing.sli"));
+                var problems = catalog.SnapshotProblems();
+                Assert.AreEqual(1, problems.Count);
+                StringAssert.Contains("missing.sli", problems[0]);
+
+                Assert.IsNotNull(catalog.Get(@"Splines\a.sli"));
+                Assert.IsNotNull(catalog.Get(@"Splines\b.sli"));
+
+                var session = OmsiMapSession.OpenReadOnly(globalCfg);
+                session.SetSharedSplineProfiles(catalog);
+
+                session.ForgetProfile(@"Splines\a.sli");
+                Assert.IsFalse(catalog.TryGetCached(@"Splines\a.sli", out _));
+                Assert.IsTrue(catalog.TryGetCached(@"Splines\b.sli", out _));
+
+                session.ForgetProfiles();
+                Assert.IsFalse(catalog.TryGetCached(@"Splines\b.sli", out _));
+                Assert.AreEqual(0, catalog.SnapshotProblems().Count);
+                Assert.AreEqual(0, catalog.Problems.Count);
+            }
+            finally
+            {
+                if (Directory.Exists(root))
+                    Directory.Delete(root, true);
             }
         }
     }

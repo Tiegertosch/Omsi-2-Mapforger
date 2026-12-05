@@ -112,6 +112,36 @@ namespace OmsiMapEditor.OMSI
             }
         }
 
+        /// <summary>Writes 8-bit RGBA pixels, row by row from the top.</summary>
+        public static byte[] EncodeRgba32(int width, int height, byte[] rgbaTopDown)
+        {
+            if (width < 1 || height < 1)
+                throw new ArgumentOutOfRangeException(nameof(width));
+            var stride = width * 4;
+            if (rgbaTopDown == null || rgbaTopDown.Length != height * stride)
+                throw new ArgumentException("Four bytes per pixel are required.", nameof(rgbaTopDown));
+            var raw = new byte[height * (1 + stride)];
+            for (var y = 0; y < height; y++)
+            {
+                var row = y * (1 + stride);
+                raw[row] = 0;
+                Buffer.BlockCopy(rgbaTopDown, y * stride, raw, row + 1, stride);
+            }
+            using (var output = new MemoryStream())
+            {
+                output.Write(Signature, 0, Signature.Length);
+                var header = new byte[13];
+                WriteBigEndian(header, 0, (uint)width);
+                WriteBigEndian(header, 4, (uint)height);
+                header[8] = 8;
+                header[9] = 6;
+                WriteChunk(output, "IHDR", header);
+                WriteChunk(output, "IDAT", Zlib(raw));
+                WriteChunk(output, "IEND", new byte[0]);
+                return output.ToArray();
+            }
+        }
+
         /// <summary>Reads a PNG as grey values from 0 to 1.</summary>
         public static OmsiGreyPicture DecodeGrey(byte[] bytes)
         {
@@ -142,6 +172,107 @@ namespace OmsiMapEditor.OMSI
                 rgb[index + 2] = (byte)Math.Round(blue * 255.0);
             }, out var height);
             return new OmsiRgbImage(width, height, rgb);
+        }
+
+        /// <summary>Reads an 8-bit RGBA PNG, row by row from the top; returns false for corrupt or non-RGBA files.</summary>
+        public static bool TryDecodeRgba32(byte[] png, out int width, out int height, out byte[] rgbaTopDown)
+        {
+            width = 0;
+            height = 0;
+            rgbaTopDown = null;
+            if (png == null || png.Length < Signature.Length + 12)
+                return false;
+            for (var index = 0; index < Signature.Length; index++)
+                if (png[index] != Signature[index])
+                    return false;
+
+            int w = 0, h = 0, depth = 0, colour = -1;
+            var hasIend = false;
+            var data = new MemoryStream();
+            var position = Signature.Length;
+            while (position + 8 <= png.Length)
+            {
+                var rawLength = ReadBigEndian(png, position);
+                if (rawLength > int.MaxValue)
+                    return false;
+                var length = (int)rawLength;
+                var type = System.Text.Encoding.ASCII.GetString(png, position + 4, 4);
+                var start = position + 8;
+                if ((long)start + length + 4 > png.Length)
+                    return false;
+                switch (type)
+                {
+                    case "IHDR":
+                        if (length < 13)
+                            return false;
+                        var rawWidth = ReadBigEndian(png, start);
+                        var rawHeight = ReadBigEndian(png, start + 4);
+                        if (rawWidth < 1 || rawWidth > int.MaxValue || rawHeight < 1 || rawHeight > int.MaxValue)
+                            return false;
+                        w = (int)rawWidth;
+                        h = (int)rawHeight;
+                        depth = png[start + 8];
+                        colour = png[start + 9];
+                        if (png[start + 12] != 0)
+                            return false;
+                        break;
+                    case "IDAT":
+                        data.Write(png, start, length);
+                        break;
+                    case "IEND":
+                        hasIend = true;
+                        break;
+                }
+                position = start + length + 4;
+                if (hasIend)
+                    break;
+            }
+            if (!hasIend || w < 1 || h < 1 || depth != 8 || colour != 6)
+                return false;
+
+            var strideLong = (long)w * 4;
+            var totalBytes = (long)h * strideLong;
+            var expectedRaw = (long)h * (strideLong + 1);
+            if (strideLong > int.MaxValue || totalBytes > int.MaxValue)
+                return false;
+
+            byte[] raw;
+            try
+            {
+                raw = Inflate(data.ToArray());
+            }
+            catch (Exception exception) when (exception is InvalidDataException || exception is IOException)
+            {
+                return false;
+            }
+            if (raw.Length < expectedRaw)
+                return false;
+
+            var stride = (int)strideLong;
+            var pixels = new byte[(int)totalBytes];
+            var previous = new byte[stride];
+            var current = new byte[stride];
+            try
+            {
+                for (var y = 0; y < h; y++)
+                {
+                    var row = y * (stride + 1);
+                    Unfilter(raw[row], raw, row + 1, current, previous, 4);
+                    Buffer.BlockCopy(current, 0, pixels, y * stride, stride);
+                    var swap = previous;
+                    previous = current;
+                    current = swap;
+                }
+            }
+            catch (InvalidDataException)
+            {
+                return false;
+            }
+
+            width = w;
+            height = h;
+            rgbaTopDown = pixels;
+            return true;
         }
 
         /// <summary>Reads a PNG pixel by pixel as red, green and blue from 0 to 1, rows from the top; returns its bits a channel.</summary>
