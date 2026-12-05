@@ -1530,6 +1530,41 @@ namespace OmsiMapEditor.Tests
         }
 
         [Test]
+        public void DeferredTerrainStrokeSkipsDiskWritesUntilEndTerrainStroke()
+        {
+            WriteUtf16("global.cfg", "[friendlyname]", "Roadtown", "", "[NextIDCode]", "100", "", "[map]", "0", "0", "tile_0_0.map", "", "[map]", "1", "0", "tile_1_0.map", "");
+            var session = OpenProject();
+            var summary = session.Read();
+            var writesBefore = session.Workspace.WriteCount;
+            var stroke = session.BeginTerrainStroke(summary);
+
+            var touched = session.ApplyTerrainBrush(summary, stroke, OmsiTerrainBrushMode.Raise, 300, 100, 20, 0.5, 1.0, writeNow: false);
+            CollectionAssert.AreEquivalent(summary.Tiles.Where(tile => tile.Y == 0 && tile.X <= 1), touched);
+            Assert.AreEqual(writesBefore, session.Workspace.WriteCount, "Deferred sculpting must not write to disk during the stroke.");
+            CollectionAssert.IsEmpty(stroke.WrittenTiles);
+
+            var liveWest = stroke.GetShownTerrain(summary.Tiles.First(tile => tile.X == 0 && tile.Y == 0));
+            var liveEast = stroke.GetShownTerrain(summary.Tiles.First(tile => tile.X == 1 && tile.Y == 0));
+            Assert.IsNotNull(liveWest);
+            Assert.IsNotNull(liveEast);
+            Assert.AreEqual(21.0, liveWest[60, 20], 1e-4);
+            Assert.AreEqual(21.0, liveEast[0, 20], 1e-4);
+
+            var change = session.EndTerrainStroke(summary, stroke);
+            Assert.IsNotNull(change);
+            var west = OmsiTerrain.Parse(session.Workspace.ReadAllBytes("tile_0_0.map.terrain"));
+            var east = OmsiTerrain.Parse(session.Workspace.ReadAllBytes("tile_1_0.map.terrain"));
+            Assert.AreEqual(21.0, west[60, 20], 1e-4);
+            Assert.AreEqual(21.0, east[0, 20], 1e-4);
+
+            session.Undo(summary, change);
+            Assert.IsFalse(session.Workspace.IsModified("tile_0_0.map.terrain"));
+            Assert.IsFalse(session.Workspace.IsModified("tile_1_0.map.terrain"));
+            session.Redo(summary, change);
+            Assert.AreEqual(21.0, OmsiTerrain.Parse(session.Workspace.ReadAllBytes("tile_1_0.map.terrain"))[0, 20], 1e-4);
+        }
+
+        [Test]
         public void FlattenSmoothRoughenAndRampShapeTheGroundAsOpenMapperDoes()
         {
             var session = OpenProject();

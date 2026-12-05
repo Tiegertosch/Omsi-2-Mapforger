@@ -903,6 +903,56 @@ namespace OmsiMapEditor.World
         }
 
         /// <summary>
+        /// Updates the ground mesh of touched tiles directly from in-memory terrain data during an interactive brush
+        /// stroke, avoiding disk round-trips, water teardown, and object placement rebuilds until the stroke finishes.
+        /// </summary>
+        public void ApplyLiveTerrain(IEnumerable<KeyValuePair<OmsiTileSummary, OmsiTerrain>> updates)
+        {
+            if (updates == null || groundRoot == null || loading != null || pending != null)
+                return;
+            var size = (float)tileSize;
+            var any = false;
+            foreach (var pair in updates)
+            {
+                var tile = pair.Key;
+                var terrain = pair.Value;
+                if (tile == null || terrain == null)
+                    continue;
+                var key = TileKey(tile.X, tile.Y);
+                if (!tileStates.TryGetValue(key, out var state))
+                    continue;
+                terrain.TryGetRange(out _, out _);
+                terrains[key] = terrain;
+                var geometry = BuildTerrainGeometry(terrain, size);
+                if (state.Mesh != null && state.Mesh != tileMesh)
+                {
+                    state.Mesh.vertices = geometry.Vertices;
+                    state.Mesh.normals = geometry.Normals;
+                    state.Mesh.bounds = geometry.Bounds;
+                }
+                else
+                {
+                    var mesh = CreateTerrainMesh(geometry);
+                    owned.Add(mesh);
+                    if (tileMaterials.TryGetValue(key, out var renderers))
+                        foreach (var meshRenderer in renderers)
+                            if (meshRenderer != null)
+                                meshRenderer.GetComponent<MeshFilter>().sharedMesh = mesh;
+                    foreach (var layer in state.MaskLayers)
+                        if (layer != null)
+                            layer.GetComponent<MeshFilter>().sharedMesh = mesh;
+                    if (imagerySurfaces.TryGetValue(key, out var overlay) && overlay != null)
+                        overlay.GetComponent<MeshFilter>().sharedMesh = mesh;
+                    state.Mesh = mesh;
+                    EnsureContourSurface(state);
+                }
+                any = true;
+            }
+            if (any)
+                TerrainVersion++;
+        }
+
+        /// <summary>
         /// Reads the terrain of some tiles again, after roads fitted it, and gives their ground and mask layers the new
         /// surface. Holes follow with <see cref="RefreshTerrainHoles"/>.
         /// </summary>

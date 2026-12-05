@@ -6451,7 +6451,7 @@ namespace OmsiMapEditor.UI
             try
             {
                 touched = session.ApplyTerrainBrush(currentSummary, terrainStroke, terrainOptions.Mode.Value, roadPointer.Value.X, roadPointer.Value.Y,
-                    terrainOptions.Radius, terrainOptions.Strength, seconds);
+                    terrainOptions.Radius, terrainOptions.Strength, seconds, writeNow: false);
             }
             catch (Exception exception) when (exception is InvalidOperationException || exception is IOException || exception is InvalidDataException)
             {
@@ -6462,8 +6462,19 @@ namespace OmsiMapEditor.UI
             }
             terrainTickCount++;
             terrainTouchedCount += touched.Count;
-            if (touched.Count > 0)
-                RefreshGround(touched);
+            if (touched.Count > 0 && groundRenderer != null)
+            {
+                var liveUpdates = new List<KeyValuePair<OmsiTileSummary, OmsiTerrain>>(touched.Count);
+                for (var index = 0; index < touched.Count; index++)
+                {
+                    var tile = touched[index];
+                    var shown = terrainStroke.GetShownTerrain(tile);
+                    if (shown != null)
+                        liveUpdates.Add(new KeyValuePair<OmsiTileSummary, OmsiTerrain>(tile, shown));
+                }
+                if (liveUpdates.Count > 0)
+                    groundRenderer.ApplyLiveTerrain(liveUpdates);
+            }
         }
 
         // Steps the brush worked and tiles it touched since the last check line; the -terrain check argument logs them.
@@ -6489,7 +6500,7 @@ namespace OmsiMapEditor.UI
                 Debug.LogException(exception);
                 // The ground the stroke drew is back in the files as before it; after a failed roll-back the map is read again anyway.
                 if (!(exception is OmsiRollBackFailedException))
-                    RefreshGround(stroke.WrittenTiles);
+                    RefreshGround(stroke.WrittenTiles.Count > 0 ? stroke.WrittenTiles : (IEnumerable<OmsiTileSummary>)stroke.ChangedTiles);
                 SetStatusT("terrain.status.not_kept", ("reason", exception.Message));
                 return;
             }
