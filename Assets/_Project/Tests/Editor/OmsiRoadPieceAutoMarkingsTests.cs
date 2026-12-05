@@ -26,8 +26,14 @@ namespace OmsiMapEditor.Tests
         /// <summary>A1: a cycle path beyond a shoulder; the road builder draws a solid line along the carriageway's edge at the shoulder.</summary>
         private const string CycleStreet = "walk 2.5 | drive 3.25 back | drive 3.25 | shoulder 1.5 | bike 2 | shoulder 1";
 
+        /// <summary>A1 mirrored: the cycle path beyond a shoulder left of the carriageway.</summary>
+        private const string LeftCycleStreet = "shoulder 1 | bike 2 | shoulder 1.5 | drive 3.25 back | drive 3.25 | walk 2.5";
+
         /// <summary>Holzackerweg: a green verge, then the cycle path and the sidewalk.</summary>
         private const string VergeCycleStreet = "walk 2.5 | drive 3.25 back | drive 3.25 | shoulder 2 | bike 2 | walk 2";
+
+        /// <summary>Holzackerweg mirrored: the sidewalk, the cycle path and the verge left of the carriageway.</summary>
+        private const string LeftVergeCycleStreet = "walk 2 | bike 2 | shoulder 2 | drive 3.25 back | drive 3.25 | walk 2.5";
 
         private const string VergeStreet = "walk 2 | drive 3.5 back | drive 3.5 | parking 2.5 | walk 2";
         private const string NarrowSide = "drive 2.75 back | drive 2.75";
@@ -260,6 +266,45 @@ namespace OmsiMapEditor.Tests
             Assert.IsFalse(built.Meshes.Any(mesh => mesh.Texture == OmsiJunctionMarkings.RedTexture));
         }
 
+        [TestCase(0.0, 120.0)]
+        [TestCase(150.0, 90.0)]
+        [TestCase(-150.0, 60.0)]
+        public void A1OnTheLeftACycleCrossingRedOrWhiteLiesOnTheBandWithTheGiveWayLineBehindIt(double radius, double angle)
+        {
+            var definition = Piece(10, 90, 40, OmsiRoadPieceSide.Left, angle);
+            var model = Build(LeftCycleStreet, NarrowSide, definition, Spline(100, radius));
+            var frame = OmsiRoadPieceMarkingFrame.Of(model);
+            var band = model.Layout.Shapes.Single(shape => shape.Part == OmsiRoadPieceShapePart.AcrossMouth && !shape.Raised);
+            var cycle = model.MainLayers.ByIndex(band.LayerIndex);
+            Assert.Less(cycle.Right, 0.0, "the cycle path lies left of the main road's axis");
+
+            var suggestion = OmsiRoadPieceMarkings.Suggest(model, null, new OmsiPieceMarkingOptions { RedCycleCrossing = true });
+            CollectionAssert.IsEmpty(suggestion.Warnings);
+            var crossing = Lines(suggestion, OmsiMarkingStyle.CycleCrossing);
+            Assert.AreEqual(2, crossing.Count);
+            // The edge nearer the main road first: on the left that is the band's right edge.
+            foreach (var (line, t) in new[] { (crossing[0], cycle.Right), (crossing[1], cycle.Left) })
+            {
+                Assert.AreEqual(new[] { 0, 1 }, new[] { Anchor(frame, line.From).Arm, Anchor(frame, line.To).Arm });
+                Assert.AreEqual(new[] { 2, 2 }, new[] { Anchor(frame, line.From).Row, Anchor(frame, line.To).Row });
+                foreach (var point in OmsiJunctionMarkings.Path(frame, frame.ArmAnchors, line))
+                    Assert.AreEqual(t, TOf(model, point[0], point[1]), 0.02);
+            }
+            AssertGiveWay(model, frame, suggestion, -1.0, -cycle.Left + OmsiRoadPieceMarkingFrame.CycleCrossingClearance);
+            Assert.IsTrue(suggestion.CutEdgeLine);
+            AssertBrokenEdgeLine(model, frame, suggestion, -2.25);
+
+            // The red area: arm 0's inner and outer corner, then arm 1's outer and inner one, as on the right.
+            var area = suggestion.Markings.Areas.Single();
+            Assert.AreEqual(OmsiMarkingFill.Red, area.Fill);
+            CollectionAssert.AreEqual(new[] { crossing[0].From, crossing[1].From, crossing[1].To, crossing[0].To }, area.Corners);
+            var built = BuildWith(LeftCycleStreet, NarrowSide, definition, Spline(100, radius), suggestion);
+            Assert.IsTrue(built.Meshes.Any(mesh => mesh.Texture == OmsiJunctionMarkings.RedTexture && mesh.Triangles.Count > 0));
+            var white = OmsiRoadPieceMarkings.Suggest(model, suggestion.Markings);
+            CollectionAssert.IsEmpty(white.Markings.Areas);
+            Assert.AreEqual(1, white.RemovedAreas);
+        }
+
         [Test]
         public void AMouthOnTheOtherSideOfACycleStreetGetsNoCycleCrossing()
         {
@@ -301,6 +346,72 @@ namespace OmsiMapEditor.Tests
                 }
             var outer = band.Points.Max(point => point.T);
             AssertGiveWay(model, frame, suggestion, 1.0, outer + OmsiRoadPieceMarkingFrame.CycleCrossingClearance);
+        }
+
+        [Test]
+        public void HolzackerwegOnTheLeftACycleCrossingSetBackBehindAVergeLiesOnTheBandAsLaidOut()
+        {
+            var definition = Piece(0, 100, 50, OmsiRoadPieceSide.Left, 90);
+            var layers = OmsiCrossSectionLayers.Classify(Sli(LeftVergeCycleStreet), MainPath, false);
+            var bike = layers.LeftSide.First(layer => layer.Kind == OmsiLayerKind.CyclePath);
+            definition.Mouths[0].UpstreamLayers.Set(bike, OmsiLayerBehaviour.ContinuesAcross, 3.0);
+            definition.Mouths[0].DownstreamLayers.Set(bike, OmsiLayerBehaviour.ContinuesAcross, 3.0);
+            var model = Build(LeftVergeCycleStreet, NarrowSide, definition, Spline(120));
+            var frame = OmsiRoadPieceMarkingFrame.Of(model);
+            var band = model.Layout.Shapes.Single(shape => shape.Part == OmsiRoadPieceShapePart.AcrossMouth && !shape.Raised);
+            Assert.AreEqual(3.0, Math.Abs(band.Shift(model.Layout.Frame.MouthStation)), Centimetre, "the band is set back over the mouth");
+
+            var suggestion = OmsiRoadPieceMarkings.Suggest(model, null);
+            CollectionAssert.IsEmpty(suggestion.Warnings);
+            var crossing = Lines(suggestion, OmsiMarkingStyle.CycleCrossing);
+            Assert.AreEqual(2, crossing.Count);
+            foreach (var line in crossing)
+                foreach (var point in OmsiJunctionMarkings.Path(frame, frame.ArmAnchors, line))
+                {
+                    var nearest = double.MaxValue;
+                    for (var index = 0; index < band.Points.Count; index++)
+                    {
+                        var a = band.Points[index];
+                        var b = band.Points[(index + 1) % band.Points.Count];
+                        nearest = Math.Min(nearest, Distance(point[0], point[1], a.X, a.Y, b.X, b.Y));
+                    }
+                    Assert.Less(nearest, 0.02, line.From + "-" + line.To + " leaves the band's edge");
+                }
+            // The inner line nearer the main road than the outer one.
+            Assert.Greater(TOf(model, Anchor(frame, crossing[0].From).X, Anchor(frame, crossing[0].From).Y),
+                TOf(model, Anchor(frame, crossing[1].From).X, Anchor(frame, crossing[1].From).Y));
+            var outer = -band.Points.Min(point => point.T);
+            AssertGiveWay(model, frame, suggestion, -1.0, outer + OmsiRoadPieceMarkingFrame.CycleCrossingClearance);
+        }
+
+        private static OmsiMarkingAnchor RowAnchor(int arm, int row, int index, double lateral)
+        {
+            return new OmsiMarkingAnchor { Arm = arm, Row = row, Index = index, Lateral = lateral, Kind = "edge" };
+        }
+
+        [Test]
+        public void CycleCrossingsPairOnlyWhenBothArmsHaveTheSameEvenNumberOfCorners()
+        {
+            // On the right (sigma 1), away from the main road is -lateral on arm 0 and lateral on arm 1.
+            var matched = new List<OmsiMarkingAnchor> { RowAnchor(0, 2, 0, -6.0), RowAnchor(0, 2, 1, -4.0), RowAnchor(1, 2, 1, 6.0), RowAnchor(1, 2, 0, 4.0) };
+            var warnings = new List<string>();
+            var bands = OmsiRoadPieceMarkings.CycleCrossings(matched, 1.0, warnings);
+            CollectionAssert.IsEmpty(warnings);
+            Assert.AreEqual(new[] { "0.2.1", "0.2.0", "1.2.0", "1.2.1" }, bands.Single().Select(anchor => anchor.Key).ToArray());
+
+            CollectionAssert.IsEmpty(OmsiRoadPieceMarkings.CycleCrossings(new List<OmsiMarkingAnchor>(), 1.0, warnings));
+            CollectionAssert.IsEmpty(warnings, "no cycle path, nothing to report");
+
+            // Three corners on arm 1 against two on arm 0, and three on each: no pairing by index.
+            var uneven = new List<OmsiMarkingAnchor>(matched) { RowAnchor(1, 2, 2, 8.0) };
+            var odd = new List<OmsiMarkingAnchor>(uneven) { RowAnchor(0, 2, 2, -8.0) };
+            Assert.AreEqual(new[] { 3, 3 }, new[] { odd.Count(anchor => anchor.Arm == 0), odd.Count(anchor => anchor.Arm == 1) });
+            foreach (var anchors in new[] { uneven, odd })
+            {
+                warnings.Clear();
+                CollectionAssert.IsEmpty(OmsiRoadPieceMarkings.CycleCrossings(anchors, 1.0, warnings));
+                CollectionAssert.AreEqual(new[] { OmsiRoadPieceMarkings.UnmatchedCycleCrossingWarning }, warnings);
+            }
         }
 
         private static double Distance(double x, double y, double ax, double ay, double bx, double by)
@@ -458,6 +569,40 @@ namespace OmsiMapEditor.Tests
             Assert.AreEqual(1, Lines(suggestion, OmsiMarkingStyle.GiveWayLine).Count);
         }
 
+        [Test]
+        public void WithoutAnchorsOnTheEdgeLineTheBrokenEdgeLineFallsBackToTheEdgeAndWithoutAnyTheEdgeLineIsKept()
+        {
+            // Arm 0 leaves the piece against s, so the mouth's side at t lies at lateral -t there and at t on arm 1.
+            var anchors = new List<OmsiMarkingAnchor>
+            {
+                RowAnchor(0, 1, 0, -3.25), RowAnchor(0, 1, 1, -3.05), RowAnchor(1, 1, 0, 3.25), RowAnchor(1, 1, 1, 3.05)
+            };
+            var lines = new List<OmsiMarkingLine>();
+            var warnings = new List<string>();
+            Assert.IsTrue(OmsiRoadPieceMarkings.LayBrokenEdgeLine(anchors, 3.05, 3.25, lines, warnings), "on the profile's own line, cut");
+            Assert.AreEqual(new[] { "0.1.1", "1.1.1" }, new[] { lines.Single().From, lines.Single().To });
+            Assert.AreEqual(OmsiMarkingStyle.BrokenEdgeLine, lines.Single().Style);
+
+            // Arm 1 has no anchor on the profile's line: the carriageway's edge, the profile's line still cut under it.
+            var edgeOnly = anchors.Where(anchor => !(anchor.Arm == 1 && anchor.Index == 1)).ToList();
+            lines.Clear();
+            Assert.IsTrue(OmsiRoadPieceMarkings.LayBrokenEdgeLine(edgeOnly, 3.05, 3.25, lines, warnings));
+            Assert.AreEqual(new[] { "0.1.0", "1.1.0" }, new[] { lines.Single().From, lines.Single().To });
+            CollectionAssert.IsEmpty(warnings);
+
+            // Without an edge line of its own the piece cuts nothing.
+            lines.Clear();
+            Assert.IsFalse(OmsiRoadPieceMarkings.LayBrokenEdgeLine(anchors, null, 3.25, lines, warnings));
+            Assert.AreEqual("0.1.0", lines.Single().From);
+
+            // Neither place on both arms: no broken edge line, and the profile's edge line is kept rather than leave a gap.
+            var none = anchors.Where(anchor => anchor.Arm == 0).ToList();
+            lines.Clear();
+            Assert.IsFalse(OmsiRoadPieceMarkings.LayBrokenEdgeLine(none, 3.05, 3.25, lines, warnings));
+            CollectionAssert.IsEmpty(lines);
+            CollectionAssert.AreEqual(new[] { OmsiRoadPieceMarkings.NoEdgeAnchorWarning }, warnings);
+        }
+
         // ---- Foreign profiles ----
 
         /// <summary>A grey 64 × 16 BMP; with <paramref name="lined"/> white columns at both edges, as an edge line painted into the asphalt.</summary>
@@ -500,20 +645,21 @@ namespace OmsiMapEditor.Tests
         [Test]
         public void AnEdgeLinePaintedIntoTheTextureCannotBeCutAndIsReported()
         {
-            foreach (var lined in new[] { true, false })
-            {
-                var texture = Texture(lined);
-                var model = Build(ForeignStreet, NarrowSide, Piece(10, 90, 40, OmsiRoadPieceSide.Right, 90), Spline(100),
-                    path => string.Equals(path, ForeignPath, StringComparison.OrdinalIgnoreCase) ? texture : null);
-                var suggestion = OmsiRoadPieceMarkings.Suggest(model, null);
-                Assert.IsFalse(suggestion.CutEdgeLine);
-                if (lined)
-                    CollectionAssert.AreEqual(new[] { OmsiRoadPieceMarkings.TextureEdgeLineWarning }, suggestion.Warnings);
-                else
-                    CollectionAssert.IsEmpty(suggestion.Warnings);
-                // The broken edge line lies on the carriageway's edge all the same.
-                AssertBrokenEdgeLine(model, OmsiRoadPieceMarkingFrame.Of(model), suggestion, 3.25);
-            }
+            foreach (var side in new[] { OmsiRoadPieceSide.Right, OmsiRoadPieceSide.Left })
+                foreach (var lined in new[] { true, false })
+                {
+                    var texture = Texture(lined);
+                    var model = Build(ForeignStreet, NarrowSide, Piece(10, 90, 40, side, 90), Spline(100),
+                        path => string.Equals(path, ForeignPath, StringComparison.OrdinalIgnoreCase) ? texture : null);
+                    var suggestion = OmsiRoadPieceMarkings.Suggest(model, null);
+                    Assert.IsFalse(suggestion.CutEdgeLine);
+                    if (lined)
+                        CollectionAssert.AreEqual(new[] { OmsiRoadPieceMarkings.TextureEdgeLineWarning }, suggestion.Warnings, side.ToString());
+                    else
+                        CollectionAssert.IsEmpty(suggestion.Warnings, side.ToString());
+                    // The broken edge line lies on the carriageway's edge all the same.
+                    AssertBrokenEdgeLine(model, OmsiRoadPieceMarkingFrame.Of(model), suggestion, side == OmsiRoadPieceSide.Right ? 3.25 : -3.25);
+                }
         }
 
         // ---- What Auto keeps ----

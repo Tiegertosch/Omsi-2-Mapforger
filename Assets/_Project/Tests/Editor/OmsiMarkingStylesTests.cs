@@ -338,6 +338,40 @@ namespace OmsiMapEditor.Tests
         }
 
         [Test]
+        public void SharkTeethBetweenTheEndsOfAGiveWayOrStopLineWithItsCurvatureStartBehindIt()
+        {
+            var anchors = OmsiJunctionMarkings.Anchors(OmsiJunctionLayout.Build(Tee(), null));
+            var teeth = new OmsiMarkingLine { From = "1.1.0", To = "1.1.2", Style = OmsiMarkingStyle.SharkTeeth };
+
+            // The bases' x across the east arm, whose mouth lies at x = 10; the tips 0.6 m beyond them.
+            double Start(params OmsiMarkingLine[] others)
+            {
+                var lines = new List<OmsiMarkingLine>(others) { teeth };
+                var all = Teeth(null, anchors, lines);
+                Assert.AreEqual(11, all.Count);
+                var start = all[0][0][0];
+                foreach (var tooth in all)
+                {
+                    Assert.AreEqual(start, tooth[0][0], 1e-9);
+                    Assert.AreEqual(start, tooth[1][0], 1e-9);
+                    Assert.AreEqual(start + 0.6, tooth[2][0], 1e-9);
+                }
+                return start;
+            }
+
+            Assert.AreEqual(10.0, Start(), 1e-9);
+            // A give-way line between the same ends, either way round: the teeth start beyond its far edge and the clearance.
+            var giveWay = OmsiMarkingStyleInfo.Of(OmsiMarkingStyle.GiveWayLine).Width / 2.0 + OmsiJunctionMarkings.TeethClearance;
+            Assert.AreEqual(10.0 + giveWay, Start(new OmsiMarkingLine { From = "1.1.2", To = "1.1.0", Style = OmsiMarkingStyle.GiveWayLine }), 1e-9);
+            var stop = OmsiMarkingStyleInfo.Of(OmsiMarkingStyle.StopLine).Width / 2.0 + OmsiJunctionMarkings.TeethClearance;
+            Assert.AreEqual(10.0 + stop, Start(new OmsiMarkingLine { From = "1.1.0", To = "1.1.2", Style = OmsiMarkingStyle.StopLine }), 1e-9);
+            // Another curvature, other ends or another style: the teeth stay on their line.
+            Assert.AreEqual(10.0, Start(new OmsiMarkingLine { From = "1.1.0", To = "1.1.2", Style = OmsiMarkingStyle.GiveWayLine, Curvature = 0.5 }), 1e-9);
+            Assert.AreEqual(10.0, Start(new OmsiMarkingLine { From = "1.1.0", To = "1.1.1", Style = OmsiMarkingStyle.GiveWayLine }), 1e-9);
+            Assert.AreEqual(10.0, Start(new OmsiMarkingLine { From = "1.1.0", To = "1.1.2", Style = OmsiMarkingStyle.LaneLine }), 1e-9);
+        }
+
+        [Test]
         public void SharkTeethSitInTheMiddleOfALineTheyDoNotFill()
         {
             var anchors = OmsiJunctionMarkings.Anchors(OmsiJunctionLayout.Build(Tee(), null));

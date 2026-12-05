@@ -1484,9 +1484,9 @@ namespace OmsiMapEditor.OMSI
         public const double TeethClearance = 0.25;
 
         /// <summary>
-        /// How far beside their line shark teeth start: 0, or, where a give-way or stop line runs between the same two ends (Wartelinie
-        /// with Haifischzähne, as suggested for a road piece's mouth), beyond that line's far edge and <see cref="TeethClearance"/>, so the
-        /// two do not lie on one another.
+        /// How far beside their line shark teeth start: 0, or, where a give-way or stop line runs between the same two ends with the same
+        /// curvature (Wartelinie with Haifischzähne, as suggested for a road piece's mouth), beyond that line's far edge and
+        /// <see cref="TeethClearance"/>, so the two do not lie on one another.
         /// </summary>
         private static double TeethBehind(IList<OmsiMarkingLine> lines, OmsiMarkingLine teeth)
         {
@@ -1494,7 +1494,7 @@ namespace OmsiMapEditor.OMSI
             var ends = teeth.Ends;
             foreach (var other in lines)
                 if (!ReferenceEquals(other, teeth) && (other.Style == OmsiMarkingStyle.GiveWayLine || other.Style == OmsiMarkingStyle.StopLine) &&
-                    string.Equals(other.Ends, ends, StringComparison.Ordinal))
+                    string.Equals(other.Ends, ends, StringComparison.Ordinal) && Nullable.Equals(other.Curvature, teeth.Curvature))
                     behind = Math.Max(behind, OmsiMarkingStyleInfo.Of(other.Style).Width / 2.0 + TeethClearance);
             return behind;
         }

@@ -73,6 +73,13 @@ namespace OmsiMapEditor.OMSI
         /// <summary>The warning when the main road's edge line is painted into its texture and so runs on across the mouth.</summary>
         public const string TextureEdgeLineWarning = "The main road's texture carries its edge line; it runs across the mouth.";
 
+        /// <summary>The warning when neither arm 0 nor arm 1 has an anchor for the broken edge line; the profile's edge line is kept then.</summary>
+        public const string NoEdgeAnchorWarning = "The main road has no anchor at its edge on the mouth's side; no broken edge line is suggested.";
+
+        /// <summary>The warning when the cycle path's corners on arm 0 and arm 1 do not pair up, so no cycle crossing is suggested.</summary>
+        public const string UnmatchedCycleCrossingWarning =
+            "The cycle path's edges across the mouth could not be matched on both sides; no cycle crossing is suggested.";
+
         /// <summary>
         /// The markings "Auto markings" suggests for a piece as built (<see cref="OmsiRoadPieceEditing.MarkingModel"/>): every line of
         /// <paramref name="current"/> is replaced; areas stay where all their corners still are (red cycle crossings follow
@@ -100,7 +107,7 @@ namespace OmsiMapEditor.OMSI
 
             AddGiveWay(model, anchors, options.GiveWay, set.Lines, result.Warnings);
             result.CutEdgeLine = AddBrokenEdgeLine(model, anchors, sigma, options.CutEdgeLine, set.Lines, result.Warnings);
-            var crossings = model.Layout.Crossing == null ? CycleCrossings(anchors, sigma) : new List<OmsiMarkingAnchor[]>();
+            var crossings = model.Layout.Crossing == null ? CycleCrossings(anchors, sigma, result.Warnings) : new List<OmsiMarkingAnchor[]>();
             foreach (var band in crossings)
             {
                 set.Lines.Add(new OmsiMarkingLine { From = band[0].Key, To = band[2].Key, Style = OmsiMarkingStyle.CycleCrossing });
@@ -159,55 +166,73 @@ namespace OmsiMapEditor.OMSI
         {
             var edge = MouthEdge(model.MainShown, model.MainLayers, sigma);
             var strips = EdgeLineStrips(model.MainShown, model.MainLayers, model.Mouth.Side);
-            double t;
-            bool cut;
+            double? onLine = null;
             if (strips.Count > 0)
             {
-                cut = cutEdgeLine ?? true;
                 // Kept, the profile's line runs across the mouth; a broken line on it would not show.
-                if (!cut)
+                if (!(cutEdgeLine ?? true))
                     return false;
-                t = double.NaN;
+                var t = double.NaN;
                 foreach (var strip in strips)
                 {
                     var middle = Middle(model.MainShown.Strips[strip]);
                     if (double.IsNaN(t) || sigma * middle > sigma * t)
                         t = middle;
                 }
+                onLine = t;
             }
-            else
+            else if (TextureCarriesEdgeLine(model, edge, sigma))
+                warnings.Add(TextureEdgeLineWarning);
+            return LayBrokenEdgeLine(anchors, onLine, sigma * edge, lines, warnings);
+        }
+
+        /// <summary>
+        /// Lays the broken edge line from arm 0 to arm 1 at their row 1: at t = <paramref name="onLine"/>, the profile's own edge line,
+        /// where both arms have an anchor there, else at t = <paramref name="onEdge"/>, the carriageway's edge. Gives whether the piece
+        /// cuts its edge line: true when the line was laid and the profile has an edge line of its own; false without one, and false
+        /// when neither place has anchors on both arms, so the profile's line stays rather than leave a gap over the mouth (then with
+        /// <see cref="NoEdgeAnchorWarning"/>).
+        /// </summary>
+        internal static bool LayBrokenEdgeLine(List<OmsiMarkingAnchor> anchors, double? onLine, double onEdge, List<OmsiMarkingLine> lines,
+            List<string> warnings)
+        {
+            foreach (var t in onLine.HasValue ? new[] { onLine.Value, onEdge } : new[] { onEdge })
             {
-                cut = false;
-                t = sigma * edge;
-                if (TextureCarriesEdgeLine(model, edge, sigma))
-                    warnings.Add(TextureEdgeLineWarning);
+                // Arm 0 leaves the piece against s, so its lateral is -t; arm 1 leaves with s.
+                var from = RowAnchor(anchors, 0, 1, -t);
+                var to = RowAnchor(anchors, 1, 1, t);
+                if (from == null || to == null)
+                    continue;
+                lines.Add(new OmsiMarkingLine { From = from.Key, To = to.Key, Style = OmsiMarkingStyle.BrokenEdgeLine });
+                return onLine.HasValue;
             }
-            // Arm 0 leaves the piece against s, so its lateral is -t; arm 1 leaves with s.
-            var from = RowAnchor(anchors, 0, 1, -t);
-            var to = RowAnchor(anchors, 1, 1, t);
-            if (from == null || to == null)
-            {
-                warnings.Add("The main road has no anchor at its edge on the mouth's side; no broken edge line is suggested.");
-                return cut;
-            }
-            lines.Add(new OmsiMarkingLine { From = from.Key, To = to.Key, Style = OmsiMarkingStyle.BrokenEdgeLine });
-            return cut;
+            warnings.Add(NoEdgeAnchorWarning);
+            return false;
         }
 
         /// <summary>
         /// Each cycle crossing as its four corners: on arm 0 its edge nearer the main road, then the farther one, and the same on arm 1.
-        /// The corners are the frame's row 2, two per band on each arm, which lie on the band as laid out (with a setback, shifted).
+        /// The corners are the frame's row 2, two per band on each arm, which lie on the band as laid out (with a setback, shifted). They
+        /// pair up by their order away from the main road only when both arms have the same, even number of them; else none is given,
+        /// with <see cref="UnmatchedCycleCrossingWarning"/>.
         /// </summary>
-        private static List<OmsiMarkingAnchor[]> CycleCrossings(List<OmsiMarkingAnchor> anchors, double sigma)
+        internal static List<OmsiMarkingAnchor[]> CycleCrossings(List<OmsiMarkingAnchor> anchors, double sigma, List<string> warnings)
         {
             // Away from the main road on the mouth's side: t times sigma, which is -lateral on arm 0 and lateral on arm 1.
             double Out(OmsiMarkingAnchor anchor) => sigma * (anchor.Arm == 0 ? -anchor.Lateral : anchor.Lateral);
             var up = anchors.FindAll(anchor => anchor.Arm == 0 && anchor.Row == 2);
             var down = anchors.FindAll(anchor => anchor.Arm == 1 && anchor.Row == 2);
+            var bands = new List<OmsiMarkingAnchor[]>();
+            if (up.Count == 0 && down.Count == 0)
+                return bands;
+            if (up.Count != down.Count || up.Count % 2 != 0)
+            {
+                warnings.Add(UnmatchedCycleCrossingWarning);
+                return bands;
+            }
             up.Sort((first, second) => Out(first).CompareTo(Out(second)));
             down.Sort((first, second) => Out(first).CompareTo(Out(second)));
-            var bands = new List<OmsiMarkingAnchor[]>();
-            for (var index = 0; index + 1 < Math.Min(up.Count, down.Count); index += 2)
+            for (var index = 0; index + 1 < up.Count; index += 2)
                 bands.Add(new[] { up[index], up[index + 1], down[index], down[index + 1] });
             return bands;
         }
