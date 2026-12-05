@@ -35,6 +35,14 @@ namespace OmsiMapEditor.UI
         // the asset path both were read from, so a changed file (an undo, a rebuild) is read anew.
         private bool markingIsPiece;
 
+        // Where the time of the last edit at a road piece went, in ms, for the log: building the piece, putting it in place in the session, and
+        // the undo step with the refresh of the views.
+        private double markingPlanMilliseconds;
+        private double markingSessionMilliseconds;
+        private double markingPushMilliseconds;
+        // What the shell last spent fitting the terrain again in RefreshAfterChange (ADR 022), for the same log line.
+        private double lastTerrainRefitMilliseconds;
+
         // The choices of Auto at a piece the command line gave (-markingGiveWay, -markingRed, -markingCutEdge); null leaves what the panel holds.
         private OmsiGiveWayMarking? markingAutoGiveWay;
         private bool? markingAutoRed;
@@ -219,7 +227,7 @@ namespace OmsiMapEditor.UI
             if (item?.Tile == null || !TargetMarkingJunction(item.Tile, item.Record))
             {
                 // A road piece that cannot be marked has said why.
-                if (item?.Record == null || !IsRoadPiece(item.Record))
+                if (item?.Tile == null || !IsRoadPiece(item.Record))
                     SetStatusT("markings.status.start");
             }
             else
@@ -380,9 +388,11 @@ namespace OmsiMapEditor.UI
 
         /// <summary>
         /// Marks a road piece with one mouth: its anchors, surface and lanes come from the piece as built from its stored definition
-        /// (<paramref name="built"/> when the piece was just built again from it). False with the reason shown when it cannot be built.
+        /// (<paramref name="built"/> when the piece was just built again from it). The switches of Auto take what the piece holds only with
+        /// <paramref name="presetAuto"/>, as at another piece or after Auto; after a hand edit the user's choice stays. False with the reason
+        /// shown when it cannot be built.
         /// </summary>
-        private bool TargetMarkingPiece(OmsiTileSummary tile, OmsiObjectRecord record, OmsiRoadPieceModel built)
+        private bool TargetMarkingPiece(OmsiTileSummary tile, OmsiObjectRecord record, OmsiRoadPieceModel built, bool presetAuto = true)
         {
             var definition = PieceDefinition(record.AssetPath);
             if (definition == null)
@@ -397,7 +407,7 @@ namespace OmsiMapEditor.UI
                 reason = Loc.T("roadpiece.profile_missing", ("path", ReadInstalledFile(definition.ProfilePath) == null ? definition.ProfilePath : definition.Mouths[0].ProfilePath));
             else if (!model.IsBuilt)
                 reason = Loc.T("roadpiece.problem.cannot_lay_out", ("detail", string.Join(" ", model.Errors)));
-            var frame = reason == null ? OmsiRoadPieceMarkingFrame.Of(model) : null;
+            var frame = reason == null ? OmsiRoadPieceMarkingFrame.Shared(model) : null;
             if (frame == null)
             {
                 SetStatusT("markings.status.piece_cannot", ("id", record.Id), ("reason", reason ?? Loc.T("roadpiece.problem.cannot_lay_out", ("detail", string.Empty))));
@@ -412,7 +422,8 @@ namespace OmsiMapEditor.UI
             markingMade = null;
             markingLayout = null;
             EnterMarkingTarget(holding, record, frame, definition.Markings.Copy(), keep);
-            markingOptions.ShowPieceAuto(true, OmsiRoadPieceMarkings.DefaultOptions(model, markingSet, markingOptions.PieceAutoOptions.GiveWay), OmsiRoadPieceMarkings.HasProfileEdgeLine(model));
+            markingOptions.ShowPieceAuto(true, presetAuto ? OmsiRoadPieceMarkings.DefaultOptions(model, markingSet, markingOptions.PieceAutoOptions.GiveWay) : null,
+                OmsiRoadPieceMarkings.HasProfileEdgeLine(model));
             markingOptions.ShowJunction(Loc.T("markings.piece", ("id", record.Id), ("lines", markingSet.Lines.Count), ("areas", markingSet.Areas.Count),
                 ("arrows", markingSet.Arrows.Count), ("points", markingSet.Points.Count)));
             FinishMarkingTarget(record, "markings.status.piece_target");
@@ -612,7 +623,14 @@ namespace OmsiMapEditor.UI
                 return;
             }
             if (markingSet == null || !string.Equals(markingTargetAsset, markingJunction.AssetPath, StringComparison.OrdinalIgnoreCase))
-                TargetMarkingJunction(markingTile, markingJunction);
+            {
+                // A target that cannot be read again has said why once; it is let go, so the next pointer move does not try it again.
+                if (!TargetMarkingJunction(markingTile, markingJunction))
+                {
+                    ClearMarkingTarget();
+                    UpdateMarkingPreview();
+                }
+            }
         }
 
         private string PlainRoadTexture()
@@ -830,9 +848,11 @@ namespace OmsiMapEditor.UI
                         continue;
                     var centre = OmsiMapGeometry.TileLocalToWorld(candidateTile.X, candidateTile.Y, candidate.LocalX, candidate.LocalY, currentSummary.TileSizeMeters);
                     var distance = Distance(centre, point);
-                    // A road piece reaches as far as its main road runs either side of its mouth.
+                    // Far objects are left before their file is read: a road piece reaches as far as its main road runs either side of its mouth.
+                    if (distance >= best || distance > (withPieces ? 80.0 : 40.0))
+                        continue;
                     var piece = withPieces && IsRoadPiece(candidate);
-                    if (distance >= best || distance > (piece ? 80.0 : 40.0))
+                    if (distance > (piece ? 80.0 : 40.0))
                         continue;
                     if (!piece && MadeJunction(candidate.AssetPath) == null)
                         continue;
@@ -1252,10 +1272,11 @@ namespace OmsiMapEditor.UI
         /// <paramref name="selectPoint"/> is the key of the point to keep selected (and take as the start of the next line);
         /// <paramref name="cornerKeys"/> the anchors of an area being outlined, which stay chosen through the rebuild. At a road piece
         /// <paramref name="cutEdgeLine"/> is the edge line choice to build with (null keeps the piece's), <paramref name="notes"/> what the
-        /// status line adds (findings of Auto).
+        /// status line adds (findings of Auto); <paramref name="presetAuto"/> sets the switches of Auto to what the rebuilt piece holds (after Auto).
+        /// A hand edit builds with the edge line choice only when the user touched its switch.
         /// </summary>
         private void ApplyMarkingSet(OmsiMarkingSet set, string done, int select = -1, int selectArea = -1, int selectArrow = -1, string selectPoint = null,
-            IList<string> cornerKeys = null, bool? cutEdgeLine = null, IList<string> notes = null)
+            IList<string> cornerKeys = null, bool? cutEdgeLine = null, IList<string> notes = null, bool presetAuto = false)
         {
             if (!CanEdit)
             {
@@ -1266,6 +1287,10 @@ namespace OmsiMapEditor.UI
             double? pieceAt = markingPiece >= 0 && markingPiece < markingPieces.Count ? markingPieces[markingPiece].Middle : (double?)null;
             var watch = System.Diagnostics.Stopwatch.StartNew();
             OmsiRoadPieceModel builtPiece = null;
+            if (markingIsPiece && !cutEdgeLine.HasValue)
+                cutEdgeLine = markingOptions.CutEdgeLineChosen;
+            markingPlanMilliseconds = markingSessionMilliseconds = markingPushMilliseconds = 0.0;
+            lastTerrainRefitMilliseconds = 0.0;
             var assetPath = markingIsPiece ? RebuildMarkedPiece(set, record, cutEdgeLine, out builtPiece) : RebuildMarkedJunction(set, record);
             if (assetPath == null)
                 return;
@@ -1275,9 +1300,10 @@ namespace OmsiMapEditor.UI
             markingArrow = -1;
             markingPointKey = null;
             if (markingIsPiece)
-                TargetMarkingPiece(markingTile, record, builtPiece);
+                TargetMarkingPiece(markingTile, record, builtPiece, presetAuto);
             else
                 TargetMarkingJunction(markingTile, record);
+            var targetMilliseconds = watch.Elapsed.TotalMilliseconds - rebuildMilliseconds;
             if (selectPoint != null && MarkingPointOf(selectPoint) != null)
                 SelectMarkingPoint(selectPoint);
             if (cornerKeys != null)
@@ -1323,7 +1349,11 @@ namespace OmsiMapEditor.UI
                     status += " " + note;
             SetStatus(status);
             if (markingIsPiece)
-                Debug.Log("Marking edit: rebuilt and put in place in " + rebuildMilliseconds.ToString("0", CultureInfo.InvariantCulture) + " ms, ready in " +
+                Debug.Log("Marking edit: rebuilt and put in place in " + rebuildMilliseconds.ToString("0", CultureInfo.InvariantCulture) + " ms (build " +
+                          markingPlanMilliseconds.ToString("0", CultureInfo.InvariantCulture) + " ms, session " + markingSessionMilliseconds.ToString("0", CultureInfo.InvariantCulture) +
+                          " ms, undo step and refresh " + markingPushMilliseconds.ToString("0", CultureInfo.InvariantCulture) + " ms of which terrain fitted again " +
+                          lastTerrainRefitMilliseconds.ToString("0", CultureInfo.InvariantCulture) + " ms), target read again in " +
+                          targetMilliseconds.ToString("0", CultureInfo.InvariantCulture) + " ms, ready in " +
                           watch.Elapsed.TotalMilliseconds.ToString("0", CultureInfo.InvariantCulture) + " ms (piece #" + record.Id + ")");
         }
 
@@ -1382,6 +1412,8 @@ namespace OmsiMapEditor.UI
                 if (step is OmsiSplineChange change)
                     RefreshSplineViews(change);
             roadPorts = null;
+            // The junction as made now is the one worked on: the refresh in PushSteps does not read it again, the caller does once.
+            markingTargetAsset = assetPath;
             PushSteps(steps, Loc.T("markings.step", ("id", record.Id)));
             return assetPath;
         }
@@ -1394,9 +1426,11 @@ namespace OmsiMapEditor.UI
         {
             built = null;
             OmsiRoadPieceEdit edit;
+            var stage = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 edit = OmsiRoadPieceEditing.PlanMarkings(markingPieceDefinition, set, cutEdgeLine, ReadInstalledFile);
+                markingPlanMilliseconds = stage.Elapsed.TotalMilliseconds;
             }
             catch (Exception exception) when (exception is ArgumentException || exception is InvalidOperationException || exception is FormatException)
             {
@@ -1413,9 +1447,11 @@ namespace OmsiMapEditor.UI
                 return null;
             }
             OmsiRoadPieceRebuildResult result;
+            stage.Restart();
             try
             {
                 result = session.RebuildRoadPiece(currentSummary, markingTile, record, edit.Model, currentProjectName);
+                markingSessionMilliseconds = stage.Elapsed.TotalMilliseconds;
             }
             catch (Exception exception) when (exception is InvalidOperationException || exception is IOException || exception is ArgumentException)
             {
@@ -1430,7 +1466,14 @@ namespace OmsiMapEditor.UI
                 return null;
             }
             ForgetPiecePlans();
+            // The piece as built now is the target: the refresh in PushSteps finds its file the one worked on and does not build it again;
+            // the caller lays out the anchors from the model built here.
+            markingTargetAsset = result.AssetPath;
+            markingPieceDefinition = PieceDefinition(result.AssetPath) ?? markingPieceDefinition;
+            markingPieceModel = edit.Model;
+            stage.Restart();
             PushSteps(new List<object> { result.Change }, Loc.T("markings.step.piece", ("id", record.Id)));
+            markingPushMilliseconds = stage.Elapsed.TotalMilliseconds;
             built = edit.Model;
             return result.AssetPath;
         }
@@ -1462,7 +1505,7 @@ namespace OmsiMapEditor.UI
             foreach (var warning in suggestion.Warnings)
                 notes.Add(PieceMarkingWarningText(warning));
             ApplyMarkingSet(suggestion.Markings, Loc.T("markings.done.suggested_piece", ("lines", suggestion.Markings.Lines.Count), ("replaced", suggestion.ReplacedLines),
-                ("gone", suggestion.RemovedAreas)), cutEdgeLine: suggestion.CutEdgeLine, notes: notes);
+                ("gone", suggestion.RemovedAreas)), cutEdgeLine: suggestion.CutEdgeLine, notes: notes, presetAuto: true);
         }
 
         /// <summary>A finding of Auto markings at a road piece in the interface language; one the OMSI module words anew stays as it says.</summary>

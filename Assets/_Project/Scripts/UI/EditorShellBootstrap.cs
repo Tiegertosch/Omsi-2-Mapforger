@@ -1405,13 +1405,15 @@ namespace OmsiMapEditor.UI
             var markingArgument = Argument("-markings", 1);
             if (markingArgument != null)
             {
-                markingAutoGiveWay = Enum.TryParse(Argument("-markingGiveWay", 1), true, out OmsiGiveWayMarking giveWayChoice) ? giveWayChoice : (OmsiGiveWayMarking?)null;
+                markingAutoGiveWay = MarkingToolOptions.ParseGiveWay(Argument("-markingGiveWay", 1));
                 markingAutoRed = Argument("-markingRed", 1) is string redChoice ? string.Equals(redChoice, "on", StringComparison.OrdinalIgnoreCase) : (bool?)null;
                 markingAutoCut = Argument("-markingCutEdge", 1) is string cutChoice ? string.Equals(cutChoice, "on", StringComparison.OrdinalIgnoreCase) : (bool?)null;
                 RunMarkingArgument(markingArgument);
             }
-            // -markingClick weltX weltY [shift] and -markingDrag pN weltX weltY [shift] [cancel] click and drag in the markings tool (free points).
-            if (Array.IndexOf(args, "-markingClick") >= 0 || Array.IndexOf(args, "-markingDrag") >= 0 || Array.IndexOf(args, "-markingHover") >= 0 || Array.IndexOf(args, "-markingUndo") >= 0)
+            // -markingClick weltX weltY [shift] and -markingDrag pN weltX weltY [shift] [cancel] click and drag in the markings tool (free points);
+            // -markingUndo [n] and -markingRedo [n] step the history in the order given.
+            if (Array.IndexOf(args, "-markingClick") >= 0 || Array.IndexOf(args, "-markingDrag") >= 0 || Array.IndexOf(args, "-markingHover") >= 0 || Array.IndexOf(args, "-markingUndo") >= 0 ||
+                Array.IndexOf(args, "-markingRedo") >= 0)
                 RunMarkingClickArguments(args);
 
             // -priorities [n ...] opens the traffic rules tool on the selected junction and clicks the signs given (ADR 047).
@@ -5845,7 +5847,9 @@ namespace OmsiMapEditor.UI
                     selection[index].Tile = tile;
             }
             ApplySelection(selection.Count > 0 ? selection[selection.Count - 1].Tile : selectedTile);
+            var refitWatch = System.Diagnostics.Stopwatch.StartNew();
             RefitTerrainAtJunctions();
+            lastTerrainRefitMilliseconds = refitWatch.Elapsed.TotalMilliseconds;
             mapCanvas?.Refresh();
             objectRenderer?.RefreshPlacements();
             groundRenderer?.RefreshTerrainHoles(currentSummary);

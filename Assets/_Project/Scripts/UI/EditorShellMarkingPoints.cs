@@ -328,7 +328,7 @@ namespace OmsiMapEditor.UI
             markingDragMoved = false;
             markingDragSnap = null;
             markingDragTargets = null;
-            if (!CanEdit || markingMade == null || anchor < 0 || anchor >= markingAnchors.Count || !markingAnchors[anchor].IsFree)
+            if (!CanEdit || markingSet == null || anchor < 0 || anchor >= markingAnchors.Count || !markingAnchors[anchor].IsFree)
                 return;
             markingDragKey = markingAnchors[anchor].Key;
         }
@@ -546,13 +546,18 @@ namespace OmsiMapEditor.UI
                     RunMarkingDrag(ArgumentWords(args, at));
                 else if (args[at] == "-markingHover")
                     RunMarkingHover(ArgumentWords(args, at));
-                else if (args[at] == "-markingUndo")
+                else if (args[at] == "-markingUndo" || args[at] == "-markingRedo")
                 {
+                    // In the order given, so a drag can be taken back and put back again in one run.
+                    var redo = args[at] == "-markingRedo";
                     var words = ArgumentWords(args, at);
-                    for (var undo = words.Count > 0 && int.TryParse(words[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var count) ? count : 1; undo > 0; undo--)
+                    for (var steps = words.Count > 0 && int.TryParse(words[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var count) ? count : 1; steps > 0; steps--)
                     {
-                        StepHistory(undoSteps, redoSteps, true);
-                        Debug.Log("Marking undo: " + statusLabel?.text);
+                        if (redo)
+                            StepHistory(redoSteps, undoSteps, false);
+                        else
+                            StepHistory(undoSteps, redoSteps, true);
+                        Debug.Log((redo ? "Marking redo: " : "Marking undo: ") + statusLabel?.text);
                     }
                     RefreshMarkingTarget();
                     UpdateMarkingPreview();

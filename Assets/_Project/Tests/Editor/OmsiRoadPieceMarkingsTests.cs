@@ -802,12 +802,19 @@ namespace OmsiMapEditor.Tests
         public void TheEdgeLineChoiceIsKeptOnTheMouthLineOnlyWhenItCuts()
         {
             var definition = OmsiRoadPieceDefinition.Parse(M1Lines);
-            Assert.IsFalse(definition.Mouths[0].CutsEdgeLine);
+            Assert.IsNull(definition.Mouths[0].CutsEdgeLine, "a choice never made is no token");
+            StringAssert.DoesNotContain("edgeline", definition.Write());
             definition.Mouths[0].CutsEdgeLine = true;
             var cut = definition.Write();
             StringAssert.Contains("length=auto edgeline=cut\r\n", cut);
             Assert.IsTrue(OmsiRoadPieceDefinition.Parse(cut).Mouths[0].CutsEdgeLine);
-            Assert.IsFalse(OmsiRoadPieceDefinition.Parse(cut.Replace("edgeline=cut", "edgeline=keep")).Mouths[0].CutsEdgeLine);
+            Assert.AreEqual(false, OmsiRoadPieceDefinition.Parse(cut.Replace("edgeline=cut", "edgeline=keep")).Mouths[0].CutsEdgeLine);
+            // Kept on purpose is written, so it can be told from never chosen.
+            definition.Mouths[0].CutsEdgeLine = false;
+            var kept = definition.Write();
+            StringAssert.Contains("length=auto edgeline=keep\r\n", kept);
+            Assert.AreEqual(false, OmsiRoadPieceDefinition.Parse(kept).Mouths[0].CutsEdgeLine);
+            Assert.AreEqual(kept, OmsiRoadPieceDefinition.Parse(kept).Write());
             Assert.Throws<FormatException>(() => OmsiRoadPieceDefinition.Parse(cut.Replace("edgeline=cut", "edgeline=half")));
         }
 
@@ -891,8 +898,9 @@ namespace OmsiMapEditor.Tests
             Assert.AreSame(MarkingMesh(edit.Model), edit.Model.Meshes.Last());
             // The stored definition is not touched, and the edge line choice is kept or set.
             Assert.IsTrue(stored.Markings.IsEmpty);
-            Assert.IsFalse(edit.Edited.Mouths[0].CutsEdgeLine);
-            Assert.IsTrue(OmsiRoadPieceEditing.PlanMarkings(stored, markings, true, installation.Read).Edited.Mouths[0].CutsEdgeLine);
+            Assert.IsNull(edit.Edited.Mouths[0].CutsEdgeLine);
+            Assert.AreEqual(true, OmsiRoadPieceEditing.PlanMarkings(stored, markings, true, installation.Read).Edited.Mouths[0].CutsEdgeLine);
+            Assert.AreEqual(false, OmsiRoadPieceEditing.PlanMarkings(stored, markings, false, installation.Read).Edited.Mouths[0].CutsEdgeLine);
         }
 
         [Test]

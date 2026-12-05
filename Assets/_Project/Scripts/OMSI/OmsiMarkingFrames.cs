@@ -455,13 +455,30 @@ namespace OmsiMapEditor.OMSI
         private readonly OmsiBuiltSurface built;
         private double stopAlong;
 
-        /// <summary>The frame of a road piece as it was built; null when the model was not built.</summary>
+        /// <summary>The frame of a road piece as it was built, made anew at each call; null when the model was not built.</summary>
         public static OmsiRoadPieceMarkingFrame Of(OmsiRoadPieceModel model)
         {
             return model != null && model.IsBuilt && model.Layout != null && model.Layout.IsBuilt && model.MainShown != null && model.SideShown != null &&
                    model.Mouth != null
                 ? new OmsiRoadPieceMarkingFrame(model)
                 : null;
+        }
+
+        /// <summary>
+        /// The frame of a road piece as it was built, made once and kept with the model, for the callers that work on one piece in turn (the
+        /// editor lays out its anchors, presets Auto and suggests from the same frame); a model whose meshes are changed afterwards needs
+        /// <see cref="Of"/>. Null when the model was not built.
+        /// </summary>
+        public static OmsiRoadPieceMarkingFrame Shared(OmsiRoadPieceModel model)
+        {
+            if (model?.MarkingFrame == null)
+            {
+                var frame = Of(model);
+                if (frame == null)
+                    return null;
+                model.MarkingFrame = frame;
+            }
+            return model.MarkingFrame;
         }
 
         /// <summary>For the generator, which builds the markings into the piece before the piece's files are written.</summary>

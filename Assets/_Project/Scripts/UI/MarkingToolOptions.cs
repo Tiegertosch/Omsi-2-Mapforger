@@ -93,6 +93,7 @@ namespace OmsiMapEditor.UI
         private readonly Dictionary<OmsiGiveWayMarking, Button> giveWayButtons = new Dictionary<OmsiGiveWayMarking, Button>();
         private readonly Toggle redSwitch;
         private readonly Toggle cutSwitch;
+        private bool cutSwitchTouched;
         private OmsiGiveWayMarking giveWay = OmsiGiveWayMarking.Line;
         private bool curvatureApplies = true;
         private readonly Label contextTitle;
@@ -158,6 +159,8 @@ namespace OmsiMapEditor.UI
             giveWayButtons[OmsiGiveWayMarking.Both] = OptionControls.TextChoice(giveWayGroup, "markings.giveway.both", "markings.giveway.both.tooltip", () => SetGiveWay(OmsiGiveWayMarking.Both));
             redSwitch = OptionControls.Switch(autoRow, "paintbrush", "markings.auto.red", "markings.auto.red.tooltip", false);
             cutSwitch = OptionControls.Switch(autoRow, "scissors", "markings.auto.cut", "markings.auto.cut.tooltip", false);
+            // Only a click changes the value with a notification; presets and the command line do not.
+            cutSwitch.RegisterValueChangedCallback(_ => cutSwitchTouched = true);
             autoRow.style.display = DisplayStyle.None;
             giveWay = LoadGiveWay();
             ShowGiveWay();
@@ -255,6 +258,12 @@ namespace OmsiMapEditor.UI
         public OmsiPieceMarkingOptions PieceAutoOptions =>
             new OmsiPieceMarkingOptions { GiveWay = giveWay, RedCycleCrossing = redSwitch.value, CutEdgeLine = cutSwitch.value };
 
+        /// <summary>
+        /// The edge line choice a hand edit builds with: the switch's value once the user has touched it at this piece, else null, which leaves
+        /// what the piece stores (a choice never made stays unmade, so drawing a line does not fix the switch's starting value).
+        /// </summary>
+        public bool? CutEdgeLineChosen => cutSwitchTouched && cutSwitch.enabledSelf ? cutSwitch.value : (bool?)null;
+
         /// <summary>The style of the next line, or the last one chosen while an area or arrow is.</summary>
         public OmsiMarkingStyle Style { get; private set; } = OmsiMarkingStyle.LaneLine;
 
@@ -342,17 +351,22 @@ namespace OmsiMapEditor.UI
         /// <summary>
         /// Shows or hides what Auto markings offers at a road piece and presets it: the switches take what the piece holds now, the give-way
         /// marking stays as the user chose it; the edge line switch is off and cannot be turned on where the main profile has no edge line to cut.
+        /// With a null <paramref name="preset"/> the switches keep their values (only whether the edge line switch can be used is set anew).
         /// </summary>
         public void ShowPieceAuto(bool roadPiece, OmsiPieceMarkingOptions preset, bool edgeLineAvailable)
         {
             autoRow.style.display = roadPiece ? DisplayStyle.Flex : DisplayStyle.None;
             LocBindings.TitledTooltip(autoButton, "markings.auto", roadPiece ? "markings.auto.piece.tooltip" : "markings.auto.tooltip"); // i18n:keys
             LocBindings.Text(junctionRowLabel, roadPiece ? "markings.row.piece" : "markings.row.junction"); // i18n:keys
-            if (!roadPiece || preset == null)
+            if (!roadPiece)
+                return;
+            cutSwitch.SetEnabled(edgeLineAvailable);
+            // Without a preset the switches stay as the user left them (a rebuild of the same piece after a hand edit).
+            if (preset == null)
                 return;
             redSwitch.SetValueWithoutNotify(preset.RedCycleCrossing);
             cutSwitch.SetValueWithoutNotify(edgeLineAvailable && preset.CutEdgeLine == true);
-            cutSwitch.SetEnabled(edgeLineAvailable);
+            cutSwitchTouched = false;
         }
 
         /// <summary>
@@ -503,11 +517,15 @@ namespace OmsiMapEditor.UI
                 "markings.delete.tooltip");
         }
 
-        private void SetGiveWay(OmsiGiveWayMarking value)
+        private void SetGiveWay(OmsiGiveWayMarking value, bool persist = true)
         {
             giveWay = value;
-            PlayerPrefs.SetString(GiveWayKey, value.ToString());
-            PlayerPrefs.Save();
+            // A choice made by the command line is for that run; the one the user kept stays.
+            if (persist)
+            {
+                PlayerPrefs.SetString(GiveWayKey, value.ToString());
+                PlayerPrefs.Save();
+            }
             ShowGiveWay();
         }
 
@@ -525,10 +543,22 @@ namespace OmsiMapEditor.UI
                 : OmsiGiveWayMarking.Line;
         }
 
-        /// <summary>Chooses the give-way marking as a click on its button does; for the command-line checks.</summary>
-        public void ChooseGiveWay(OmsiGiveWayMarking value)
+        /// <summary>The give-way marking a word names (<c>line</c>, <c>teeth</c> or <c>both</c>, any case); null for anything else, a number too.</summary>
+        public static OmsiGiveWayMarking? ParseGiveWay(string word)
         {
-            SetGiveWay(value);
+            return !string.IsNullOrWhiteSpace(word) && Enum.TryParse(word.Trim(), true, out OmsiGiveWayMarking parsed) && Enum.IsDefined(typeof(OmsiGiveWayMarking), parsed) &&
+                   !char.IsDigit(word.Trim()[0])
+                ? parsed
+                : (OmsiGiveWayMarking?)null;
+        }
+
+        /// <summary>
+        /// Chooses the give-way marking as a click on its button does; for the command-line checks, which leave the user's kept choice alone
+        /// (<paramref name="persist"/> false), and for tests of the kept choice.
+        /// </summary>
+        public void ChooseGiveWay(OmsiGiveWayMarking value, bool persist = false)
+        {
+            SetGiveWay(value, persist);
         }
 
         /// <summary>Sets the switches of Auto at a road piece as a click would; for the command-line checks.</summary>
@@ -537,7 +567,10 @@ namespace OmsiMapEditor.UI
             if (red.HasValue)
                 redSwitch.SetValueWithoutNotify(red.Value);
             if (cut.HasValue && cutSwitch.enabledSelf)
+            {
                 cutSwitch.SetValueWithoutNotify(cut.Value);
+                cutSwitchTouched = true;
+            }
         }
 
         private void SetPieceScope(bool piece)

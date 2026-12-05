@@ -64,6 +64,65 @@ namespace OmsiMapEditor.Tests
         }
 
         [Test]
+        public void AHandEditBuildsWithTheEdgeLineChoiceOnlyOnceTheSwitchWasTouched()
+        {
+            var panel = new MarkingToolOptions();
+            panel.ShowPieceAuto(true, new OmsiPieceMarkingOptions { CutEdgeLine = true }, true);
+            Assert.That(panel.CutEdgeLineChosen, Is.Null, "a preset is no choice of the user's");
+
+            panel.SetPieceAutoSwitches(null, false);
+            Assert.That(panel.CutEdgeLineChosen, Is.EqualTo(false));
+
+            // Another piece starts untouched again.
+            panel.ShowPieceAuto(true, new OmsiPieceMarkingOptions { CutEdgeLine = true }, true);
+            Assert.That(panel.CutEdgeLineChosen, Is.Null);
+        }
+
+        [Test]
+        public void ARebuildOfTheSamePieceKeepsTheSwitchesWhereTheUserLeftThem()
+        {
+            var panel = new MarkingToolOptions();
+            panel.ShowPieceAuto(true, new OmsiPieceMarkingOptions { CutEdgeLine = true }, true);
+            panel.SetPieceAutoSwitches(true, false);
+
+            panel.ShowPieceAuto(true, null, true);
+
+            Assert.That(panel.PieceAutoOptions.RedCycleCrossing, Is.True);
+            Assert.That(panel.PieceAutoOptions.CutEdgeLine, Is.EqualTo(false));
+            Assert.That(panel.CutEdgeLineChosen, Is.EqualTo(false));
+        }
+
+        [Test]
+        public void AGiveWayChosenByTheCommandLineIsNotKeptForTheUser()
+        {
+            PlayerPrefs.SetString(GiveWayKey, OmsiGiveWayMarking.Teeth.ToString());
+            var panel = new MarkingToolOptions();
+
+            panel.ChooseGiveWay(OmsiGiveWayMarking.Both);
+
+            Assert.That(panel.PieceAutoOptions.GiveWay, Is.EqualTo(OmsiGiveWayMarking.Both));
+            Assert.That(PlayerPrefs.GetString(GiveWayKey), Is.EqualTo(OmsiGiveWayMarking.Teeth.ToString()));
+        }
+
+        [TestCase("line", OmsiGiveWayMarking.Line)]
+        [TestCase("Teeth", OmsiGiveWayMarking.Teeth)]
+        [TestCase(" BOTH ", OmsiGiveWayMarking.Both)]
+        public void TheCommandLineNamesAGiveWayMarkingInAnyCase(string word, OmsiGiveWayMarking expected)
+        {
+            Assert.That(MarkingToolOptions.ParseGiveWay(word), Is.EqualTo(expected));
+        }
+
+        [TestCase(null)]
+        [TestCase("")]
+        [TestCase("7")]
+        [TestCase("1")]
+        [TestCase("zigzag")]
+        public void ANumberOrAWordOfNoMarkingIsNoGiveWayMarking(string word)
+        {
+            Assert.That(MarkingToolOptions.ParseGiveWay(word), Is.Null);
+        }
+
+        [Test]
         public void AProfileWithoutAnEdgeLineKeepsTheEdgeLineSwitchOffAndOutOfReach()
         {
             var panel = new MarkingToolOptions();
@@ -78,13 +137,13 @@ namespace OmsiMapEditor.Tests
         public void TheGiveWayMarkingIsKeptForTheUserAndSurvivesAPresetFromAPiece()
         {
             var first = new MarkingToolOptions();
-            first.ChooseGiveWay(OmsiGiveWayMarking.Both);
+            first.ChooseGiveWay(OmsiGiveWayMarking.Both, persist: true);
             first.ShowPieceAuto(true, new OmsiPieceMarkingOptions { GiveWay = OmsiGiveWayMarking.Line }, true);
             Assert.That(first.PieceAutoOptions.GiveWay, Is.EqualTo(OmsiGiveWayMarking.Both), "the preset of a piece does not change the user's choice");
 
             var next = new MarkingToolOptions();
             Assert.That(next.PieceAutoOptions.GiveWay, Is.EqualTo(OmsiGiveWayMarking.Both));
-            next.ChooseGiveWay(OmsiGiveWayMarking.Teeth);
+            next.ChooseGiveWay(OmsiGiveWayMarking.Teeth, persist: true);
             Assert.That(new MarkingToolOptions().PieceAutoOptions.GiveWay, Is.EqualTo(OmsiGiveWayMarking.Teeth));
         }
 

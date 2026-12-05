@@ -256,7 +256,7 @@ namespace OmsiMapEditor.OMSI
             var edited = Copy(stored);
             edited.SetMarkings(markings);
             if (cutEdgeLine.HasValue)
-                edited.Mouths[0].CutsEdgeLine = cutEdgeLine.Value;
+                edited.Mouths[0].CutsEdgeLine = cutEdgeLine;
             result.Edited = edited;
             var model = Build(Local(Copy(edited)), mainSli, sideSli, readFile, friendlyName);
             result.Model = model;

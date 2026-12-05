@@ -164,11 +164,12 @@ namespace OmsiMapEditor.OMSI
 
         /// <summary>
         /// Whether the main road's own edge line on the mouth's side is cut between the corners, kept as the token
-        /// <c>edgeline=cut</c> of the mouth line (ADR 106, markings at road pieces); false keeps it and writes no token.
-        /// The generator then draws the main road's line strips on that side (<see cref="OmsiRoadPieceMarkings.EdgeLineStrips"/>) only
-        /// up to the corners; an edge line painted into the carriageway's texture cannot be cut.
+        /// <c>edgeline=cut</c> or <c>edgeline=keep</c> of the mouth line (ADR 106, markings at road pieces); null when the choice was never
+        /// made, which writes no token and builds as kept. With <c>cut</c> the generator draws the main road's line strips on that side
+        /// (<see cref="OmsiRoadPieceMarkings.EdgeLineStrips"/>) only up to the corners; an edge line painted into the carriageway's texture
+        /// cannot be cut.
         /// </summary>
-        public bool CutsEdgeLine { get; set; }
+        public bool? CutsEdgeLine { get; set; }
 
         public List<string> UnknownTokens { get; } = new List<string>();
     }
@@ -783,9 +784,9 @@ namespace OmsiMapEditor.OMSI
                     "mirrored=" + (mouth.Mirrored ? "1" : "0"),
                     "length=" + (mouth.ArmLength.HasValue ? OmsiNumberFormat.Format(mouth.ArmLength.Value) : "auto")
                 };
-                // Keeping the edge line is the default and writes nothing, so pieces without the token stay as they were.
-                if (mouth.CutsEdgeLine)
-                    words.Add("edgeline=cut");
+                // A choice never made writes nothing, so pieces without the token stay as they were; a choice made is written either way.
+                if (mouth.CutsEdgeLine.HasValue)
+                    words.Add(mouth.CutsEdgeLine.Value ? "edgeline=cut" : "edgeline=keep");
                 words.AddRange(mouth.UnknownTokens);
                 text.Append(MouthPrefix).Append(number).Append(": ").Append(string.Join(" ", words)).Append("\r\n");
                 WriteCorner(text, number + ".up", mouth.Upstream);

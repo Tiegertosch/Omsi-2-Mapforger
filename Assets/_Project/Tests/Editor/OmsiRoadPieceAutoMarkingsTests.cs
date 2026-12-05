@@ -756,6 +756,55 @@ namespace OmsiMapEditor.Tests
         }
 
         [Test]
+        public void ALineDrawnByHandAtAPieceNeverMarkedLeavesTheEdgeLineSwitchWhereItStarted()
+        {
+            var lined = Piece(0, 80, 40, OmsiRoadPieceSide.Right, 90);
+            var model = Build(LinedStreet, NarrowSide, lined, Spline(100));
+            var fresh = OmsiRoadPieceMarkings.DefaultOptions(model, null);
+            Assert.AreEqual(true, fresh.CutEdgeLine);
+
+            // A line set by hand writes no edge line choice, so the piece read again starts the switch as it did before the line.
+            var anchors = new List<OmsiMarkingAnchor>(OmsiRoadPieceMarkingFrame.Of(model).ArmAnchors);
+            var byHand = new OmsiMarkingSet();
+            byHand.Lines.Add(new OmsiMarkingLine { From = anchors[0].Key, To = anchors[1].Key, Style = OmsiMarkingStyle.LaneLine });
+            var again = OmsiRoadPieceDefinition.Parse(lined.Write());
+            again.SetMarkings(byHand);
+            Assert.IsNull(again.Mouths[0].CutsEdgeLine);
+            var reloaded = Build(LinedStreet, NarrowSide, OmsiRoadPieceDefinition.Parse(again.Write()), Spline(100));
+            Assert.IsNull(reloaded.Mouth.CutsEdgeLine);
+            Assert.AreEqual(true, OmsiRoadPieceMarkings.DefaultOptions(reloaded, byHand).CutEdgeLine);
+        }
+
+        [Test]
+        public void TheSharedFrameOfAPieceIsMadeOnceAndServesTheSuggestionAndThePreset()
+        {
+            var model = Build(LinedStreet, NarrowSide, Piece(0, 80, 40, OmsiRoadPieceSide.Right, 90), Spline(100));
+            var first = OmsiRoadPieceMarkingFrame.Shared(model);
+            Assert.IsNotNull(first);
+            Assert.AreSame(first, OmsiRoadPieceMarkingFrame.Shared(model));
+            Assert.AreNotSame(first, OmsiRoadPieceMarkingFrame.Of(model), "Of lays out a frame anew");
+
+            OmsiRoadPieceMarkings.DefaultOptions(model, null);
+            OmsiRoadPieceMarkings.Suggest(model, null);
+            Assert.AreSame(first, OmsiRoadPieceMarkingFrame.Shared(model), "neither made another frame");
+            Assert.IsNull(OmsiRoadPieceMarkingFrame.Shared(null));
+        }
+
+        [Test]
+        public void AKeptEdgeLineStaysKeptWhenEveryLineIsDeletedAfterwards()
+        {
+            var lined = Piece(0, 80, 40, OmsiRoadPieceSide.Right, 90);
+            var model = Build(LinedStreet, NarrowSide, lined, Spline(100));
+            var kept = OmsiRoadPieceMarkings.Suggest(model, null, new OmsiPieceMarkingOptions { CutEdgeLine = false });
+            var keptModel = BuildWith(LinedStreet, NarrowSide, lined, Spline(100), kept);
+            Assert.AreEqual(false, keptModel.Mouth.CutsEdgeLine);
+            var noLines = kept.Markings.Copy();
+            noLines.Lines.Clear();
+            Assert.AreEqual(false, OmsiRoadPieceMarkings.DefaultOptions(keptModel, noLines).CutEdgeLine, "kept on purpose, not read as never chosen");
+            Assert.AreEqual(false, OmsiRoadPieceMarkings.DefaultOptions(keptModel, null).CutEdgeLine);
+        }
+
+        [Test]
         public void AProfileWithoutAnEdgeLineOfItsOwnStartsWithTheEdgeLineKept()
         {
             var model = Build(Street, NarrowSide, Piece(10, 90, 40, OmsiRoadPieceSide.Right, 90), Spline(100));

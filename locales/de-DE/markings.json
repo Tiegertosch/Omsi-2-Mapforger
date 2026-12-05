@@ -209,7 +209,7 @@
   "markings.auto.red": "Rote Radfurt",
   "markings.auto.red.tooltip": "Füllt jede Radfurt zwischen ihren beiden Linien rot. Steht an, wenn das Stück schon eine rote Furt hat, damit Auto sie nicht entfernt.",
   "markings.auto.cut": "Randlinie schneiden",
-  "markings.auto.cut.tooltip": "Schneidet die eigene Randlinie der Hauptstraße zwischen den Ecken der Einmündung aus und legt eine unterbrochene Randlinie darüber. Aus lässt die Randlinie durchlaufen; dafür braucht der Typ der Hauptstraße eine eigene Randlinie.",
+  "markings.auto.cut.tooltip": "Schneidet die eigene Randlinie der Hauptstraße zwischen den Ecken der Einmündung aus und legt eine unterbrochene Randlinie darüber. Aus legt keine unterbrochene Randlinie; die Randlinie des Straßentyps bleibt, wie das Stück sie baut (neben einem Radweg endet sie schon beim Bau an der Einmündung); dafür braucht der Typ der Hauptstraße eine eigene Randlinie.",
   "markings.auto.piece.tooltip": "Setzt einen Vorschlag für die Einmündung anstelle der Linien des Stücks: Wartelinie, Haifischzähne oder beides quer über die Seitenstraße, eine unterbrochene Randlinie über die Einmündung und Radfurten, wo ein Radweg sie kreuzt (siehe Optionen). Flächen, Pfeile und Punkte bleiben. Strg+Z holt die Linien zurück.",
   "markings.warning.texture_edge_line": "Die Textur der Hauptstraße trägt ihre Randlinie; sie läuft über die Einmündung durch.",
   "markings.warning.no_edge_anchor": "Die Hauptstraße hat an ihrem Rand auf der Seite der Einmündung keinen Anker; es wird keine unterbrochene Randlinie vorgeschlagen.",

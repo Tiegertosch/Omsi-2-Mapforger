@@ -21,6 +21,9 @@ namespace OmsiMapEditor.OMSI
     {
         public OmsiRoadPieceLayout Layout { get; internal set; }
 
+        /// <summary>The marking frame of the piece as built, made once by <see cref="OmsiRoadPieceMarkingFrame.Of"/>; the frame takes everything from the model once.</summary>
+        internal OmsiRoadPieceMarkingFrame MarkingFrame { get; set; }
+
         /// <summary>The main road's section the piece draws, as a spline from s0 to s1 with the chain offset at s0.</summary>
         public OmsiSplineRecord MainSection { get; internal set; }
 
@@ -359,7 +362,7 @@ namespace OmsiMapEditor.OMSI
                 // With edgeline=cut the profile's own edge line on the mouth's side stops where the corners leave the carriageway, so a
                 // broken edge line can run across the mouth instead (ADR 106, markings at road pieces, E7).
                 var edgeLines = new HashSet<int>();
-                if (mouth.CutsEdgeLine)
+                if (mouth.CutsEdgeLine == true)
                     foreach (var strip in OmsiRoadPieceMarkings.EdgeLineStrips(mainShown, mainLayers, mouth.Side))
                         if (through.Remove(strip))
                             edgeLines.Add(strip);

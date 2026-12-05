@@ -231,7 +231,7 @@
   "markings.auto.red": "Red cycle crossing",
   "markings.auto.red.tooltip": "Fills each cycle crossing red between its two lines. It starts on when the piece has a red crossing already, so Auto does not take it away.",
   "markings.auto.cut": "Cut edge line",
-  "markings.auto.cut.tooltip": "Cuts the main road's own edge line between the corners of the mouth and lays a broken edge line across it. Off keeps the edge line running across; the main road's type needs an edge line of its own for this.",
+  "markings.auto.cut.tooltip": "Cuts the main road's own edge line between the corners of the mouth and lays a broken edge line across it. Off lays no broken edge line; the edge line of the road type stays as the piece builds it (beside a cycle path it can already end at the mouth); the main road's type needs an edge line of its own for this.",
   "markings.auto.piece.tooltip": "Puts in a suggestion for the mouth in place of the piece's lines: a give-way line, shark teeth or both across the side road, a broken edge line across the mouth and cycle crossings where a cycle path crosses it (see the options). Areas, arrows and points stay. Ctrl+Z brings the lines back.",
   "markings.warning.texture_edge_line": "The main road's texture carries its edge line; it runs across the mouth.",
   "markings.warning.no_edge_anchor": "The main road has no anchor at its edge on the mouth's side; no broken edge line is suggested.",

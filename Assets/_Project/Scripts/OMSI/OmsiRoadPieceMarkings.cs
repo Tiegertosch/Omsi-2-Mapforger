@@ -97,7 +97,7 @@ namespace OmsiMapEditor.OMSI
         {
             if (model == null)
                 throw new ArgumentNullException(nameof(model));
-            var frame = OmsiRoadPieceMarkingFrame.Of(model);
+            var frame = OmsiRoadPieceMarkingFrame.Shared(model);
             if (frame == null)
                 throw new ArgumentException("The piece was not built, so it has no anchors to suggest markings at.", nameof(model));
             options = options ?? new OmsiPieceMarkingOptions();
@@ -158,14 +158,12 @@ namespace OmsiMapEditor.OMSI
         {
             if (model == null)
                 throw new ArgumentNullException(nameof(model));
-            var frame = OmsiRoadPieceMarkingFrame.Of(model);
+            var frame = OmsiRoadPieceMarkingFrame.Shared(model);
             if (frame == null)
                 throw new ArgumentException("The piece was not built, so it has no anchors to suggest markings at.", nameof(model));
             var options = new OmsiPieceMarkingOptions { GiveWay = giveWay };
-            var hasLines = current != null && current.Lines.Count > 0;
-            // The token is not written when false, so a piece that was never marked cannot be told from one that keeps its line; one with
-            // markings has been through the choice already.
-            options.CutEdgeLine = model.Mouth.CutsEdgeLine || !hasLines && HasProfileEdgeLine(model);
+            // What the piece stores wins (cut or keep); a choice never made starts as cut wherever the profile draws an edge line to cut.
+            options.CutEdgeLine = model.Mouth.CutsEdgeLine ?? HasProfileEdgeLine(model);
             if (current != null && current.Areas.Count > 0 && model.Layout.Crossing == null)
             {
                 var sigma = model.Mouth.Side == OmsiRoadPieceSide.Right ? 1.0 : -1.0;
