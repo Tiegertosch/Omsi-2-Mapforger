@@ -504,7 +504,7 @@ namespace OmsiMapEditor.OMSI
         /// How far the main carriageway reaches on the mouth's side, in t as seen on that side: the outer edge of the profile's centre
         /// layers, where the piece's mouth starts (verges, cycle paths and parking beside it are not the carriageway); null without any.
         /// </summary>
-        private static double? CarriagewayEdge(OmsiCrossSectionLayers layers, double sigma)
+        internal static double? CarriagewayEdge(OmsiCrossSectionLayers layers, double sigma)
         {
             double? edge = null;
             if (layers != null)

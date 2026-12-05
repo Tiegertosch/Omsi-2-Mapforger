@@ -1400,7 +1400,7 @@ namespace OmsiMapEditor.OMSI
                 var mesh = MeshFor(info.Yellow);
                 if (info.Teeth)
                 {
-                    foreach (var tooth in TeethIn(all, list[piece.Line], path, piece, info))
+                    foreach (var tooth in TeethIn(all, list[piece.Line], path, piece, info, TeethBehind(list, list[piece.Line])))
                         AddTooth(frame, mesh, tooth);
                     continue;
                 }
@@ -1456,7 +1456,8 @@ namespace OmsiMapEditor.OMSI
 
         /// <summary>
         /// The shark teeth of a piece of a line in the object frame, each as its corners (x, y, height): the two ends of its base
-        /// on the line, then its tip <see cref="OmsiMarkingStyleInfo.Width"/> beside it. Heights are the line's, without any lift;
+        /// on the line (behind a give-way or stop line between the same ends, see <see cref="TeethClearance"/>), then its tip
+        /// <see cref="OmsiMarkingStyleInfo.Width"/> beside it. Heights are the line's, without any lift;
         /// none for a hidden piece or one in another style. Which side the teeth lie on is the rule at
         /// <see cref="OmsiMarkingStyle.SharkTeeth"/>.
         /// </summary>
@@ -1476,15 +1477,35 @@ namespace OmsiMapEditor.OMSI
             if (piece.Hidden || !info.Teeth || piece.Line < 0 || piece.Line >= lines.Count)
                 return new List<double[][]>();
             var path = PathIn(frame, anchors, lines[piece.Line]);
-            return path == null ? new List<double[][]>() : TeethIn(anchors, lines[piece.Line], path, piece, info);
+            return path == null ? new List<double[][]>() : TeethIn(anchors, lines[piece.Line], path, piece, info, TeethBehind(lines, lines[piece.Line]));
+        }
+
+        /// <summary>Shark teeth behind a give-way or stop line keep this much room from its far edge.</summary>
+        public const double TeethClearance = 0.25;
+
+        /// <summary>
+        /// How far beside their line shark teeth start: 0, or, where a give-way or stop line runs between the same two ends (Wartelinie
+        /// with Haifischzähne, as suggested for a road piece's mouth), beyond that line's far edge and <see cref="TeethClearance"/>, so the
+        /// two do not lie on one another.
+        /// </summary>
+        private static double TeethBehind(IList<OmsiMarkingLine> lines, OmsiMarkingLine teeth)
+        {
+            var behind = 0.0;
+            var ends = teeth.Ends;
+            foreach (var other in lines)
+                if (!ReferenceEquals(other, teeth) && (other.Style == OmsiMarkingStyle.GiveWayLine || other.Style == OmsiMarkingStyle.StopLine) &&
+                    string.Equals(other.Ends, ends, StringComparison.Ordinal))
+                    behind = Math.Max(behind, OmsiMarkingStyleInfo.Of(other.Style).Width / 2.0 + TeethClearance);
+            return behind;
         }
 
         /// <summary>
         /// The teeth of a piece: the line's run of teeth sits in the middle of the line, so its ends look alike; a piece in another
-        /// style has a run of its own in its middle. Only teeth wholly within the piece are kept.
+        /// style has a run of its own in its middle. Only teeth wholly within the piece are kept. <paramref name="behind"/> moves them
+        /// that far to their side (<see cref="TeethBehind"/>).
         /// </summary>
         private static List<double[][]> TeethIn(IReadOnlyList<OmsiMarkingAnchor> anchors, OmsiMarkingLine line, List<double[]> path, OmsiMarkingPiece piece,
-            OmsiMarkingStyleInfo info)
+            OmsiMarkingStyleInfo info, double behind)
         {
             var teeth = new List<double[][]>();
             var distances = Distances(path);
@@ -1515,6 +1536,12 @@ namespace OmsiMapEditor.OMSI
                     continue;
                 // Right of the direction (dx, dy) in plan is (dy, -dx).
                 var across = side * info.Width / size;
+                if (behind > 0.0)
+                {
+                    var shift = side * behind / size;
+                    a = new[] { a[0] + dy * shift, a[1] - dx * shift, a[2] };
+                    b = new[] { b[0] + dy * shift, b[1] - dx * shift, b[2] };
+                }
                 var tip = new[] { (a[0] + b[0]) / 2.0 + dy * across, (a[1] + b[1]) / 2.0 - dx * across, (a[2] + b[2]) / 2.0 };
                 teeth.Add(new[] { a, b, tip });
             }
@@ -2608,7 +2635,7 @@ namespace OmsiMapEditor.OMSI
         /// The anchors bounding the lanes that come into the junction on an arm, left and right, or null without such lanes.
         /// In the arm's frame lanes against the profile's direction run in (the layout turns profiles of incoming roads over).
         /// </summary>
-        private static OmsiMarkingAnchor[] Inbound(OmsiSplineProfile profile, List<OmsiMarkingAnchor> row)
+        internal static OmsiMarkingAnchor[] Inbound(OmsiSplineProfile profile, List<OmsiMarkingAnchor> row)
         {
             if (profile == null || row.Count < 2)
                 return null;

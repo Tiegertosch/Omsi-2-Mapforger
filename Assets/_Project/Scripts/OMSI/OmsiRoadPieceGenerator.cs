@@ -63,6 +63,15 @@ namespace OmsiMapEditor.OMSI
 
         /// <summary>The mouth the piece was built with.</summary>
         internal OmsiRoadPieceMouth Mouth { get; set; }
+
+        /// <summary>
+        /// The main carriageway's texture as the mouth read it, by its index in <see cref="MainShown"/>, and which of its columns carry a
+        /// marking (<see cref="OmsiMarkingFreeRange.MarkedColumns(string, byte[])"/>); -1 and null when the texture was not read. Lets
+        /// <see cref="OmsiRoadPieceMarkings"/> tell an edge line painted into the texture without reading it again.
+        /// </summary>
+        internal int CarriagewayTexture { get; set; } = -1;
+
+        internal bool[] CarriagewayMarks { get; set; }
     }
 
     /// <summary>
@@ -347,7 +356,25 @@ namespace OmsiMapEditor.OMSI
                 for (var strip = 0; strip < mainProfile.Strips.Count; strip++)
                     if (owner[strip] < 0 || !mouthSide.Contains(owner[strip]))
                         through.Add(strip);
+                // With edgeline=cut the profile's own edge line on the mouth's side stops where the corners leave the carriageway, so a
+                // broken edge line can run across the mouth instead (ADR 106, markings at road pieces, E7).
+                var edgeLines = new HashSet<int>();
+                if (mouth.CutsEdgeLine)
+                    foreach (var strip in OmsiRoadPieceMarkings.EdgeLineStrips(mainShown, mainLayers, mouth.Side))
+                        if (through.Remove(strip))
+                            edgeLines.Add(strip);
                 Spline(0.0, length, through);
+                if (edgeLines.Count > 0)
+                {
+                    double upStation = frame.MouthStation, downStation = frame.MouthStation;
+                    foreach (var corner in layout.Corners)
+                        if (corner.Upstream)
+                            upStation = Math.Max(0.0, Math.Min(length, corner.MainStation));
+                        else
+                            downStation = Math.Max(0.0, Math.Min(length, corner.MainStation));
+                    Spline(0.0, upStation, edgeLines);
+                    Spline(downStation, length, edgeLines);
+                }
 
                 foreach (var layer in MouthSide)
                 {
@@ -1067,7 +1094,12 @@ namespace OmsiMapEditor.OMSI
                 if (!(high > low))
                     return false;
                 var bytes = Read(texture.Path);
-                return bytes != null && OmsiMarkingFreeRange.TryFind(texture.Path, bytes, low, high, out from, out to);
+                if (bytes == null)
+                    return false;
+                // The analysis is kept per texture, so noting it for the markings costs nothing more.
+                model.CarriagewayTexture = mapping.Texture;
+                model.CarriagewayMarks = OmsiMarkingFreeRange.MarkedColumns(texture.Path, bytes);
+                return OmsiMarkingFreeRange.TryFind(texture.Path, bytes, low, high, out from, out to);
             }
 
             private static OmsiCrossSectionLayer Carriageway(OmsiCrossSectionLayers layers)
