@@ -964,6 +964,9 @@
 .form-small-button { width: 26px; min-width: 26px; flex-shrink: 0; padding: 0; }
 .form-narrow-field { width: 60px; min-width: 60px; flex-shrink: 0; }
 .settings-folders-button { align-self: flex-start; margin-top: var(--mf-space-2); }
+.settings-keybind-button { min-width: 150px; flex-shrink: 0; margin-left: var(--mf-space-3); }
+.settings-keybind-button.settings-keybind-capturing { color: var(--mf-color-accent); border-color: var(--mf-color-accent); }
+#settings-tabs, #settings-general, #settings-keybinds, #settings-keybinds > .dialog-row { flex-shrink: 0; }
 /* M7 step 5: one look for the tick boxes of Settings, Updates and Bug report (they had three different margins and text colours);
    the text beside the box follows the content folders list. Declared after .inspector-section-heading so the indent wins. */
 .form-toggle { margin: var(--mf-space-1) var(--mf-space-2); }

@@ -98,6 +98,7 @@ namespace OmsiMapEditor.UI
         private void OnLanguageChanged()
         {
             LocBindings.Refresh(rootElement);
+            RefreshKeybindButtons();
             RefreshVisibilityRadiusChoices();
             RefreshStatusText();
             if (currentSummary == null && mapStateLabel != null)

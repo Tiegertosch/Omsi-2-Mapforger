@@ -161,6 +161,111 @@ namespace OmsiMapEditor.UI
             LocBindings.Text(hideDlcToggle, "settings.hide_dlc");
         }
 
+        private void SetUpKeybindSettings(VisualElement body)
+        {
+            SettingsHint(body, "settings-keybinds-hint", "settings.keybinds.hint");
+            SettingsHeading(body, "settings-camera-heading", "settings.keybinds.camera");
+            AddKeybindRow(body, EditorKeybindAction.CameraForward, "settings.keybinds.forward");
+            AddKeybindRow(body, EditorKeybindAction.CameraBackward, "settings.keybinds.backward");
+            AddKeybindRow(body, EditorKeybindAction.CameraLeft, "settings.keybinds.left");
+            AddKeybindRow(body, EditorKeybindAction.CameraRight, "settings.keybinds.right");
+            AddKeybindRow(body, EditorKeybindAction.CameraFast, "settings.keybinds.fast");
+            SettingsHeading(body, "settings-tools-heading", "settings.keybinds.tools");
+            foreach (var tool in EditorToolRules.All)
+                AddKeybindRow(body, EditorKeybinds.ToolAction(tool), ToolKeybindLabel(tool));
+            var reset = new Button(() =>
+            {
+                CancelKeybindCapture();
+                keybinds.ResetToDefaults();
+                RefreshKeybindButtons();
+            }) { name = "settings-keybinds-reset" };
+            reset.AddToClassList("map-control-button");
+            reset.AddToClassList("settings-folders-button");
+            LocBindings.Text(reset, "settings.keybinds.reset");
+            body.Add(reset);
+        }
+
+        private static string ToolKeybindLabel(EditorTool tool)
+        {
+            switch (tool)
+            {
+                case EditorTool.Drag: return "settings.keybinds.tool.drag";
+                case EditorTool.Move: return "settings.keybinds.tool.move";
+                case EditorTool.Rotate: return "settings.keybinds.tool.rotate";
+                case EditorTool.Road: return "settings.keybinds.tool.road";
+                case EditorTool.Rows: return "settings.keybinds.tool.rows";
+                case EditorTool.Terrain: return "settings.keybinds.tool.terrain";
+                case EditorTool.Markings: return "settings.keybinds.tool.markings";
+                case EditorTool.Priorities: return "settings.keybinds.tool.priorities";
+                case EditorTool.Lanes: return "settings.keybinds.tool.lanes";
+                case EditorTool.Signals: return "settings.keybinds.tool.signals";
+                case EditorTool.Line: return "settings.keybinds.tool.line";
+                default: throw new ArgumentOutOfRangeException(nameof(tool), tool, null);
+            }
+        }
+
+        private void AddKeybindRow(VisualElement body, EditorKeybindAction action, string labelKey)
+        {
+            var row = new VisualElement();
+            row.AddToClassList("dialog-row");
+            var label = LocBindings.NewLabel(labelKey); // i18n:keys
+            label.AddToClassList("dialog-row-text");
+            row.Add(label);
+            var button = new Button { name = "settings-keybind-" + action };
+            button.AddToClassList("map-control-button");
+            button.AddToClassList("settings-keybind-button");
+            button.clicked += () =>
+            {
+                capturingKeybind = action;
+                RefreshKeybindButtons();
+                button.Focus();
+            };
+            keybindButtons.Add(action, button);
+            row.Add(button);
+            body.Add(row);
+        }
+
+        private void RefreshKeybindButtons()
+        {
+            foreach (var pair in keybindButtons)
+            {
+                var capturing = capturingKeybind == pair.Key;
+                pair.Value.text = capturing ? Loc.T("settings.keybinds.capture") : EditorKeybinds.FormatKey(keybinds.GetKey(pair.Key));
+                pair.Value.EnableInClassList("settings-keybind-capturing", capturing);
+            }
+        }
+
+        private void CancelKeybindCapture()
+        {
+            capturingKeybind = null;
+            RefreshKeybindButtons();
+        }
+
+        private bool TryCaptureKeybind(KeyDownEvent evt)
+        {
+            if (!capturingKeybind.HasValue || settingsDialog == null || !settingsDialog.IsShown)
+                return false;
+            lastKeybindCaptureFrame = Time.frameCount;
+            var action = capturingKeybind.Value;
+            if (evt.keyCode == KeyCode.Escape)
+                CancelKeybindCapture();
+            else if (EditorKeybinds.CanBindKey(evt.keyCode))
+            {
+                keybinds.SetKey(action, evt.keyCode);
+                CancelKeybindCapture();
+            }
+            evt.StopImmediatePropagation();
+            return true;
+        }
+
+        private void GuardKeybindNavigation(EventBase evt)
+        {
+            var captureTakesNavigation = settingsDialog != null && settingsDialog.IsShown &&
+                (capturingKeybind.HasValue || Time.frameCount - lastKeybindCaptureFrame <= 1);
+            if (captureTakesNavigation || CameraTakesNavigation(evt))
+                evt.StopImmediatePropagation();
+        }
+
         private void SetUpVisibilitySetting(VisualElement slot, Toggle topDownToggle)
         {
             visibilityRadiusTiles = TileVisibilitySettings.NormalizeRadius(
@@ -267,6 +372,7 @@ namespace OmsiMapEditor.UI
         {
             if (settingsDialog == null || languageSlot == null)
                 return;
+            CancelKeybindCapture();
             languageChoices = Loc.Manager != null
                 ? Loc.Manager.Languages.OrderBy(info => info.NativeName, StringComparer.CurrentCultureIgnoreCase).ToList()
                 : new List<LocaleInfo>();

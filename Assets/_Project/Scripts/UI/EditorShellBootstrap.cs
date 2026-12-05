@@ -950,29 +950,63 @@ namespace OmsiMapEditor.UI
         {
             if (mapCanvas == null || !mapCanvas.ThreeDimensional || !mapCanvas.HasView || RoadBuilderShown ||
                 InTextInput(rootElement?.focusController?.focusedElement as VisualElement) || AnyModalDialogShown() ||
-                Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl) ||
-                Input.GetKey(KeyCode.LeftCommand) || Input.GetKey(KeyCode.RightCommand) ||
-                Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt))
+                CameraModifierBlocksFlight(KeyCode.LeftControl) || CameraModifierBlocksFlight(KeyCode.RightControl) ||
+                CameraModifierBlocksFlight(KeyCode.LeftCommand) || CameraModifierBlocksFlight(KeyCode.RightCommand) ||
+                CameraModifierBlocksFlight(KeyCode.LeftAlt) || CameraModifierBlocksFlight(KeyCode.RightAlt))
                 return;
 
             var forward = Quaternion.Euler(mapCanvas.OrbitPitch, mapCanvas.OrbitYaw, 0f) * Vector3.forward;
             var right = Quaternion.Euler(0f, mapCanvas.OrbitYaw, 0f) * Vector3.right;
             var direction = Vector3.zero;
-            if (Input.GetKey(KeyCode.W))
+            if (Input.GetKey(keybinds.GetKey(EditorKeybindAction.CameraForward)))
                 direction += forward;
-            if (Input.GetKey(KeyCode.S))
+            if (Input.GetKey(keybinds.GetKey(EditorKeybindAction.CameraBackward)))
                 direction -= forward;
-            if (Input.GetKey(KeyCode.D))
+            if (Input.GetKey(keybinds.GetKey(EditorKeybindAction.CameraRight)))
                 direction += right;
-            if (Input.GetKey(KeyCode.A))
+            if (Input.GetKey(keybinds.GetKey(EditorKeybindAction.CameraLeft)))
                 direction -= right;
             if (direction.sqrMagnitude == 0f)
                 return;
 
             var speed = Mathf.Max(mapCanvas.OrbitDistance * 0.6f, 15f);
-            if (Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift))
+            if (keybinds.IsCameraFastHeld())
                 speed *= 2.5f;
             mapCanvas.MoveOrbitTarget(direction.normalized * speed * Time.unscaledDeltaTime);
+        }
+
+        private int cameraNavigationKeyFrame = -10;
+
+        // UI Toolkit sends navigation separately from KeyDown, including repeats while a camera key stays held.
+        private bool CameraTakesNavigation(EventBase evt)
+        {
+            if (mapCanvas == null || !mapCanvas.ThreeDimensional || RoadBuilderShown || AnyModalDialogShown() ||
+                InTextInput(evt.target as VisualElement) ||
+                CameraModifierBlocksFlight(KeyCode.LeftControl) || CameraModifierBlocksFlight(KeyCode.RightControl) ||
+                CameraModifierBlocksFlight(KeyCode.LeftCommand) || CameraModifierBlocksFlight(KeyCode.RightCommand) ||
+                CameraModifierBlocksFlight(KeyCode.LeftAlt) || CameraModifierBlocksFlight(KeyCode.RightAlt))
+                return false;
+            if (evt is NavigationSubmitEvent)
+                return Time.frameCount - cameraNavigationKeyFrame <= 1 || keybinds.IsCameraKeyHeld(KeyCode.Space) ||
+                    keybinds.IsCameraKeyHeld(KeyCode.Return) || keybinds.IsCameraKeyHeld(KeyCode.KeypadEnter);
+            if (!(evt is NavigationMoveEvent move))
+                return false;
+            var key = KeyCode.None;
+            switch (move.direction)
+            {
+                case NavigationMoveEvent.Direction.Up: key = KeyCode.UpArrow; break;
+                case NavigationMoveEvent.Direction.Down: key = KeyCode.DownArrow; break;
+                case NavigationMoveEvent.Direction.Left: key = KeyCode.LeftArrow; break;
+                case NavigationMoveEvent.Direction.Right: key = KeyCode.RightArrow; break;
+                case NavigationMoveEvent.Direction.Next:
+                case NavigationMoveEvent.Direction.Previous: key = KeyCode.Tab; break;
+            }
+            return Time.frameCount - cameraNavigationKeyFrame <= 1 || keybinds.IsCameraKeyHeld(key);
+        }
+
+        private bool CameraModifierBlocksFlight(KeyCode key)
+        {
+            return Input.GetKey(key) && !keybinds.IsCameraMovementKey(key);
         }
 
         /// <summary>Switches between editing the map from above and looking at it in 3D.</summary>
@@ -7195,6 +7229,22 @@ namespace OmsiMapEditor.UI
                 OnEscape(evt);
                 return;
             }
+            var focused = evt.target as VisualElement;
+            if (InTextInput(focused) || AnyModalDialogShown())
+                return;
+            // Reserve camera keys before menus or tools can interpret a rebound arrow, Enter or Space.
+            if (mapCanvas != null && mapCanvas.ThreeDimensional && !RoadBuilderShown &&
+                !(evt.ctrlKey || evt.commandKey || evt.altKey) &&
+                keybinds.IsCameraMovementKey(evt.keyCode))
+            {
+                if (evt.keyCode == KeyCode.Space || evt.keyCode == KeyCode.Return || evt.keyCode == KeyCode.KeypadEnter ||
+                    evt.keyCode == KeyCode.UpArrow || evt.keyCode == KeyCode.DownArrow || evt.keyCode == KeyCode.LeftArrow ||
+                    evt.keyCode == KeyCode.RightArrow || evt.keyCode == KeyCode.Tab)
+                    cameraNavigationKeyFrame = Time.frameCount;
+                evt.StopPropagation();
+                return;
+            }
+
             // Up, Down, Enter and Space work the open menu (ADR 098, M5); in a field that takes typed text they are typing.
             if (ContextMenuOpen && !(evt.ctrlKey || evt.commandKey || evt.altKey) && !InTextInput(evt.target as VisualElement) && HandleContextMenuKey(evt))
             {
@@ -7204,10 +7254,8 @@ namespace OmsiMapEditor.UI
             // Any other key closes the menu first, as its entries were made for the state before, and then does what it always does.
             if (ContextMenuOpen && !KeepsContextMenu(evt.keyCode))
                 CloseContextMenu();
-            var focused = evt.target as VisualElement;
-            // Keys are typing in a field, and a modal dialog takes them all. The window for pictures from the air leaves them to the map,
-            // except while it waits for a point to be clicked in the map.
-            if (InTextInput(focused) || AnyModalDialogShown() || IsShown(satelliteWindow) && (placementPickFor >= 0 || mapCanvas != null && mapCanvas.IsPickingPoint))
+            // The pictures window leaves shortcuts to the map, except while it waits for a point.
+            if (IsShown(satelliteWindow) && (placementPickFor >= 0 || mapCanvas != null && mapCanvas.IsPickingPoint))
                 return;
             // With the focus anywhere in the road type window the tool keys, Delete and the map's Ctrl+Z/Y stay silent; Ctrl+Z/Y act on its draft.
             if (RoadBuilderShown && focused != null && roadBuilder.HasFocusInside() && RoadTypeWindowRules.SwallowsShortcut(evt.keyCode))
@@ -7216,18 +7264,23 @@ namespace OmsiMapEditor.UI
                 return;
             }
 
-            if (mapCanvas != null && mapCanvas.ThreeDimensional && !RoadBuilderShown &&
-                !(evt.ctrlKey || evt.commandKey || evt.altKey) &&
-                (evt.keyCode == KeyCode.W || evt.keyCode == KeyCode.A || evt.keyCode == KeyCode.S || evt.keyCode == KeyCode.D))
-            {
-                evt.StopPropagation();
-                return;
-            }
-
             if (!(evt.ctrlKey || evt.commandKey))
             {
-                // The route strip of the line tool comes first: Delete takes out its selected stop, not the selected objects.
-                if (LineStripKey(evt.keyCode, false))
+                if (evt.keyCode != KeyCode.None && evt.keyCode == keybinds.GetToolKey(EditorTool.Move) && activeTool == EditorTool.Move && mapCanvas != null)
+                {
+                    // The active Move shortcut switches between tile axes and the object's own axes.
+                    mapCanvas.LocalArrowAxes = !mapCanvas.LocalArrowAxes;
+                    SetStatusT(mapCanvas.LocalArrowAxes ? "move.axes.local" : "move.axes.global") /* i18n:keys */;
+                    evt.StopPropagation();
+                }
+                // Explicit custom tool choices take priority over the default per-tool actions on Delete, R and Y.
+                else if (TryGetToolOfShortcut(evt.keyCode, out var customTool) && evt.keyCode != EditorToolRules.KeyOf(customTool))
+                {
+                    SetTool(EditorToolRules.KeyTogglesWithDrag(customTool) && activeTool == customTool ? EditorTool.Drag : customTool);
+                    evt.StopPropagation();
+                }
+                // The route strip's Delete removes its selected stop before the selected objects.
+                else if (LineStripKey(evt.keyCode, false))
                 {
                     evt.StopPropagation();
                 }
@@ -7276,15 +7329,7 @@ namespace OmsiMapEditor.UI
                 {
                     evt.StopPropagation();
                 }
-                else if (evt.keyCode == KeyCode.W && activeTool == EditorTool.Move && mapCanvas != null)
-                {
-                    // W again while the move tool is active switches the arrows between the tile axes and the object's own.
-                    mapCanvas.LocalArrowAxes = !mapCanvas.LocalArrowAxes;
-                    SetStatusT(mapCanvas.LocalArrowAxes ? "move.axes.local" : "move.axes.global") /* i18n:keys */;
-                    evt.StopPropagation();
-                }
-                // The tool keys (the tool table): Q, W and E choose their tool always; the others switch between their tool and
-                // Drag, only while nothing is being placed. R in the rows tool, R while placing and W in the move tool are taken above.
+                // Default tool keys retain their mode-specific actions above; custom choices take priority earlier.
                 else if (TryGetToolOfShortcut(evt.keyCode, out var keyTool))
                 {
                     SetTool(EditorToolRules.KeyTogglesWithDrag(keyTool) && activeTool == keyTool ? EditorTool.Drag : keyTool);
