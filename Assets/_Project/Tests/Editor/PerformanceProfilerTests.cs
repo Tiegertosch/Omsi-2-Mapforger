@@ -310,6 +310,54 @@ namespace OmsiMapEditor.Tests
             }
         }
 
+        [TestCase(ProfilerScopeId.CanvasOutlines, "Canvas Outlines", ProfilerScopeId.CanvasRedraw)]
+        [TestCase(ProfilerScopeId.CanvasObjects, "Canvas Objects", ProfilerScopeId.CanvasRedraw)]
+        [TestCase(ProfilerScopeId.CanvasTileAdders, "Canvas Tile Adders", ProfilerScopeId.CanvasRedraw)]
+        [TestCase(ProfilerScopeId.CanvasObjectsByTile, "Canvas Objects By Tile", null)]
+        [TestCase(ProfilerScopeId.CanvasSplineRibbons, "Canvas Spline Ribbons", null)]
+        [TestCase(ProfilerScopeId.TerrainRefresh, "Terrain Refresh", null)]
+        [TestCase(ProfilerScopeId.PreviewCacheRead, "Preview Cache Read", ProfilerScopeId.ObjectsPreviewUpdate)]
+        public void OffloadedWorkScopesRecordCallsAndAppearInReports(
+            ProfilerScopeId scope, string displayName, ProfilerScopeId? parent)
+        {
+            var info = ProfilerScopeMetadata.GetInfo(scope);
+            Assert.AreEqual(scope, info.Id);
+            Assert.AreEqual(displayName, info.DisplayName);
+            Assert.AreEqual(parent, info.Parent);
+
+            var profiler = new PerformanceProfiler(frameCapacity: 2, eventCapacity: 1);
+            profiler.SetEnabled(true);
+            using (profiler.Scope(scope))
+            {
+            }
+            profiler.EndFrame(16.0, 0, 0, 0, 0, 0, 0, 0);
+
+            var frames = new List<ProfilerFrameSample>();
+            profiler.CopyFrames(frames);
+            Assert.AreEqual(1, frames[0].ScopeCalls(scope));
+            Assert.GreaterOrEqual(frames[0].ScopeMs(scope), 0.0);
+            StringAssert.Contains(displayName, profiler.BuildReport(null, null));
+        }
+
+        [Test]
+        public void OffloadedWorkScopesAppendWithoutRenumberingExistingScopes()
+        {
+            var appended = new[]
+            {
+                ProfilerScopeId.CanvasOutlines,
+                ProfilerScopeId.CanvasObjects,
+                ProfilerScopeId.CanvasTileAdders,
+                ProfilerScopeId.CanvasObjectsByTile,
+                ProfilerScopeId.CanvasSplineRibbons,
+                ProfilerScopeId.TerrainRefresh,
+                ProfilerScopeId.PreviewCacheRead
+            };
+            Assert.AreEqual(43, (int)ProfilerScopeId.ObjectsTexturePrepared);
+            for (var index = 0; index < appended.Length; index++)
+                Assert.AreEqual(44 + index, (int)appended[index]);
+            Assert.AreEqual(51, (int)ProfilerScopeId.Count);
+        }
+
         [Test]
         public void ConcurrentEventsInvalidScopesAndOrphanChildrenAreHandledSafely()
         {

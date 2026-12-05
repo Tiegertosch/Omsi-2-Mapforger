@@ -52,6 +52,13 @@ namespace OmsiMapEditor.Core
         SplineRefreshHoles,
         SplineRefreshPorts,
         ObjectsTexturePrepared,
+        CanvasOutlines,
+        CanvasObjects,
+        CanvasTileAdders,
+        CanvasObjectsByTile,
+        CanvasSplineRibbons,
+        TerrainRefresh,
+        PreviewCacheRead,
         Count
     }
 
@@ -134,6 +141,13 @@ namespace OmsiMapEditor.Core
             Set(infos, ProfilerScopeId.CanvasPaths3D, "Canvas Paths 3D", ProfilerScopeId.CanvasRedraw);
             Set(infos, ProfilerScopeId.CanvasTraffic3D, "Canvas Traffic 3D", ProfilerScopeId.CanvasRedraw);
             Set(infos, ProfilerScopeId.CanvasSignalRoutes, "Canvas Signal Routes", ProfilerScopeId.CanvasRedraw);
+            Set(infos, ProfilerScopeId.CanvasOutlines, "Canvas Outlines", ProfilerScopeId.CanvasRedraw);
+            Set(infos, ProfilerScopeId.CanvasObjects, "Canvas Objects", ProfilerScopeId.CanvasRedraw);
+            Set(infos, ProfilerScopeId.CanvasTileAdders, "Canvas Tile Adders", ProfilerScopeId.CanvasRedraw);
+            Set(infos, ProfilerScopeId.CanvasObjectsByTile, "Canvas Objects By Tile", null);
+            Set(infos, ProfilerScopeId.CanvasSplineRibbons, "Canvas Spline Ribbons", null);
+            Set(infos, ProfilerScopeId.TerrainRefresh, "Terrain Refresh", null);
+            Set(infos, ProfilerScopeId.PreviewCacheRead, "Preview Cache Read", ProfilerScopeId.ObjectsPreviewUpdate);
             return infos;
         }
 
