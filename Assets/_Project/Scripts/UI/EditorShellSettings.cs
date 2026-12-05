@@ -8,19 +8,65 @@ using UnityEngine.UIElements;
 
 namespace OmsiMapEditor.UI
 {
-    /// <summary>
-    /// The settings dialog (File, Settings...): at first only the interface language under General (ADR 068). The languages that can
-    /// be chosen are a drop-down list, each named in its own language; a choice takes effect at once and is kept for the next start.
-    /// </summary>
+    /// <summary>Settings apply immediately and are kept for the next start.</summary>
     public sealed partial class EditorShellBootstrap
     {
         private ModalDialog settingsDialog;
+        private EditorKeybinds editorKeybinds;
+        private EditorKeybinds keybinds => editorKeybinds ?? (editorKeybinds = new EditorKeybinds());
+        private readonly Dictionary<EditorKeybindAction, Button> keybindButtons = new Dictionary<EditorKeybindAction, Button>();
+        private EditorKeybindAction? capturingKeybind;
+        private int lastKeybindCaptureFrame = -10;
         private VisualElement languageSlot;
         private DropdownField languageDropdown;
         private List<LocaleInfo> languageChoices = new List<LocaleInfo>();
         private const string HideDlcKey = "Mapforge.HideDlcObjects";
         private Toggle hideDlcToggle;
         private Label hideDlcHint;
+        private const string CameraFreeLookKey = "Mapforge.CameraFreeLook";
+        private Button cameraModeButton;
+        private Toggle freeLookCameraToggle;
+
+        private void CreateCameraModeButton()
+        {
+            if (mapCanvas == null)
+                return;
+            mapCanvas.FreeLookCamera = PlayerPrefs.GetInt(CameraFreeLookKey, 1) != 0;
+            var parent = view3DButton?.parent;
+            if (parent != null)
+            {
+                cameraModeButton = new Button(() => SetFreeLookCamera(!mapCanvas.FreeLookCamera))
+                {
+                    name = "camera-mode-button"
+                };
+                foreach (var className in view3DButton.GetClasses())
+                    cameraModeButton.AddToClassList(className);
+                parent.Insert(parent.IndexOf(view3DButton) + 1, cameraModeButton);
+            }
+            RefreshCameraModeControls();
+        }
+
+        private void SetFreeLookCamera(bool freeLook)
+        {
+            if (mapCanvas == null)
+                return;
+            mapCanvas.FreeLookCamera = freeLook;
+            PlayerPrefs.SetInt(CameraFreeLookKey, freeLook ? 1 : 0);
+            PlayerPrefs.Save();
+            RefreshCameraModeControls();
+        }
+
+        private void RefreshCameraModeControls()
+        {
+            var freeLook = mapCanvas == null || mapCanvas.FreeLookCamera;
+            freeLookCameraToggle?.SetValueWithoutNotify(freeLook);
+            if (cameraModeButton == null)
+                return;
+            cameraModeButton.style.display = mapCanvas != null && mapCanvas.ThreeDimensional ? DisplayStyle.Flex : DisplayStyle.None;
+            cameraModeButton.EnableInClassList("view-control-active", freeLook);
+            LocBindings.Text(cameraModeButton, freeLook ? "settings.camera_mode.fps" : "settings.camera_mode.orbit"); // i18n:keys
+            LocBindings.Tooltip(cameraModeButton, freeLook ? "settings.camera_mode.fps.tooltip" : "settings.camera_mode.orbit.tooltip"); // i18n:keys
+        }
 
         /// <summary>Whether the lists of objects and road types leave out what belongs to a DLC (kept under the key the object menu used).</summary>
         private bool HideDlcContent => PlayerPrefs.GetInt(HideDlcKey, 0) != 0;
@@ -96,14 +142,52 @@ namespace OmsiMapEditor.UI
                 Name = "settings-dialog",
                 TitleKey = "settings.title",
                 Width = DialogWidth.Standard,
-                Buttons = new[] { new DialogButton { TextKey = "settings.close", Role = DialogButtonRole.Primary, Name = "settings-close-button" } }
+                Buttons = new[] { new DialogButton { TextKey = "settings.close", Role = DialogButtonRole.Primary, Name = "settings-close-button", Clicked = CancelKeybindCapture } },
+                Closed = CancelKeybindCapture
             });
-            var body = settingsDialog.Body;
+            var tabs = new VisualElement { name = "settings-tabs" };
+            tabs.AddToClassList("panel-tabs");
+            settingsDialog.Body.Add(tabs);
+            var body = new VisualElement { name = "settings-general" };
+            settingsDialog.Body.Add(body);
+            var keybindView = new VisualElement { name = "settings-keybinds" };
+            settingsDialog.Body.Add(keybindView);
+            var generalTab = new Button { name = "settings-general-tab" };
+            var keybindTab = new Button { name = "settings-keybinds-tab" };
+            generalTab.AddToClassList("panel-tab");
+            keybindTab.AddToClassList("panel-tab");
+            LocBindings.Text(generalTab, "settings.section.general");
+            LocBindings.Text(keybindTab, "settings.keybinds.tab");
+            tabs.Add(generalTab);
+            tabs.Add(keybindTab);
+            void SelectTab(bool showKeybinds)
+            {
+                CancelKeybindCapture();
+                body.style.display = showKeybinds ? DisplayStyle.None : DisplayStyle.Flex;
+                keybindView.style.display = showKeybinds ? DisplayStyle.Flex : DisplayStyle.None;
+                generalTab.EnableInClassList("panel-tab-active", !showKeybinds);
+                keybindTab.EnableInClassList("panel-tab-active", showKeybinds);
+            }
+            generalTab.clicked += () => SelectTab(false);
+            keybindTab.clicked += () => SelectTab(true);
+            SetUpKeybindSettings(keybindView);
+            SelectTab(false);
+            // The shell handles Esc in the trickle phase before the dialog sees it.
+            root.RegisterCallback<KeyDownEvent>(evt => TryCaptureKeybind(evt), TrickleDown.TrickleDown);
+            root.RegisterCallback<NavigationCancelEvent>(GuardKeybindNavigation, TrickleDown.TrickleDown);
+            root.RegisterCallback<NavigationSubmitEvent>(GuardKeybindNavigation, TrickleDown.TrickleDown);
+            root.RegisterCallback<NavigationMoveEvent>(GuardKeybindNavigation, TrickleDown.TrickleDown);
             SettingsHeading(body, "settings-general-heading", "settings.section.general");
             languageSlot = SettingsDropdownRow(body, "settings-language-label", "settings.language.label", "settings-language-list");
             SettingsHint(body, "settings-language-hint", "settings.language.hint");
             SettingsDropdownRow(body, "settings-interface-size-label", "settings.interface_size.label", "settings-interface-size-list");
             SettingsHint(body, "settings-interface-size-hint", "settings.interface_size.hint");
+            freeLookCameraToggle = new Toggle { name = "settings-camera-free-look" };
+            freeLookCameraToggle.AddToClassList("form-toggle");
+            LocBindings.Text(freeLookCameraToggle, "settings.camera_free_look");
+            freeLookCameraToggle.SetValueWithoutNotify(mapCanvas == null || mapCanvas.FreeLookCamera);
+            freeLookCameraToggle.RegisterValueChangedCallback(change => SetFreeLookCamera(change.newValue));
+            body.Add(freeLookCameraToggle);
             var edgeToggle = new Toggle { name = "settings-inspector-edge" };
             edgeToggle.AddToClassList("form-toggle");
             body.Add(edgeToggle);

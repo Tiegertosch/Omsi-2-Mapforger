@@ -1,11 +1,13 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using NUnit.Framework;
 using OmsiMapEditor.OMSI;
 using OmsiMapEditor.UI;
 using UnityEngine;
+using UnityEngine.UIElements;
 
 namespace OmsiMapEditor.Tests
 {
@@ -115,6 +117,199 @@ namespace OmsiMapEditor.Tests
             var canvas = new MapCanvasElement();
             canvas.SetOrbit(0f, pitch, 30f);
             Assert.AreEqual(expected, canvas.OrbitPitch);
+        }
+
+        [TestCase(75f, 25f, 75f, 25f)]
+        [TestCase(-450f, -100f, 270f, -89f)]
+        [TestCase(810f, 100f, 90f, 89f)]
+        [TestCase(720f, 0f, 0f, 0f)]
+        public void LookOrbitInPlacePreservesCameraPosition(float yaw, float pitch, float expectedYaw, float expectedPitch)
+        {
+            var canvas = new MapCanvasElement();
+            canvas.MoveOrbitTarget(new Vector3(120f, 35f, -80f));
+            canvas.SetOrbit(35f, 40f, 1200f);
+            var cameraMethod = typeof(MapCanvasElement).GetMethod("OrbitCamera",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var before = (MapOrbitCamera)cameraMethod.Invoke(canvas, null);
+            var stamp = canvas.CameraStamp;
+
+            canvas.LookOrbitInPlace(yaw, pitch);
+
+            var after = (MapOrbitCamera)cameraMethod.Invoke(canvas, null);
+            Assert.AreEqual(expectedYaw, canvas.OrbitYaw);
+            Assert.AreEqual(expectedPitch, canvas.OrbitPitch);
+            Assert.AreEqual(1200f, canvas.OrbitDistance);
+            Assert.Less(Vector3.Distance(before.Position, after.Position), 1e-3f);
+            Assert.AreNotEqual(stamp, canvas.CameraStamp);
+        }
+
+        [Test]
+        public void CameraUsesFreeLookByDefault()
+        {
+            Assert.IsTrue(new MapCanvasElement().FreeLookCamera);
+        }
+
+        [Test]
+        public void SetOrbitPreservesTargetAndHeightWhileMovingCamera()
+        {
+            var canvas = new MapCanvasElement();
+            canvas.MoveOrbitTarget(new Vector3(120f, 35f, -80f));
+            canvas.SetOrbit(35f, 40f, 1200f);
+            var target = canvas.OrbitTarget;
+            var height = canvas.OrbitHeight;
+            var before = OrbitCameraOf(canvas);
+            var stamp = canvas.CameraStamp;
+
+            canvas.SetOrbit(75f, -25f, 1200f);
+
+            Assert.AreEqual(target, canvas.OrbitTarget);
+            Assert.AreEqual(height, canvas.OrbitHeight);
+            Assert.AreEqual(75f, canvas.OrbitYaw);
+            Assert.AreEqual(-25f, canvas.OrbitPitch);
+            Assert.AreEqual(1200f, canvas.OrbitDistance);
+            Assert.Greater(Vector3.Distance(before.Position, OrbitCameraOf(canvas).Position), 1f);
+            Assert.AreNotEqual(stamp, canvas.CameraStamp);
+        }
+
+        [Test]
+        public void RightPointerDragSwitchesBetweenFreeLookAndOrbitInTheSameDrag()
+        {
+            var summary = OmsiMapReader.Read(Path.Combine(mapFolder, "global.cfg"));
+            var canvas = new MapCanvasElement();
+            canvas.SetMap(summary, false);
+            canvas.ShowArea(summary.Tiles[0], 120f, 80f, 1f);
+            canvas.EnterOrbitView();
+            canvas.MoveOrbitTarget(new Vector3(0f, 35f, 0f));
+            canvas.SetOrbit(35f, 40f, 1200f);
+            var position = OrbitCameraOf(canvas).Position;
+            var target = canvas.OrbitTarget;
+
+            using (var down = PointerDownEvent.GetPooled(new Event
+            {
+                type = EventType.MouseDown, button = 1, mousePosition = new Vector2(100f, 100f)
+            }))
+                InvokePointerHandler(canvas, "OnPointerDown", down);
+            try
+            {
+                MovePointer(canvas, new Vector2(140f, 120f));
+                Assert.AreEqual(47f, canvas.OrbitYaw, 1e-4f);
+                Assert.AreEqual(46f, canvas.OrbitPitch, 1e-4f);
+                Assert.Less(Vector3.Distance(position, OrbitCameraOf(canvas).Position), 1e-3f);
+                Assert.Greater(Vector2.Distance(target, canvas.OrbitTarget), 1f);
+
+                canvas.FreeLookCamera = false;
+                target = canvas.OrbitTarget;
+                var height = canvas.OrbitHeight;
+                MovePointer(canvas, new Vector2(160f, 110f));
+                Assert.AreEqual(53f, canvas.OrbitYaw, 1e-4f);
+                Assert.AreEqual(43f, canvas.OrbitPitch, 1e-4f);
+                Assert.AreEqual(target, canvas.OrbitTarget);
+                Assert.AreEqual(height, canvas.OrbitHeight);
+                Assert.AreEqual(1200f, canvas.OrbitDistance);
+                Assert.Greater(Vector3.Distance(position, OrbitCameraOf(canvas).Position), 1f);
+
+                canvas.FreeLookCamera = true;
+                position = OrbitCameraOf(canvas).Position;
+                MovePointer(canvas, new Vector2(180f, 120f));
+                Assert.AreEqual(59f, canvas.OrbitYaw, 1e-4f);
+                Assert.AreEqual(46f, canvas.OrbitPitch, 1e-4f);
+                Assert.Less(Vector3.Distance(position, OrbitCameraOf(canvas).Position), 1e-3f);
+                Assert.Greater(Vector2.Distance(target, canvas.OrbitTarget), 1f);
+            }
+            finally
+            {
+                using (var up = PointerUpEvent.GetPooled(new Event
+                {
+                    type = EventType.MouseUp, button = 1, mousePosition = new Vector2(180f, 120f)
+                }))
+                    InvokePointerHandler(canvas, "OnPointerUp", up);
+            }
+        }
+
+        [TestCase(-1, true)]
+        [TestCase(0, false)]
+        [TestCase(1, true)]
+        public void ShellCameraModeLoadsPreferenceAndSynchronizesControls(int preference, bool expectedFreeLook)
+        {
+            const string preferenceKey = "Mapforge.CameraFreeLook";
+            var hadPreference = PlayerPrefs.HasKey(preferenceKey);
+            var previousPreference = PlayerPrefs.GetInt(preferenceKey);
+            var shellObject = new GameObject("Camera mode integration test");
+            shellObject.SetActive(false);
+            try
+            {
+                if (preference < 0)
+                    PlayerPrefs.DeleteKey(preferenceKey);
+                else
+                    PlayerPrefs.SetInt(preferenceKey, preference);
+                var shell = shellObject.AddComponent<EditorShellBootstrap>();
+                shell.enabled = false;
+                var canvas = new MapCanvasElement();
+                var controls = new VisualElement();
+                var viewButton = new Button();
+                controls.Add(viewButton);
+                var toggle = new Toggle();
+                var shellType = typeof(EditorShellBootstrap);
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                shellType.GetField("mapCanvas", flags).SetValue(shell, canvas);
+                shellType.GetField("view3DButton", flags).SetValue(shell, viewButton);
+                shellType.GetField("freeLookCameraToggle", flags).SetValue(shell, toggle);
+
+                shellType.GetMethod("CreateCameraModeButton", flags).Invoke(shell, null);
+
+                var button = (Button)shellType.GetField("cameraModeButton", flags).GetValue(shell);
+                Assert.AreEqual(expectedFreeLook, canvas.FreeLookCamera);
+                Assert.AreEqual(expectedFreeLook, toggle.value);
+                Assert.AreEqual(expectedFreeLook, button.ClassListContains("view-control-active"));
+                Assert.AreEqual(controls.IndexOf(viewButton) + 1, controls.IndexOf(button));
+                Assert.AreEqual(DisplayStyle.None, button.style.display.value);
+
+                canvas.EnterOrbitView();
+                shellType.GetMethod("RefreshCameraModeControls", flags).Invoke(shell, null);
+                Assert.AreEqual(DisplayStyle.Flex, button.style.display.value);
+                foreach (var freeLook in new[] { false, true })
+                {
+                    shellType.GetMethod("SetFreeLookCamera", flags).Invoke(shell, new object[] { freeLook });
+                    Assert.AreEqual(freeLook, canvas.FreeLookCamera);
+                    Assert.AreEqual(freeLook, toggle.value);
+                    Assert.AreEqual(freeLook, button.ClassListContains("view-control-active"));
+                    Assert.AreEqual(freeLook ? 1 : 0, PlayerPrefs.GetInt(preferenceKey, -1));
+                }
+
+                canvas.LeaveOrbitView();
+                shellType.GetMethod("RefreshCameraModeControls", flags).Invoke(shell, null);
+                Assert.AreEqual(DisplayStyle.None, button.style.display.value);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(shellObject);
+                if (hadPreference)
+                    PlayerPrefs.SetInt(preferenceKey, previousPreference);
+                else
+                    PlayerPrefs.DeleteKey(preferenceKey);
+                PlayerPrefs.Save();
+            }
+        }
+
+        private static MapOrbitCamera OrbitCameraOf(MapCanvasElement canvas)
+        {
+            return (MapOrbitCamera)typeof(MapCanvasElement).GetMethod("OrbitCamera",
+                BindingFlags.Instance | BindingFlags.NonPublic).Invoke(canvas, null);
+        }
+
+        private static void MovePointer(MapCanvasElement canvas, Vector2 position)
+        {
+            using (var move = PointerMoveEvent.GetPooled(new Event
+            {
+                type = EventType.MouseDrag, button = 1, mousePosition = position
+            }))
+                InvokePointerHandler(canvas, "OnPointerMove", move);
+        }
+
+        private static void InvokePointerHandler(MapCanvasElement canvas, string name, EventBase evt)
+        {
+            typeof(MapCanvasElement).GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(canvas, new object[] { evt });
         }
 
         [Test]

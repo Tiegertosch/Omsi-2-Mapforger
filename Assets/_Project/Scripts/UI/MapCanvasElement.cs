@@ -753,13 +753,17 @@ namespace OmsiMapEditor.UI
         public int DrawCount { get; private set; }
 
         /// <summary>
-        /// True in the 3D view: the right button turns the camera around <see cref="OrbitTarget"/> and the middle one
-        /// moves it. The left button does what it does from above: it selects objects by their models or markers,
+        /// True in the 3D view: the right button turns the camera in place when <see cref="FreeLookCamera"/> is true,
+        /// otherwise around <see cref="OrbitTarget"/>; the middle button moves it. The left button does what it does from above:
+        /// it selects objects by their models or markers,
         /// Ctrl+click and Ctrl+drag select several, dragging moves them over the ground, rings turn a single object, and
         /// in placement mode a click places on the ground. Zoom, fitting and centring move the camera. The element draws
         /// the selected tile, markers, selection, rings, placement preview and selection box over the scene.
         /// </summary>
         public bool ThreeDimensional { get; private set; }
+
+        /// <summary>Right-button dragging turns the camera in place when true, or around its target when false.</summary>
+        public bool FreeLookCamera { get; set; } = true;
 
         /// <summary>The object models of the 3D view, for picking objects and placing the rings; null leaves 3D editing off.</summary>
         public MapObjectRenderer ObjectRenderer { get; set; }
@@ -825,6 +829,19 @@ namespace OmsiMapEditor.UI
             OrbitYaw = (yawDegrees % 360f + 360f) % 360f;
             OrbitPitch = Mathf.Clamp(pitchDegrees, -89f, 89f);
             OrbitDistance = Mathf.Clamp(distance, 5f, 15000f);
+            MarkDirtyRepaint();
+        }
+
+        public void LookOrbitInPlace(float yawDegrees, float pitchDegrees)
+        {
+            var oldRotation = Quaternion.Euler(OrbitPitch, OrbitYaw, 0f);
+            var cameraPosition = new Vector3(OrbitTarget.x, OrbitHeight, OrbitTarget.y) - oldRotation * Vector3.forward * OrbitDistance;
+            OrbitYaw = (yawDegrees % 360f + 360f) % 360f;
+            OrbitPitch = Mathf.Clamp(pitchDegrees, -89f, 89f);
+            var newRotation = Quaternion.Euler(OrbitPitch, OrbitYaw, 0f);
+            var newTarget = cameraPosition + newRotation * Vector3.forward * OrbitDistance;
+            OrbitTarget = new Vector2(newTarget.x, newTarget.z);
+            OrbitHeight = newTarget.y;
             MarkDirtyRepaint();
         }
 
@@ -4365,7 +4382,10 @@ namespace OmsiMapEditor.UI
             {
                 case DragMode.Orbit:
                     var turn = position - dragLastPointer;
-                    SetOrbit(OrbitYaw + turn.x * 0.3f, OrbitPitch + turn.y * 0.3f, OrbitDistance);
+                    if (FreeLookCamera)
+                        LookOrbitInPlace(OrbitYaw + turn.x * 0.3f, OrbitPitch + turn.y * 0.3f);
+                    else
+                        SetOrbit(OrbitYaw + turn.x * 0.3f, OrbitPitch + turn.y * 0.3f, OrbitDistance);
                     break;
                 case DragMode.OrbitPan:
                     // The ground follows the pointer: forward and right of the camera on the map.

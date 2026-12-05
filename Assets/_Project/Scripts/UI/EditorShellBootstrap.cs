@@ -636,6 +636,7 @@ namespace OmsiMapEditor.UI
             DecorateButton(centerSelectionButton, "crosshair", null);
             DecorateButton(groundToggleButton, "layers", "view.textures");
             DecorateButton(view3DButton, "rotate-3d", "view.3d");
+            CreateCameraModeButton();
             DecorateButton(routesToggleButton, "route", "view.routes");
             CreatePathsButton();
             SetUpBottomBar(root);
@@ -1038,6 +1039,7 @@ namespace OmsiMapEditor.UI
             if (objectRenderer != null)
                 objectRenderer.ThreeDimensional = mapCanvas.ThreeDimensional;
             view3DButton?.EnableInClassList("view-control-active", mapCanvas.ThreeDimensional);
+            RefreshCameraModeControls();
             UpdateMapHeader();
             UpdateZoomLabel();
             SetStatusT(mapCanvas.ThreeDimensional ? "view.status.3d" : "view.status.top") /* i18n:keys */;

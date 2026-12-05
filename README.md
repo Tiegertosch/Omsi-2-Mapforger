@@ -45,7 +45,9 @@ Paint the ground textures of a map with the terrain brush: choose one of the map
 
 ## Current status
 
-- **3D camera flight:** Use **WASD** to fly forward/back along the camera direction and strafe horizontally; hold **Shift** for 2.5× speed. The camera can look upward and pass freely through terrain at any height. Text fields, modal dialogs, the road builder and Ctrl/Cmd/Alt combinations pause flight. W and A keep their tool shortcuts in the top-down view.
+- **FPS and Orbit camera modes:** Choose **Use FPS free-look in 3D** in **Settings > General**, or click the **FPS/Orbit** button in the 3D view to switch modes. Right-drag looks around from the camera's current position in FPS mode and rotates around the target in Orbit mode.
+- **Custom keybinds:** Open **Settings > Keybinds** to change 3D camera controls and every tool shortcut, or reset them to defaults. Changes are saved immediately. Assigning a key clears its previous action within the same group. Camera movement and speed keys take priority in 3D, while tool shortcuts work normally in the top-down view. Escape cancels key capture without closing Settings.
+- **3D camera flight:** Use **WASD** by default to fly forward/back along the camera direction and strafe horizontally; hold either **Shift** for 2.5× speed. The camera can look upward and pass freely through terrain at any height. Text fields, modal dialogs, the road builder and Ctrl/Cmd/Alt combinations pause flight.
 
 - **Performance:** Multi-spline deletion refreshes the views once per batch. During map loading, eligible PNG/JPEG object textures are decoded by the existing background workers; Unity still uploads and compresses textures on the main thread.
 - **Performance profiler:** Press **F8** and copy a report to see model, texture and spline-delete timings, object-loading progress at export, and which scopes and garbage collections coincided with the slowest frames.
