@@ -639,9 +639,10 @@ namespace OmsiMapEditor.OMSI
         /// Where a free point set at (x, y) of the object frame goes: onto the arm the frame locates it on; onto the nearest
         /// anchor or point of the set within reach, as it lies (<see cref="OmsiMarkingSnap.AnchorKey"/>); else across onto
         /// the nearest place of the arm within reach (<see cref="IOmsiMarkingFrame.Places"/>), along onto a row of the
-        /// arm's anchors within reach or else to the nearest <see cref="AlongStep"/>. Snapped neither across nor along, it
-        /// goes onto the nearest line of the set within reach, at the foot of the perpendicular, unrounded. Free, it stays
-        /// as set, beside an anchor too. Not valid where the frame has no arm or no height there.
+        /// arm's anchors within reach or else to the nearest <see cref="AlongStep"/>. Off every place across, it goes onto the
+        /// nearest within reach of an edge of the frame (<see cref="IOmsiMarkingFrame.NearestEdge"/>), a row of the arm's anchors
+        /// and a line of the set (at the foot of the perpendicular), unrounded; with none near, along to the nearest
+        /// <see cref="AlongStep"/>. Free, it stays as set, beside an anchor too. Not valid where the frame has no arm or no height there.
         /// </summary>
         /// <param name="set">The markings whose points, crossings and lines the point may snap to; null for none.</param>
         /// <param name="toleranceMeters">The reach, such as <see cref="SnapTolerance"/> gives it.</param>
@@ -724,37 +725,16 @@ namespace OmsiMapEditor.OMSI
                     if (Math.Abs(places[index].Lateral - across) <= reach &&
                         (nearestPlace < 0 || Math.Abs(places[index].Lateral - across) < Math.Abs(places[nearestPlace].Lateral - across)))
                         nearestPlace = index;
-                if (nearestPlace < 0 && frame.NearestEdge(x, y, reach, out var edgeX, out var edgeY, out _, out _) &&
-                    frame.Locate(edgeX, edgeY, out var edgeArm, out var edgeAlong, out var edgeAcross))
+                if (nearestPlace >= 0)
                 {
-                    // Off every place across, onto an edge the frame knows beside them (a kerb round a corner, the asphalt's edge before
-                    // a verge): the point lies on it as found, in metres, with no place to keep and neither moved onto a row nor rounded
-                    // (ADR 106, hand test E7/E8).
-                    arm = edgeArm;
-                    along = edgeAlong;
-                    across = edgeAcross;
-                    snap.SnappedTo = "edge";
+                    across = places[nearestPlace].Lateral;
+                    snap.SnappedTo = places[nearestPlace].Kind;
+                    snap.SnapPlace = OmsiMarkingPlace.KeyOf(places, nearestPlace);
+                    var row = NearestRow(targets.Rows(arm), along, across, reach);
+                    along = row ?? Math.Round(along / AlongStep, MidpointRounding.AwayFromZero) * AlongStep;
                 }
                 else
-                {
-                    if (nearestPlace >= 0)
-                    {
-                        across = places[nearestPlace].Lateral;
-                        snap.SnappedTo = places[nearestPlace].Kind;
-                        snap.SnapPlace = OmsiMarkingPlace.KeyOf(places, nearestPlace);
-                    }
-                    var row = NearestRow(targets.Rows(arm), along, across, reach);
-                    if (row.HasValue)
-                    {
-                        along = row.Value;
-                        if (nearestPlace < 0)
-                            snap.SnappedTo = "row";
-                    }
-                    else if (nearestPlace >= 0 || !OnMarking(targets, x, y, reach, ref arm, ref along, ref across))
-                        along = Math.Round(along / AlongStep, MidpointRounding.AwayFromZero) * AlongStep;
-                    else
-                        snap.SnappedTo = "marking";
-                }
+                    SnapOffThePlaces(frame, targets, snap, x, y, reach, ref arm, ref along, ref across);
             }
             if (!frame.Place(arm, along, across, out var placedX, out var placedY, out _))
                 return new OmsiMarkingSnap();
@@ -769,6 +749,55 @@ namespace OmsiMapEditor.OMSI
             snap.Y = placedY;
             snap.Height = height.Value;
             return snap;
+        }
+
+        /// <summary>
+        /// A point off every place across its arm goes onto the nearest of: an edge the frame knows beside the places (a kerb round a
+        /// corner, the asphalt's edge before a verge), where it lies as found in metres; a row of the arm's anchors, measured along the
+        /// arm at its across; a line of the set, at the foot of the perpendicular. Each only within reach; of equally near ones the
+        /// edge, then the row, then the line. None near, its along is rounded to <see cref="AlongStep"/> (ADR 106, review of 5cd619e).
+        /// </summary>
+        private static void SnapOffThePlaces(IOmsiMarkingFrame frame, OmsiMarkingSnapTargets targets, OmsiMarkingSnap snap, double x, double y,
+            double reach, ref int arm, ref double along, ref double across)
+        {
+            string kind = null;
+            var best = double.MaxValue;
+            int bestArm = arm;
+            double bestAlong = along, bestAcross = across;
+            if (frame.NearestEdge(x, y, reach, out var edgeX, out var edgeY, out _, out _) &&
+                frame.Locate(edgeX, edgeY, out var edgeArm, out var edgeAlong, out var edgeAcross))
+            {
+                kind = "edge";
+                best = Math.Sqrt(Square(edgeX - x) + Square(edgeY - y));
+                bestArm = edgeArm;
+                bestAlong = edgeAlong;
+                bestAcross = edgeAcross;
+            }
+            var row = NearestRow(targets.Rows(arm), along, across, reach);
+            if (row.HasValue && Math.Abs(row.Value - along) < best)
+            {
+                kind = "row";
+                best = Math.Abs(row.Value - along);
+                bestArm = arm;
+                bestAlong = row.Value;
+                bestAcross = across;
+            }
+            if (OnMarking(targets, x, y, reach, out var lineDistance, out var lineArm, out var lineAlong, out var lineAcross) && lineDistance < best)
+            {
+                kind = "marking";
+                bestArm = lineArm;
+                bestAlong = lineAlong;
+                bestAcross = lineAcross;
+            }
+            if (kind == null)
+            {
+                along = Math.Round(along / AlongStep, MidpointRounding.AwayFromZero) * AlongStep;
+                return;
+            }
+            snap.SnappedTo = kind;
+            arm = bestArm;
+            along = bestAlong;
+            across = bestAcross;
         }
 
         /// <summary>The anchor nearest a point in the plane within reach, the first of equally near ones; null without.</summary>
@@ -840,10 +869,11 @@ namespace OmsiMapEditor.OMSI
         }
 
         /// <summary>
-        /// The rows of anchors of an arm in the order of the rows, each as its anchors' (across, along) in the frame's order. A row
-        /// may slant across its arm, as the give-way row of a road piece's side arm along the main carriageway's edge does.
+        /// The rows of anchors of an arm in the order of the rows (<see cref="OmsiMarkingRow"/>). Only the give-way row of a road
+        /// piece's side arm, which lies along the main carriageway's edge (<see cref="OmsiRoadPieceMarkingFrame.FollowsSlant"/>),
+        /// is taken as it slants; every other row lies at the mean of its anchors, as before rows could slant.
         /// </summary>
-        internal static List<List<double[]>> Rows(IOmsiMarkingFrame frame, int arm)
+        internal static List<OmsiMarkingRow> Rows(IOmsiMarkingFrame frame, int arm)
         {
             var rows = new SortedDictionary<int, List<double[]>>();
             foreach (var anchor in frame.ArmAnchors)
@@ -854,52 +884,22 @@ namespace OmsiMapEditor.OMSI
                     rows.Add(anchor.Row, row = new List<double[]>());
                 row.Add(new[] { anchorAcross, anchorAlong });
             }
-            return new List<List<double[]>>(rows.Values);
+            var result = new List<OmsiMarkingRow>(rows.Count);
+            foreach (var row in rows)
+                result.Add(new OmsiMarkingRow(row.Value, OmsiRoadPieceMarkingFrame.FollowsSlant(frame, arm, row.Key)));
+            return result;
         }
-
-        /// <summary>
-        /// How far along a row lies at a place across its arm: the mean of its anchors for a row straight across the arm, as
-        /// before rows could slant; for a slanting row the line through its anchors, held at its ends beyond them.
-        /// </summary>
-        internal static double RowAlongAt(IReadOnlyList<double[]> row, double across)
-        {
-            var least = double.MaxValue;
-            var most = double.MinValue;
-            var sum = 0.0;
-            foreach (var point in row)
-            {
-                least = Math.Min(least, point[1]);
-                most = Math.Max(most, point[1]);
-                sum += point[1];
-            }
-            if (most - least <= RowSlantTolerance)
-                return sum / row.Count;
-            var ordered = row.OrderBy(point => point[0]).ToList();
-            if (across <= ordered[0][0])
-                return ordered[0][1];
-            for (var index = 1; index < ordered.Count; index++)
-                if (across <= ordered[index][0])
-                {
-                    var width = ordered[index][0] - ordered[index - 1][0];
-                    var share = width < 1e-12 ? 0.0 : (across - ordered[index - 1][0]) / width;
-                    return ordered[index - 1][1] + (ordered[index][1] - ordered[index - 1][1]) * share;
-                }
-            return ordered[ordered.Count - 1][1];
-        }
-
-        /// <summary>A row whose anchors differ by no more than this many metres along their arm runs straight across it.</summary>
-        private const double RowSlantTolerance = 1e-6;
 
         /// <summary>
         /// The row of anchors nearest a place on an arm, measured along the arm at the place's across, if within reach; the first of
         /// equally near ones.
         /// </summary>
-        private static double? NearestRow(IReadOnlyList<List<double[]>> rows, double along, double across, double reach)
+        private static double? NearestRow(IReadOnlyList<OmsiMarkingRow> rows, double along, double across, double reach)
         {
             double? nearest = null;
             foreach (var row in rows)
             {
-                var rowAlong = RowAlongAt(row, across);
+                var rowAlong = row.AlongAt(across);
                 if (Math.Abs(rowAlong - along) <= reach && (!nearest.HasValue || Math.Abs(rowAlong - along) < Math.Abs(nearest.Value - along)))
                     nearest = rowAlong;
             }
@@ -916,11 +916,15 @@ namespace OmsiMapEditor.OMSI
         }
 
         /// <summary>
-        /// Moves a point onto the nearest line of the targets' set within reach, at the foot of the perpendicular, located
-        /// afresh on the frame's arms; false and unchanged where no line is that near.
+        /// The foot of the perpendicular on the nearest line of the targets' set within reach, located afresh on the frame's arms,
+        /// and its distance from the point; false where no line is that near.
         /// </summary>
-        private static bool OnMarking(OmsiMarkingSnapTargets targets, double x, double y, double reach, ref int arm, ref double along, ref double across)
+        private static bool OnMarking(OmsiMarkingSnapTargets targets, double x, double y, double reach, out double distanceFound, out int arm,
+            out double along, out double across)
         {
+            distanceFound = double.MaxValue;
+            arm = -1;
+            along = across = 0.0;
             var frame = targets.Frame;
             var paths = targets.LinePaths();
             if (paths.Count == 0)
@@ -949,11 +953,9 @@ namespace OmsiMapEditor.OMSI
                     }
                 }
             }
-            if (foot == null || !frame.Locate(foot[0], foot[1], out var footArm, out var footAlong, out var footAcross))
+            if (foot == null || !frame.Locate(foot[0], foot[1], out arm, out along, out across))
                 return false;
-            arm = footArm;
-            along = footAlong;
-            across = footAcross;
+            distanceFound = Math.Sqrt(best);
             return true;
         }
 

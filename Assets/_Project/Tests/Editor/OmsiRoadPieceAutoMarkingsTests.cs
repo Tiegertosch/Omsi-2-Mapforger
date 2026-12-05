@@ -106,10 +106,11 @@ namespace OmsiMapEditor.Tests
 
         /// <summary>
         /// Asserts the give-way row's line lies across the lanes coming in (the side profile's left lane), beyond <paramref name="clear"/>,
-        /// and the row as near the main road as it can: one of its anchors on that line (at an oblique angle not one of the give-way line's).
+        /// and the row as near the main road as it can: one of its anchors on that line (at an oblique angle not one of the give-way line's),
+        /// or on a bend up to <paramref name="bendSlack"/> beyond it, where the row keeps its straight chord off the line.
         /// </summary>
         private static OmsiMarkingLine AssertGiveWay(OmsiRoadPieceModel model, IOmsiMarkingFrame frame, OmsiPieceMarkingSuggestion suggestion, double sigma,
-            double clear)
+            double clear, double bendSlack = 0.0)
         {
             var line = Lines(suggestion, OmsiMarkingStyle.GiveWayLine).Single();
             var from = Anchor(frame, line.From);
@@ -123,7 +124,8 @@ namespace OmsiMapEditor.Tests
             Assert.GreaterOrEqual(sigma * TOf(model, from.X, from.Y), clear - Centimetre);
             Assert.GreaterOrEqual(sigma * TOf(model, to.X, to.Y), clear - Centimetre);
             var nearest = frame.ArmAnchors.Where(anchor => anchor.Arm == 2 && anchor.Row == 1).Min(anchor => sigma * TOf(model, anchor.X, anchor.Y));
-            Assert.AreEqual(clear, nearest, Centimetre, "the give-way row keeps clear as near the main road as it can");
+            Assert.GreaterOrEqual(nearest, clear - Centimetre, "the give-way row keeps clear");
+            Assert.LessOrEqual(nearest, clear + Math.Max(Centimetre, bendSlack), "the give-way row lies as near the main road as it can");
             return line;
         }
 
@@ -166,7 +168,8 @@ namespace OmsiMapEditor.Tests
             Assert.AreEqual(0, suggestion.ReplacedLines);
             Assert.AreEqual(2, suggestion.Markings.Lines.Count, "a give-way line and a broken edge line, no cycle crossing, no arrows");
             CollectionAssert.IsEmpty(suggestion.Markings.Arrows);
-            AssertGiveWay(model, frame, suggestion, sigma, 3.25);
+            // Right behind the broken edge line (0.25 m wide) on the profile's edge line at 3.05 m: half a give-way line (0.5 m) beyond it.
+            AssertGiveWay(model, frame, suggestion, sigma, 3.05 + 0.125 + 0.25, radius == 0.0 ? 0.0 : 0.06);
             AssertBrokenEdgeLine(model, frame, suggestion, sigma * 3.05);
         }
 
@@ -707,6 +710,106 @@ namespace OmsiMapEditor.Tests
             Assert.IsFalse(suggestion.CutEdgeLine, "the profile has no edge line of its own");
             Assert.AreEqual(1, Lines(suggestion, OmsiMarkingStyle.GiveWayLine).Count);
             AssertBrokenEdgeLine(model, frame, suggestion, sigma * 2.25);
+        }
+
+        // ---- The give-way line right behind the edge line (review of 5cd619e, hand test E7/E8 at #926) ----
+
+        /// <summary>The farthest (or nearest) a line's strip reaches out from the main road, in t as seen on the mouth's side, its width beside its path.</summary>
+        private static double StripReach(OmsiRoadPieceModel model, IOmsiMarkingFrame frame, OmsiMarkingLine line, double sigma, bool farthest)
+        {
+            var path = OmsiJunctionMarkings.Path(frame, frame.ArmAnchors, line);
+            var half = OmsiMarkingStyleInfo.Of(line.Style).Width / 2.0;
+            var reach = farthest ? double.MinValue : double.MaxValue;
+            for (var index = 1; index < path.Count; index++)
+            {
+                var dx = path[index][0] - path[index - 1][0];
+                var dy = path[index][1] - path[index - 1][1];
+                var length = Math.Sqrt(dx * dx + dy * dy);
+                if (length < 1e-9)
+                    continue;
+                for (var step = 0; step <= 20; step++)
+                {
+                    var x = path[index - 1][0] + dx * step / 20.0;
+                    var y = path[index - 1][1] + dy * step / 20.0;
+                    foreach (var side in new[] { -1.0, 1.0 })
+                    {
+                        var t = sigma * TOf(model, x + dy / length * half * side, y - dx / length * half * side);
+                        reach = farthest ? Math.Max(reach, t) : Math.Min(reach, t);
+                    }
+                }
+            }
+            return reach;
+        }
+
+        /// <summary>How far the give-way line's near edge lies beyond the far edge of the broken edge line, or of the profile's edge line where it is kept.</summary>
+        private static double GapBehindEdgeLine(OmsiRoadPieceModel model, OmsiPieceMarkingSuggestion suggestion, OmsiRoadPieceSide side)
+        {
+            var frame = OmsiRoadPieceMarkingFrame.Of(model);
+            var sigma = side == OmsiRoadPieceSide.Right ? 1.0 : -1.0;
+            var giveWay = StripReach(model, frame, Lines(suggestion, OmsiMarkingStyle.GiveWayLine).Single(), sigma, false);
+            var broken = Lines(suggestion, OmsiMarkingStyle.BrokenEdgeLine);
+            double edgeLine;
+            if (broken.Count == 1)
+                edgeLine = StripReach(model, frame, broken[0], sigma, true);
+            else
+            {
+                var strips = OmsiRoadPieceMarkings.EdgeLineStrips(model.MainShown, model.MainLayers, side);
+                Assert.IsNotEmpty(strips, "without a broken edge line the profile's own edge line runs across the mouth");
+                edgeLine = strips.SelectMany(strip => model.MainShown.Strips[strip].Points).Max(point => sigma * point.X);
+            }
+            return giveWay - edgeLine;
+        }
+
+        private static IEnumerable<(OmsiRoadPieceSide side, double angle, double radius)> Mouths()
+        {
+            foreach (var side in new[] { OmsiRoadPieceSide.Right, OmsiRoadPieceSide.Left })
+                foreach (var angle in new[] { 45.0, 90.0, 135.0 })
+                    foreach (var radius in new[] { 0.0, 150.0, -150.0 })
+                        yield return (side, angle, radius);
+        }
+
+        [TestCase("verge")]
+        [TestCase("lined")]
+        [TestCase("lined, kept")]
+        [TestCase("plain")]
+        public void TheGiveWayLineLiesRightBehindTheEdgeLineAndNotOnIt(string profile)
+        {
+            foreach (var (side, angle, radius) in Mouths())
+            {
+                var where = profile + ", " + side + ", " + angle + "°, R " + radius;
+                var main = profile == "verge" ? (side == OmsiRoadPieceSide.Right ? VergeRight : VergeLeft) : profile == "plain" ? Street : LinedStreet;
+                var model = Build(main, profile == "verge" ? VergeSide : NarrowSide, Piece(10, 90, 40, side, angle), Spline(100, radius));
+                var options = new OmsiPieceMarkingOptions { CutEdgeLine = profile == "lined, kept" ? false : (bool?)null };
+                var suggestion = OmsiRoadPieceMarkings.Suggest(model, null, options);
+                Assert.AreEqual(profile == "lined, kept" ? 0 : 1, Lines(suggestion, OmsiMarkingStyle.BrokenEdgeLine).Count, where);
+                // To the millimetre: on a bend the give-way strip's corners turn a hair against the main road's course. Up to 0.11 m:
+                // the profile's kept edge line (0.12 m) ends 0.065 m before the broken line would, and on the inner side of a bend the
+                // chord bows out by its sagitta.
+                var gap = GapBehindEdgeLine(model, suggestion, side);
+                Assert.GreaterOrEqual(gap, -0.001, where + ": the give-way line does not lie on the edge line");
+                Assert.LessOrEqual(gap, 0.11, where + ": the give-way line starts right behind the edge line");
+            }
+        }
+
+        [Test]
+        public void A1WithACycleCrossingTheGiveWayLineStaysBehindItAndOffTheEdgeLine()
+        {
+            foreach (var (side, angle, radius) in Mouths())
+            {
+                var where = side + ", " + angle + "°, R " + radius;
+                var main = side == OmsiRoadPieceSide.Right ? CycleStreet : LeftCycleStreet;
+                var model = Build(main, NarrowSide, Piece(10, 90, 40, side, angle), Spline(100, radius));
+                var frame = OmsiRoadPieceMarkingFrame.Of(model);
+                var sigma = side == OmsiRoadPieceSide.Right ? 1.0 : -1.0;
+                var suggestion = OmsiRoadPieceMarkings.Suggest(model, null);
+                Assert.AreEqual(2, Lines(suggestion, OmsiMarkingStyle.CycleCrossing).Count, where);
+                Assert.Greater(GapBehindEdgeLine(model, suggestion, side), 1.0, where + ": the cycle crossing lies between them");
+                // The row keeps its clearance behind the crossing as before, 0.25 m beyond its outer edge.
+                var band = model.Layout.Shapes.Single(shape => shape.Part == OmsiRoadPieceShapePart.AcrossMouth && !shape.Raised && !shape.IsLine);
+                var outer = band.Points.Max(point => sigma * point.T);
+                foreach (var anchor in frame.ArmAnchors.Where(each => each.Arm == 2 && each.Row == 1))
+                    Assert.AreEqual(outer + OmsiRoadPieceMarkingFrame.CycleCrossingClearance, sigma * TOf(model, anchor.X, anchor.Y), Centimetre, where);
+            }
         }
 
         [Test]

@@ -360,6 +360,32 @@ namespace OmsiMapEditor.OMSI
             return found;
         }
 
+        /// <summary>
+        /// How far out, in t as seen on the mouth's side, the edge line across the mouth reaches: the broken edge line as Auto lays it
+        /// (<see cref="AddBrokenEdgeLine"/>), on the profile's outermost edge line or else on the carriageway's edge, and the profile's own
+        /// edge line strips (<see cref="EdgeLineStrips"/>), which run across the mouth where they are kept; the farthest of them. The
+        /// give-way row of a road piece lies just beyond it (<see cref="OmsiRoadPieceMarkingFrame"/>).
+        /// </summary>
+        internal static double EdgeMarkingOuter(OmsiSplineProfile mainShown, OmsiCrossSectionLayers mainLayers, double sigma)
+        {
+            if (mainShown == null)
+                throw new ArgumentNullException(nameof(mainShown));
+            var half = OmsiMarkingStyleInfo.Of(OmsiMarkingStyle.BrokenEdgeLine).Width / 2.0;
+            var strips = EdgeLineStrips(mainShown, mainLayers, sigma > 0.0 ? OmsiRoadPieceSide.Right : OmsiRoadPieceSide.Left);
+            if (strips.Count == 0)
+                return MouthEdge(mainShown, mainLayers, sigma) + half;
+            var outer = double.MinValue;
+            var line = double.MinValue;
+            foreach (var index in strips)
+            {
+                var strip = mainShown.Strips[index];
+                foreach (var point in strip.Points)
+                    outer = Math.Max(outer, sigma * point.X);
+                line = Math.Max(line, sigma * Middle(strip));
+            }
+            return Math.Max(outer, line + half);
+        }
+
         private static double Middle(OmsiProfileStrip strip)
         {
             double low = double.MaxValue, high = double.MinValue;

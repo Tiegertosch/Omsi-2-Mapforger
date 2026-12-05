@@ -204,36 +204,59 @@ namespace OmsiMapEditor.Tests
                     if (Math.Abs(places[index].Lateral - across) <= reach &&
                         (nearestPlace < 0 || Math.Abs(places[index].Lateral - across) < Math.Abs(places[nearestPlace].Lateral - across)))
                         nearestPlace = index;
-                // Since the hand test of E7/E8: off every place, onto an edge of the frame's own (a kerb round a corner, the asphalt's edge).
-                if (nearestPlace < 0 && frame.NearestEdge(x, y, reach, out var edgeX, out var edgeY, out _, out _) &&
-                    frame.Locate(edgeX, edgeY, out var edgeArm, out var edgeAlong, out var edgeAcross))
+                if (nearestPlace >= 0)
                 {
-                    arm = edgeArm;
-                    along = edgeAlong;
-                    across = edgeAcross;
-                    snap.SnappedTo = "edge";
+                    across = places[nearestPlace].Lateral;
+                    snap.SnappedTo = places[nearestPlace].Kind;
+                    snap.SnapPlace = OmsiMarkingPlace.KeyOf(places, nearestPlace);
+                    var row = NearestRowAsBefore(frame, arm, along, across, reach);
+                    along = row ?? Math.Round(along / OmsiJunctionMarkings.AlongStep, MidpointRounding.AwayFromZero) * OmsiJunctionMarkings.AlongStep;
                 }
                 else
                 {
-                    if (nearestPlace >= 0)
+                    // Since the review of 5cd619e: off every place, onto the nearest of an edge of the frame's own (a kerb round a corner,
+                    // the asphalt's edge), a row and a line, the edge, then the row, then the line of equally near ones.
+                    string kind = null;
+                    var best = double.MaxValue;
+                    int bestArm = arm;
+                    double bestAlong = along, bestAcross = across;
+                    if (frame.NearestEdge(x, y, reach, out var edgeX, out var edgeY, out _, out _) &&
+                        frame.Locate(edgeX, edgeY, out var edgeArm, out var edgeAlong, out var edgeAcross))
                     {
-                        across = places[nearestPlace].Lateral;
-                        snap.SnappedTo = places[nearestPlace].Kind;
-                        snap.SnapPlace = OmsiMarkingPlace.KeyOf(places, nearestPlace);
+                        kind = "edge";
+                        best = Math.Sqrt((edgeX - x) * (edgeX - x) + (edgeY - y) * (edgeY - y));
+                        bestArm = edgeArm;
+                        bestAlong = edgeAlong;
+                        bestAcross = edgeAcross;
                     }
-                    // Since the hand test of E7/E8 a row may slant (the give-way row along the main carriageway's edge): measured at
-                    // the place across as snapped, a row straight across its arm as before at its mean.
                     var row = NearestRowAsBefore(frame, arm, along, across, reach);
-                    if (row.HasValue)
+                    if (row.HasValue && Math.Abs(row.Value - along) < best)
                     {
-                        along = row.Value;
-                        if (nearestPlace < 0)
-                            snap.SnappedTo = "row";
+                        kind = "row";
+                        best = Math.Abs(row.Value - along);
+                        bestArm = arm;
+                        bestAlong = row.Value;
+                        bestAcross = across;
                     }
-                    else if (nearestPlace >= 0 || !OnMarkingAsBefore(frame, set, reference.Paths, x, y, reach, ref arm, ref along, ref across))
+                    int lineArm = arm;
+                    double lineAlong = along, lineAcross = across;
+                    if (OnMarkingAsBefore(frame, set, reference.Paths, x, y, reach, out var lineDistance, ref lineArm, ref lineAlong, ref lineAcross) &&
+                        lineDistance < best)
+                    {
+                        kind = "marking";
+                        bestArm = lineArm;
+                        bestAlong = lineAlong;
+                        bestAcross = lineAcross;
+                    }
+                    if (kind == null)
                         along = Math.Round(along / OmsiJunctionMarkings.AlongStep, MidpointRounding.AwayFromZero) * OmsiJunctionMarkings.AlongStep;
                     else
-                        snap.SnappedTo = "marking";
+                    {
+                        snap.SnappedTo = kind;
+                        arm = bestArm;
+                        along = bestAlong;
+                        across = bestAcross;
+                    }
                 }
             }
             if (!frame.Place(arm, along, across, out var placedX, out var placedY, out _))
@@ -306,9 +329,28 @@ namespace OmsiMapEditor.Tests
                 row.Add(new[] { anchorAcross, anchorAlong });
             }
             double? nearest = null;
-            foreach (var row in rows.Values)
+            foreach (var pair in rows)
             {
-                var rowAlong = OmsiJunctionMarkings.RowAlongAt(row, across);
+                var row = pair.Value;
+                // Since the review of 5cd619e only a road piece's give-way row (side arm, row 1) is taken as it slants, along the line
+                // through its anchors at the place across; every other row at its mean, as before rows could slant.
+                var rowAlong = row.Average(point => point[1]);
+                if (frame is OmsiRoadPieceMarkingFrame && arm == 2 && pair.Key == 1 && row.Max(point => point[1]) - row.Min(point => point[1]) > 1e-6)
+                {
+                    var ordered = row.OrderBy(point => point[0]).ToList();
+                    rowAlong = ordered[ordered.Count - 1][1];
+                    if (across <= ordered[0][0])
+                        rowAlong = ordered[0][1];
+                    else
+                        for (var index = 1; index < ordered.Count; index++)
+                            if (across <= ordered[index][0])
+                            {
+                                var width = ordered[index][0] - ordered[index - 1][0];
+                                var share = width < 1e-12 ? 0.0 : (across - ordered[index - 1][0]) / width;
+                                rowAlong = ordered[index - 1][1] + (ordered[index][1] - ordered[index - 1][1]) * share;
+                                break;
+                            }
+                }
                 if (Math.Abs(rowAlong - along) <= reach && (!nearest.HasValue || Math.Abs(rowAlong - along) < Math.Abs(nearest.Value - along)))
                     nearest = rowAlong;
             }
@@ -316,8 +358,9 @@ namespace OmsiMapEditor.Tests
         }
 
         private static bool OnMarkingAsBefore(IOmsiMarkingFrame frame, OmsiMarkingSet set, List<List<double[]>> paths, double x, double y,
-            double reach, ref int arm, ref double along, ref double across)
+            double reach, out double distanceFound, ref int arm, ref double along, ref double across)
         {
+            distanceFound = double.MaxValue;
             if (set == null || set.Lines.Count == 0)
                 return false;
             double[] foot = null;
@@ -349,6 +392,7 @@ namespace OmsiMapEditor.Tests
             arm = footArm;
             along = footAlong;
             across = footAcross;
+            distanceFound = Math.Sqrt(best);
             return true;
         }
 

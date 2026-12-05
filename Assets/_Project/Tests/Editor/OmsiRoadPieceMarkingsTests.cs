@@ -157,12 +157,16 @@ namespace OmsiMapEditor.Tests
                 Assert.GreaterOrEqual(sigma * t, 3.25 - Centimetre, anchor.Key + " lies on the main carriageway");
                 farthest = Math.Max(farthest, sigma * t);
             }
-            // The row lies as near the main road as it can: one of its anchors on the carriageway's edge.
-            Assert.AreEqual(3.25, sideAnchors.Where(each => each.Row == 1).Min(each =>
+            // The row lies as near the main road as it can: right behind the broken edge line (0.25 m wide) on the profile's edge line at
+            // 3.05 m, half a give-way line (0.5 m) beyond it (review of 5cd619e); on a bend up to a few centimetres further, so its
+            // straight chord keeps off the edge line.
+            var nearestRow = sideAnchors.Where(each => each.Row == 1).Min(each =>
             {
                 curve.ToCurve(each.X, each.Y, out _, out var t);
                 return sigma * t;
-            }), Centimetre);
+            });
+            Assert.AreEqual(3.05 + 0.125 + 0.25, nearestRow, radius == 0.0 ? Centimetre : 0.06);
+            Assert.GreaterOrEqual(nearestRow, 3.05 + 0.125 + 0.25 - 1e-6);
             var port = model.Connections[2];
             var portAnchor = sideAnchors.Single(each => each.Row == 0 && Math.Abs(each.Lateral) < 1e-9);
             Assert.AreEqual(port.X, portAnchor.X, Centimetre);
@@ -1033,16 +1037,35 @@ namespace OmsiMapEditor.Tests
             Assert.AreEqual("lineL0", onLine.SnapPlace);
             Assert.AreEqual(1, onLine.Arm);
             Assert.AreEqual(-3.05, onLine.Across, 1e-9);
-            // Near the cycle-free mouth's give-way row, which lies on the main carriageway's edge since the hand test of E7/E8: onto that
-            // edge, in metres without a place.
-            var stop = frame.ArmAnchors.Where(each => each.Arm == 2 && each.Row == 1).ToList();
-            frame.LocateOn(2, stop[0].X, stop[0].Y, out var stopAlong, out _);
+            // Near the cycle-free mouth's give-way row, which lies along the main carriageway's edge just behind its edge line: onto the
+            // row, nearer than the edge (review of 5cd619e). On the bend the row slants a little; the point lies on it between its anchors.
+            var stop = frame.ArmAnchors.Where(each => each.Arm == 2 && each.Row == 1).OrderBy(each => each.Lateral).ToList();
+            var stopAlongs = stop.Select(each =>
+            {
+                frame.LocateOn(2, each.X, each.Y, out var along, out _);
+                return along;
+            }).ToList();
+            var after = stop.FindIndex(each => each.Lateral > 1.3);
+            var stopAlong = stopAlongs[after - 1] + (stopAlongs[after] - stopAlongs[after - 1]) * (1.3 - stop[after - 1].Lateral) /
+                            (stop[after].Lateral - stop[after - 1].Lateral);
             frame.Place(2, stopAlong + 0.2, 1.3, out var nearStopX, out var nearStopY, out _);
-            var onEdge = OmsiJunctionMarkings.Snap(frame, set, nearStopX, nearStopY, false, tolerance);
+            var onStop = OmsiJunctionMarkings.Snap(frame, set, nearStopX, nearStopY, false, tolerance);
+            Assert.AreEqual(2, onStop.Arm);
+            Assert.AreEqual("row", onStop.SnappedTo);
+            Assert.IsNull(onStop.SnapPlace);
+            Assert.AreEqual(stopAlong, onStop.Along, 1e-9);
+            Assert.AreEqual(1.3, onStop.Across, 1e-9);
+            // Near the upstream corner's kerb line, off every place: onto the kerb line, in metres without a place.
+            var kerb = model.Layout.Corners.First(corner => corner.Upstream).Curve;
+            var middle = kerb[kerb.Count / 2];
+            var chordX = (kerb[0].X + kerb[kerb.Count - 1].X) / 2.0;
+            var chordY = (kerb[0].Y + kerb[kerb.Count - 1].Y) / 2.0;
+            var outward = Math.Sqrt((middle.X - chordX) * (middle.X - chordX) + (middle.Y - chordY) * (middle.Y - chordY));
+            var onEdge = OmsiJunctionMarkings.Snap(frame, set, middle.X + (middle.X - chordX) / outward * 0.2, middle.Y + (middle.Y - chordY) / outward * 0.2,
+                false, tolerance);
             Assert.AreEqual("edge", onEdge.SnappedTo);
             Assert.IsNull(onEdge.SnapPlace);
-            curve.ToCurve(onEdge.X, onEdge.Y, out _, out var edgeT);
-            Assert.AreEqual(3.25, edgeT, 1e-6);
+            Assert.IsTrue(frame.NearestEdge(onEdge.X, onEdge.Y, 1e-6, out _, out _, out _, out _), "on the kerb line");
             // Near the upstream corner's row on the main road, between the places across: onto the row.
             var cornerRow = AnchorAt(frame, 0, 1, 0.0);
             frame.LocateOn(0, cornerRow.X, cornerRow.Y, out var rowAlong, out _);
@@ -1064,7 +1087,7 @@ namespace OmsiMapEditor.Tests
             Assert.AreEqual(y, free.Y, 1e-9);
 
             // Stored, written, read and built: each point comes back where it snapped, to the millimetre, and its line starts there.
-            var snaps = new[] { onLine, onEdge, onRow, onAnchor, free };
+            var snaps = new[] { onLine, onStop, onEdge, onRow, onAnchor, free };
             var markings = new OmsiMarkingSet();
             for (var index = 0; index < snaps.Length; index++)
             {

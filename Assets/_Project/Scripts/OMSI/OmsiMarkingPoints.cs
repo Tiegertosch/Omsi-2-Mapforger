@@ -146,7 +146,7 @@ namespace OmsiMapEditor.OMSI
     {
         private readonly List<OmsiMarkingLine> lines;
         private readonly Dictionary<string, string> pointPlaces = new Dictionary<string, string>(StringComparer.Ordinal);
-        private readonly Dictionary<int, List<List<double[]>>> rows = new Dictionary<int, List<List<double[]>>>();
+        private readonly Dictionary<int, List<OmsiMarkingRow>> rows = new Dictionary<int, List<OmsiMarkingRow>>();
         private List<List<double[]>> linePaths;
 
         internal OmsiMarkingSnapTargets(IOmsiMarkingFrame frame, OmsiMarkingSet set, List<OmsiMarkingAnchor> anchors, List<OmsiMarkingAnchor> crossings)
@@ -195,7 +195,7 @@ namespace OmsiMapEditor.OMSI
         }
 
         /// <summary>The rows of anchors of an arm (<see cref="OmsiJunctionMarkings.Rows"/>), worked out on first use.</summary>
-        internal List<List<double[]>> Rows(int arm)
+        internal List<OmsiMarkingRow> Rows(int arm)
         {
             if (!rows.TryGetValue(arm, out var armRows))
             {
@@ -209,6 +209,76 @@ namespace OmsiMapEditor.OMSI
         internal List<List<double[]>> LinePaths()
         {
             return linePaths ?? (linePaths = OmsiJunctionMarkings.LinePaths(Frame, AnchorList, lines));
+        }
+    }
+
+    /// <summary>
+    /// A row of anchors across an arm, each anchor as its (across, along), ordered by across once when the row is made, so that
+    /// snapping a point being dragged onto it allocates nothing.
+    /// </summary>
+    internal sealed class OmsiMarkingRow
+    {
+        /// <summary>A row whose anchors differ by no more than this many metres along their arm runs straight across it.</summary>
+        private const double SlantTolerance = 1e-6;
+
+        private readonly double[][] points;
+        private readonly double mean;
+        private readonly bool slants;
+
+        /// <param name="points">The anchors' (across, along), in any order; not kept.</param>
+        /// <param name="followsSlant">Whether the row is taken as it slants; otherwise it lies at the mean of its anchors.</param>
+        internal OmsiMarkingRow(List<double[]> points, bool followsSlant)
+        {
+            if (points == null)
+                throw new ArgumentNullException(nameof(points));
+            if (points.Count == 0)
+                throw new ArgumentException("A row needs an anchor.", nameof(points));
+            // Sorted by across, stable (insertion), so anchors at the same across keep the frame's order.
+            var sorted = points.ToArray();
+            for (var index = 1; index < sorted.Length; index++)
+            {
+                var point = sorted[index];
+                var at = index;
+                for (; at > 0 && sorted[at - 1][0] > point[0]; at--)
+                    sorted[at] = sorted[at - 1];
+                sorted[at] = point;
+            }
+            this.points = sorted;
+            var least = double.MaxValue;
+            var most = double.MinValue;
+            var sum = 0.0;
+            // In the frame's order, so the mean is the same to the last bit as before the rows were sorted.
+            foreach (var point in points)
+            {
+                least = Math.Min(least, point[1]);
+                most = Math.Max(most, point[1]);
+                sum += point[1];
+            }
+            mean = sum / sorted.Length;
+            slants = followsSlant && most - least > SlantTolerance;
+        }
+
+        /// <summary>Whether the row is taken as it slants (not at the mean of its anchors).</summary>
+        internal bool Slants => slants;
+
+        /// <summary>
+        /// How far along the row lies at a place across its arm: the mean of its anchors, or for a row taken as it slants the line
+        /// through its anchors, held at its ends beyond them.
+        /// </summary>
+        internal double AlongAt(double across)
+        {
+            if (!slants)
+                return mean;
+            if (across <= points[0][0])
+                return points[0][1];
+            for (var index = 1; index < points.Length; index++)
+                if (across <= points[index][0])
+                {
+                    var width = points[index][0] - points[index - 1][0];
+                    var share = width < 1e-12 ? 0.0 : (across - points[index - 1][0]) / width;
+                    return points[index - 1][1] + (points[index][1] - points[index - 1][1]) * share;
+                }
+            return points[points.Length - 1][1];
         }
     }
 

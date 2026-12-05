@@ -359,7 +359,7 @@ namespace OmsiMapEditor.Tests
         [TestCase(45.0, OmsiRoadPieceSide.Left, -150.0)]
         [TestCase(135.0, OmsiRoadPieceSide.Left, 150.0)]
         [TestCase(90.0, OmsiRoadPieceSide.Right, 150.0)]
-        public void EachAnchorOfTheGiveWayRowLiesOnTheMainCarriagewaysEdge(double angle, OmsiRoadPieceSide side, double radius)
+        public void EachAnchorOfTheGiveWayRowLiesAlongTheMainCarriagewaysEdgeJustBehindItsEdgeLine(double angle, OmsiRoadPieceSide side, double radius)
         {
             var model = Build(Street, Side, angle, side, radius);
             var frame = FrameOf(model);
@@ -367,11 +367,17 @@ namespace OmsiMapEditor.Tests
             var row = frame.ArmAnchors.Where(anchor => anchor.Arm == 2 && anchor.Row == 1).OrderBy(anchor => anchor.Index).ToList();
             // As many anchors as places across the side arm, in their order, at their places.
             CollectionAssert.AreEqual(frame.Places(2).Select(place => place.Lateral), row.Select(anchor => anchor.Lateral));
+            // The broken edge line on the carriageway's edge at 3.25 m reaches 0.125 m beyond it; half a give-way line (0.25 m) further
+            // the row lies (review of 5cd619e), on a bend a little further still, so the straight give-way line does not dip onto it.
+            var clear = 3.25 + OmsiMarkingStyleInfo.Of(OmsiMarkingStyle.BrokenEdgeLine).Width / 2.0 + OmsiMarkingStyleInfo.Of(OmsiMarkingStyle.GiveWayLine).Width / 2.0;
+            var rowT = new List<double>();
             var alongs = new List<double>();
             foreach (var anchor in row)
             {
                 model.Layout.Frame.ToCurve(anchor.X, anchor.Y, out _, out var t);
-                Assert.AreEqual(3.25, sigma * t, Centimetre, anchor.Key + " lies on the main carriageway's edge");
+                rowT.Add(sigma * t);
+                Assert.AreEqual(clear, sigma * t, radius == 0.0 ? Centimetre : 0.06, anchor.Key + " lies along the main carriageway's edge");
+                Assert.GreaterOrEqual(sigma * t, clear - 1e-6, anchor.Key + " lies behind the edge line");
                 Assert.IsTrue(frame.LocateOn(2, anchor.X, anchor.Y, out var along, out var across));
                 Assert.AreEqual(anchor.Lateral, across, 1e-9, anchor.Key);
                 alongs.Add(along);
@@ -389,18 +395,166 @@ namespace OmsiMapEditor.Tests
             var dx = row.Last().X - row.First().X;
             var dy = row.Last().Y - row.First().Y;
             var length = Math.Sqrt(dx * dx + dy * dy);
+            Assert.AreEqual(0.0, rowT.Max() - rowT.Min(), 1e-6, "all on one line along the edge");
             foreach (var point in path)
             {
                 Assert.AreEqual(0.0, ((point[0] - row.First().X) * dy - (point[1] - row.First().Y) * dx) / length, 1e-6, "straight");
                 model.Layout.Frame.ToCurve(point[0], point[1], out _, out var t);
-                // On a bend the chord leaves the edge by at most its sagitta, a few centimetres.
-                Assert.AreEqual(3.25, sigma * t, radius == 0.0 ? Centimetre : 0.06, "along the edge");
+                // On a bend the chord leaves the line along the edge by at most its sagitta, a few centimetres, never in onto the edge line.
+                Assert.AreEqual(clear, sigma * t, radius == 0.0 ? Centimetre : 0.06, "along the edge");
+                Assert.GreaterOrEqual(sigma * t, clear - 1e-6, "behind the edge line");
+            }
+            for (var share = 0.0; share <= 1.0; share += 0.05)
+            {
+                model.Layout.Frame.ToCurve(row.First().X + dx * share, row.First().Y + dy * share, out _, out var t);
+                Assert.GreaterOrEqual(sigma * t, clear - 1e-6, "the chord stays behind the edge line at " + share);
             }
 
             // The suggestion lays its give-way line between anchors of this row.
             var suggested = OmsiRoadPieceMarkings.Suggest(model, null);
             Assert.IsTrue(suggested.Markings.Lines.Any(each => each.Style == OmsiMarkingStyle.GiveWayLine &&
                                                       row.Any(anchor => anchor.Key == each.From) && row.Any(anchor => anchor.Key == each.To)));
+        }
+
+        // ---- Snapping onto the nearest of edge, row and line (review of 5cd619e) ----
+
+        [TestCase(OmsiRoadPieceSide.Right, 107.0)]
+        [TestCase(OmsiRoadPieceSide.Left, 79.0)]
+        public void APointOnALineBeforeAKerbLineSnapsOntoTheLineNotTheKerb(OmsiRoadPieceSide side, double angle)
+        {
+            var model = Build(side == OmsiRoadPieceSide.Right ? VergeRight : VergeLeft, Side, angle, side);
+            var frame = FrameOf(model);
+            // A line 0.3 m before the upstream corner's kerb line, along it, between two free points 1.5 m either side of its middle.
+            var kerb = CurveOf(model.Layout.Corners.First(corner => corner.Upstream));
+            var middle = AtShare(kerb, 0.5, out var alongX, out var alongY);
+            var inward = TowardsCarriageway(kerb, middle, alongX, alongY);
+            var set = new OmsiMarkingSet();
+            foreach (var offset in new[] { -1.5, 1.5 })
+            {
+                var x = middle[0] + inward[0] * 0.3 + alongX * offset;
+                var y = middle[1] + inward[1] * 0.3 + alongY * offset;
+                Assert.IsTrue(frame.Locate(x, y, out var arm, out var along, out var across));
+                set.Points.Add(new OmsiMarkingPoint { Key = set.NextPointKey(), Arm = arm, Along = along, Across = across });
+            }
+            set.Lines.Add(new OmsiMarkingLine { From = set.Points[0].Key, To = set.Points[1].Key, Style = OmsiMarkingStyle.LaneLine });
+            var path = OmsiJunctionMarkings.Path(frame, OmsiJunctionMarkings.AllAnchors(frame, set), set.Lines[0]);
+
+            // On the line, and 0.1 m off it towards the kerb, which is then 0.2 m away: onto the line, at the foot of the perpendicular.
+            foreach (var off in new[] { 0.3, 0.2 })
+            {
+                var x = middle[0] + inward[0] * off;
+                var y = middle[1] + inward[1] * off;
+                Assert.IsTrue(frame.NearestEdge(x, y, Reach, out _, out _, out _, out _), "the kerb line lies within reach");
+                var snap = OmsiJunctionMarkings.Snap(frame, set, x, y, false, Reach);
+                Assert.IsTrue(snap.Valid, "at " + off);
+                Assert.AreEqual("marking", snap.SnappedTo, "at " + off);
+                Assert.AreEqual(0.0, DistanceToLine(path, snap.X, snap.Y), 1e-6, "at " + off + ": on the line");
+                // With targets, the same.
+                var withTargets = OmsiJunctionMarkings.Snap(OmsiJunctionMarkings.SnapTargets(frame, set), x, y, false, Reach);
+                Assert.AreEqual("marking", withTargets.SnappedTo);
+                Assert.AreEqual(snap.X, withTargets.X, 1e-12);
+                Assert.AreEqual(snap.Y, withTargets.Y, 1e-12);
+            }
+            // Nearer the kerb than the line, onto the kerb.
+            var nearKerb = OmsiJunctionMarkings.Snap(frame, set, middle[0] + inward[0] * 0.1, middle[1] + inward[1] * 0.1, false, Reach);
+            Assert.AreEqual("edge", nearKerb.SnappedTo);
+            Assert.AreEqual(0.0, DistanceToLine(kerb, nearKerb.X, nearKerb.Y), 1e-6);
+        }
+
+        [TestCase(OmsiRoadPieceSide.Right, 60.0)]
+        [TestCase(OmsiRoadPieceSide.Left, 120.0)]
+        public void OnlyTheGiveWayRowIsTakenAsItSlantsTheCycleCrossingsCornersAtTheirMean(OmsiRoadPieceSide side, double angle)
+        {
+            var model = Build(side == OmsiRoadPieceSide.Right ? CycleStreet : CycleStreetLeft, Side, angle, side);
+            var frame = FrameOf(model);
+            foreach (var arm in new[] { 0, 1 })
+            {
+                var corners = frame.ArmAnchors.Where(anchor => anchor.Arm == arm && anchor.Row == 2).ToList();
+                Assert.AreEqual(2, corners.Count, "arm " + arm + ": the cycle crossing's two corners");
+                var alongs = corners.Select(anchor =>
+                {
+                    frame.LocateOn(arm, anchor.X, anchor.Y, out var along, out _);
+                    return along;
+                }).ToList();
+                Assert.Greater(Math.Abs(alongs[1] - alongs[0]), 0.1, "arm " + arm + ": at an oblique mouth the corners lie apart along the arm");
+                var rows = OmsiJunctionMarkings.Rows(frame, arm);
+                Assert.AreEqual(3, rows.Count, "arm " + arm + ": rows 0, 1 and 2");
+                Assert.IsFalse(rows.Any(row => row.Slants), "arm " + arm + ": no row of a main arm is taken as it slants");
+                // Anywhere across, row 2 lies at the mean of its corners, as before the give-way row could slant.
+                var mean = alongs.Average();
+                foreach (var across in new[] { corners[0].Lateral, (corners[0].Lateral + corners[1].Lateral) / 2.0, corners[1].Lateral })
+                    Assert.AreEqual(mean, rows[2].AlongAt(across), 1e-9, "arm " + arm + " at " + across);
+
+                // The targets a dragged point snaps with hold the same row. (A click right beside the corners is located on the side
+                // arm, as they lie beyond the main carriageway's edge between the corners; the main arm's rows are what snapping looks at
+                // for a point located on the main arm.)
+                var targets = OmsiJunctionMarkings.SnapTargets(frame, null);
+                Assert.AreEqual(mean, targets.Rows(arm)[2].AlongAt((corners[0].Lateral + corners[1].Lateral) / 2.0), 1e-9);
+            }
+            var sideRows = OmsiJunctionMarkings.Rows(frame, 2);
+            Assert.IsTrue(sideRows[1].Slants, "the give-way row along the main carriageway's edge slants at an oblique mouth");
+            Assert.IsFalse(sideRows[0].Slants, "the port's row runs straight across");
+        }
+
+        // ---- The mouth's outline on a short arm ----
+
+        [TestCase(OmsiRoadPieceSide.Right, 60.0)]
+        [TestCase(OmsiRoadPieceSide.Left, 120.0)]
+        [TestCase(OmsiRoadPieceSide.Right, 90.0)]
+        public void OnAVeryShortArmTheMouthsOutlineDoesNotFoldOverItself(OmsiRoadPieceSide side, double angle)
+        {
+            var auto = Build(Street, Side, angle, side);
+            var definition = new OmsiRoadPieceDefinition { ProfilePath = MainPath, StartStation = 0, EndStation = 60 };
+            definition.Mouths.Add(new OmsiRoadPieceMouth { Station = 30, Side = side, AngleDegrees = angle, ProfilePath = SidePath, ArmLength = auto.Layout.Arm.Start });
+            definition.Mouths[0].Upstream.Radius = 8.0;
+            definition.Mouths[0].Downstream.Radius = 8.0;
+            var model = OmsiRoadPieceGenerator.Build(definition, Sli(Street), Sli(Side), Spline(80), null, "Test piece");
+            Assert.IsTrue(model.IsBuilt, string.Join(Environment.NewLine, model.Errors));
+            var frame = FrameOf(model);
+            var outline = frame.MouthOutline;
+            Assert.Greater(outline.Count, 8);
+
+            // The port lies no nearer than where either corner ends.
+            foreach (var corner in model.Layout.Corners)
+            {
+                var end = corner.Curve[corner.Curve.Count - 1];
+                frame.LocateOn(2, end.X, end.Y, out var endAlong, out _);
+                var portAlongs = outline.Select(point =>
+                {
+                    frame.LocateOn(2, point[0], point[1], out var along, out _);
+                    return along;
+                }).ToList();
+                Assert.GreaterOrEqual(portAlongs.Max(), endAlong - 1e-9, "the port reaches the corner's end");
+            }
+
+            // No two edges of the outline that do not share a corner cross.
+            var count = outline.Count;
+            for (var first = 0; first < count; first++)
+                for (var second = first + 2; second < count; second++)
+                {
+                    if (first == 0 && second == count - 1)
+                        continue;
+                    Assert.IsFalse(ProperlyCross(outline[first], outline[(first + 1) % count], outline[second], outline[(second + 1) % count]),
+                        "edges " + first + " and " + second + " cross");
+                }
+
+            // The middle of the mouth is on the carriageway, a point beyond the port is not.
+            frame.Place(2, model.Layout.Arm.Length / 2.0, 0.0, out var inX, out var inY, out _);
+            Assert.IsTrue(frame.OnCarriageway(inX, inY, Reach));
+            frame.Place(2, model.Layout.Arm.Length + 2.0, 0.0, out var outX, out var outY, out _);
+            Assert.IsFalse(frame.OnCarriageway(outX, outY, Reach));
+        }
+
+        /// <summary>Whether two segments cross at a point inside both (touching ends and overlaps along one line do not count).</summary>
+        private static bool ProperlyCross(double[] a, double[] b, double[] c, double[] d)
+        {
+            double Side(double[] p, double[] q, double[] r) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+            const double tiny = 1e-9;
+            var abc = Side(a, b, c);
+            var abd = Side(a, b, d);
+            var cda = Side(c, d, a);
+            var cdb = Side(c, d, b);
+            return (abc > tiny && abd < -tiny || abc < -tiny && abd > tiny) && (cda > tiny && cdb < -tiny || cda < -tiny && cdb > tiny);
         }
 
         [TestCase(OmsiRoadPieceSide.Right, 60.0)]

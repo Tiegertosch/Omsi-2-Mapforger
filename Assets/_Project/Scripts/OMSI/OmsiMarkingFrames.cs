@@ -648,6 +648,9 @@ namespace OmsiMapEditor.OMSI
 
         public IReadOnlyList<OmsiMarkingAnchor> ArmAnchors => anchors.AsReadOnly();
 
+        /// <summary>The outline of the mouth's carriageway round the corners (<see cref="MakeMouthOutline"/>); empty without both corners.</summary>
+        internal IReadOnlyList<double[]> MouthOutline => mouthOutline.AsReadOnly();
+
         /// <summary>
         /// How far the main carriageway reaches on the mouth's side, in t as seen on that side: the outer edge of the profile's centre
         /// layers, where the piece's mouth starts (verges, cycle paths and parking beside it are not the carriageway); null without any.
@@ -744,13 +747,27 @@ namespace OmsiMapEditor.OMSI
 
         // ---- Anchors ----
 
+        /// <summary>The side arm's row of give-way anchors along the main carriageway's edge (<see cref="MakeAnchors"/>).</summary>
+        internal const int GiveWayArm = 2, GiveWayRow = 1;
+
+        /// <summary>
+        /// Whether snapping takes a row of a frame as it slants (<see cref="OmsiMarkingRow"/>): only the give-way row of a road piece's
+        /// side arm, which lies along the main carriageway's edge; every other row, the corners of a cycle crossing too, lies at the mean
+        /// of its anchors as before (ADR 106, review of 5cd619e).
+        /// </summary>
+        internal static bool FollowsSlant(IOmsiMarkingFrame frame, int arm, int row)
+        {
+            return frame is OmsiRoadPieceMarkingFrame && arm == GiveWayArm && row == GiveWayRow;
+        }
+
         private void MakeAnchors()
         {
-            var clear = ClearLine();
+            var clear = layout.Crossing == null ? GiveWayClearLine() : ClearLine();
             stopAlong = StopAlong(clear);
-            // A give-way line lies along the main carriageway's edge (Wartelinie in line with the edge of the road with priority, RMS):
-            // each anchor of the side arm's row 1 where its place across meets the line it keeps clear of. Over a sidewalk crossing
-            // (Gehwegüberfahrt) the row stays straight across the arm at the farthest of them, as before (ADR 106, hand test E7/E8).
+            // A give-way line lies along the main carriageway's edge, right behind its edge line (Wartelinie behind the Breitstrich,
+            // RMS): each anchor of the side arm's row 1 where its place across meets the line it keeps clear of (GiveWayClearLine). Over a
+            // sidewalk crossing (Gehwegüberfahrt) the row stays straight across the arm at the farthest of them where they meet the
+            // carriageway's edge, as before (ADR 106, hand test E7/E8 and review of 5cd619e).
             var alongEdge = layout.Crossing == null;
             for (var arm = 0; arm < 3; arm++)
             {
@@ -845,6 +862,44 @@ namespace OmsiMapEditor.OMSI
         }
 
         /// <summary>
+        /// The line the give-way row lies on at a mouth without a sidewalk crossing, in t as seen on the mouth's side: half a give-way
+        /// line beyond the outer edge of the edge line across the mouth (<see cref="OmsiRoadPieceMarkings.EdgeMarkingOuter"/>), so the
+        /// give-way line starts right behind the broken edge line or the profile's own edge line and does not lie on it (Wartelinie
+        /// directly behind the Breitstrich, RMS). It holds without an edge line too, as the row cannot know which lines the user lays:
+        /// then the give-way line starts an eighth of a metre behind the carriageway's edge. On a bend it lies further out by as much as
+        /// the straight chord of the row would dip in towards the main road (<see cref="ChordDip"/>). With a cycle crossing, the
+        /// farther of that and <see cref="ClearLine"/>, its outer edge and <see cref="CycleCrossingClearance"/> beyond, as before.
+        /// </summary>
+        private double GiveWayClearLine()
+        {
+            var behindEdgeLine = OmsiRoadPieceMarkings.EdgeMarkingOuter(mainShown, mainLayers, sigma) +
+                                 OmsiMarkingStyleInfo.Of(OmsiMarkingStyle.GiveWayLine).Width / 2.0;
+            behindEdgeLine += ChordDip(behindEdgeLine);
+            return Math.Max(behindEdgeLine, ClearLine());
+        }
+
+        /// <summary>
+        /// How far the straight chord between the side arm's outermost places, where they meet the line at <paramref name="clear"/>,
+        /// dips in towards the main road at its middle: on a bend on its outer side, about its sagitta. A give-way line between any two
+        /// anchors of the row dips less. 0 where it bows away from the main road, or where a place does not meet that line.
+        /// </summary>
+        private double ChordDip(double clear)
+        {
+            if (sidePlaces.Count < 2)
+                return 0.0;
+            var first = sidePlaces[0].Key;
+            var last = sidePlaces[sidePlaces.Count - 1].Key;
+            var firstAlong = MeetsClearLine(first, clear);
+            var lastAlong = MeetsClearLine(last, clear);
+            if (!firstAlong.HasValue || !lastAlong.HasValue)
+                return 0.0;
+            Place(2, firstAlong.Value, first, out var firstX, out var firstY, out _);
+            Place(2, lastAlong.Value, last, out var lastX, out var lastY, out _);
+            frame.ToCurve((firstX + lastX) / 2.0, (firstY + lastY) / 2.0, out _, out var t);
+            return Math.Max(0.0, clear - sigma * t);
+        }
+
+        /// <summary>
         /// How far along the side arm a place across it meets the line a give-way line keeps clear of; never beyond the port. Null
         /// where it does not meet it within the arm's length either way.
         /// </summary>
@@ -933,10 +988,24 @@ namespace OmsiMapEditor.OMSI
             }
             foreach (var point in down.Curve)
                 mouthOutline.Add(new[] { point.X, point.Y });
-            foreach (var end in new[] { down.Curve[down.Curve.Count - 1], up.Curve[up.Curve.Count - 1] })
+            // Across the port, but never nearer than where the corners end: on a short arm the port may lie before a corner's end, and
+            // going back to it would fold the outline over itself.
+            var ends = new[] { down.Curve[down.Curve.Count - 1], up.Curve[up.Curve.Count - 1] };
+            var port = layout.Arm.Length;
+            var acrossEnds = new double[ends.Length];
+            for (var index = 0; index < ends.Length; index++)
             {
-                LocateOn(2, end.X, end.Y, out _, out var across);
-                Place(2, layout.Arm.Length, across, out var x, out var y, out _);
+                if (!LocateOn(2, ends[index].X, ends[index].Y, out var endAlong, out acrossEnds[index]))
+                {
+                    // Without the corners' ends on the side arm there is no outline; the arms' bands still take points.
+                    mouthOutline.Clear();
+                    return;
+                }
+                port = Math.Max(port, endAlong);
+            }
+            foreach (var across in acrossEnds)
+            {
+                Place(2, port, across, out var x, out var y, out _);
                 mouthOutline.Add(new[] { x, y });
             }
             for (var index = up.Curve.Count - 1; index >= 1; index--)
