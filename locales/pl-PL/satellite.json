@@ -110,6 +110,7 @@
   "satellite.load_tile.tooltip_none": "Najpierw wybierz tile na mapie",
   "satellite.heights_only": "Tylko wysokości ładunku",
   "satellite.heights_only.tooltip": "Wysokości terenu dla każdego tile, bez zdjęć",
+  "satellite.heights_tile.tooltip": "Wysokości terenu dla tile wybranego na mapie, bez zdjęć",
   "satellite.section.terrain": "Wysokości terenu",
   "satellite.auto": "Nowy tiles sam robi zdjęcia",
   "satellite.auto.tooltip": "tile dodany do mapy od razu otrzymuje obraz z powietrza, a także wysokość terenu, gdy zaznaczona jest opcja „Załaduj także wysokość terenu”",

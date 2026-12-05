@@ -110,6 +110,7 @@
   "satellite.load_tile.tooltip_none": "Select a tile in the map first",
   "satellite.heights_only": "Load heights only",
   "satellite.heights_only.tooltip": "Terrain heights for every tile, without pictures",
+  "satellite.heights_tile.tooltip": "Terrain heights for the tile selected in the map, without pictures",
   "satellite.section.terrain": "Terrain heights",
   "satellite.auto": "New tiles get pictures by themselves",
   "satellite.auto.tooltip": "A tile added to the map gets its picture from the air at once, and its terrain heights too when \"Also load terrain heights\" is ticked",

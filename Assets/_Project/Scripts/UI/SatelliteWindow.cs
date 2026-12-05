@@ -44,6 +44,7 @@ namespace OmsiMapEditor.UI
         private readonly Button loadAllButton;
         private readonly Button loadTileButton;
         private readonly Button heightsOnlyButton;
+        private readonly Button heightsTileButton;
         private readonly Label progressLabel = new Label();
         private readonly Button cancelButton;
         private readonly Toggle relativeToggle = new Toggle();
@@ -276,10 +277,11 @@ namespace OmsiMapEditor.UI
             loadAllButton.AddToClassList("dialog-primary");
             loadTileButton = Button("satellite.load_tile", () => LoadRequested?.Invoke(true, true, heightsToggle.value), "satellite.load_tile.tooltip");
             heightsOnlyButton = Button("satellite.heights_only", () => LoadRequested?.Invoke(false, false, true), "satellite.heights_only.tooltip");
+            heightsTileButton = Button("satellite.load_tile", () => LoadRequested?.Invoke(true, false, true), "satellite.heights_tile.tooltip");
             loadRow.Add(loadAllButton);
             loadRow.Add(loadTileButton);
             picturesTab.Add(loadRow);
-            // The heights button belongs to the terrain tab, at its top.
+            // The heights buttons belong to the terrain tab, at its top.
             Section(terrainTab, "satellite.section.terrain");
             var elevationRow = Row(terrainTab, "satellite.elevation_source");
             elevationSourceField.AddToClassList("new-map-dropdown");
@@ -287,7 +289,12 @@ namespace OmsiMapEditor.UI
             SetElevationSources(OmsiImagerySource.Elevation);
             elevationSourceField.RegisterValueChangedCallback(evt => ElevationSourceChanged?.Invoke(elevationSourceField.index <= 0 ? null : evt.newValue));
             elevationRow.Add(elevationSourceField);
-            terrainTab.Add(heightsOnlyButton);
+            var heightsRow = new VisualElement();
+            heightsRow.AddToClassList("satellite-row");
+            heightsRow.AddToClassList("satellite-wrap");
+            heightsRow.Add(heightsOnlyButton);
+            heightsRow.Add(heightsTileButton);
+            terrainTab.Add(heightsRow);
             LocBindings.Text(autoToggle, "satellite.auto");
             OptionControls.AsCheck(autoToggle);
             LocBindings.Tooltip(autoToggle, "satellite.auto.tooltip");
@@ -901,8 +908,10 @@ namespace OmsiMapEditor.UI
             loadAllButton.SetEnabled(placed && !busy);
             loadTileButton.SetEnabled(placed && !busy && tileChosen);
             heightsOnlyButton.SetEnabled(placed && !busy);
+            heightsTileButton.SetEnabled(placed && !busy && tileChosen);
             cancelButton.style.display = busy ? DisplayStyle.Flex : DisplayStyle.None;
             LocBindings.Tooltip(loadTileButton, tileChosen ? "satellite.load_tile.tooltip" : "satellite.load_tile.tooltip_none"); // i18n:keys
+            LocBindings.Tooltip(heightsTileButton, tileChosen ? "satellite.heights_tile.tooltip" : "satellite.load_tile.tooltip_none"); // i18n:keys
         }
 
         private void SetPlacing(bool on)

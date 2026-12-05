@@ -103,6 +103,7 @@
   "satellite.load_tile.tooltip_none": "Wähle zuerst eine Kachel in der Karte",
   "satellite.heights_only": "Nur Höhen laden",
   "satellite.heights_only.tooltip": "Geländehöhen für jede Kachel, ohne Bilder",
+  "satellite.heights_tile.tooltip": "Geländehöhen für die in der Karte gewählte Kachel, ohne Bilder",
   "satellite.section.terrain": "Geländehöhen",
   "satellite.auto": "Neue Kacheln bekommen selbst Bilder",
   "satellite.auto.tooltip": "Eine der Karte hinzugefügte Kachel bekommt sofort ihr Luftbild, und ihre Geländehöhen auch, wenn „Auch Geländehöhen laden“ angehakt ist",

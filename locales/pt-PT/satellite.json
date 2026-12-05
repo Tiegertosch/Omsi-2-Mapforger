@@ -110,6 +110,7 @@
   "satellite.load_tile.tooltip_none": "Selecione primeiro um tile no mapa",
   "satellite.heights_only": "Apenas alturas de carga",
   "satellite.heights_only.tooltip": "Alturas de terreno para cada tile, sem fotos",
+  "satellite.heights_tile.tooltip": "Alturas de terreno para o tile selecionado no mapa, sem fotos",
   "satellite.section.terrain": "Alturas do terreno",
   "satellite.auto": "Novos tiles tiram fotografias sozinhos",
   "satellite.auto.tooltip": "Um tile adicionado ao mapa obtém a sua imagem do ar de uma só vez, e as suas alturas de terreno também quando \"Carregar também alturas de terreno\" está marcado",

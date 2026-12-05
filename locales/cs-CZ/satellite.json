@@ -110,6 +110,7 @@
   "satellite.load_tile.tooltip_none": "Nejprve vyberte tile na mapě",
   "satellite.heights_only": "Pouze výšky nákladu",
   "satellite.heights_only.tooltip": "Výšky terénu pro každý tile, bez obrázků",
+  "satellite.heights_tile.tooltip": "Výšky terénu pro tile vybraný na mapě, bez obrázků",
   "satellite.section.terrain": "Výšky terénu",
   "satellite.auto": "Nové tiles získávají obrázky samy",
   "satellite.auto.tooltip": "tile přidaný na mapu okamžitě získá svůj obrázek ze vzduchu a také výšky terénu, když je zaškrtnuto „Také načíst výšky terénu“",
