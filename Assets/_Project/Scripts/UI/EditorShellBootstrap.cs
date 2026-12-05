@@ -205,6 +205,7 @@ namespace OmsiMapEditor.UI
 
         // A height map chosen for import, waiting for its settings.
         private OmsiGreyPicture pendingHeightMap;
+        private OmsiGeoDem pendingGeoDem;
 
         /// <summary>A held brush works this often, so the map can draw the ground between steps.</summary>
         private const double TerrainStepSeconds = 1.0 / 15.0;
@@ -6368,7 +6369,47 @@ namespace OmsiMapEditor.UI
             {
                 var bytes = File.ReadAllBytes(path);
                 OmsiHeightRange? fromPicture = null;
-                pendingHeightMap = OmsiTiff.IsTiff(bytes) ? OmsiTiff.Decode(bytes, out fromPicture) : OmsiPng.DecodeGrey(bytes);
+                pendingGeoDem = null;
+                if (OmsiGeoDem.IsAsciiGrid(bytes) || OmsiTiff.IsTiff(bytes))
+                {
+                    var prj = Path.ChangeExtension(path, ".prj");
+                    pendingGeoDem = OmsiGeoDem.Load(bytes, path, File.Exists(prj) ? File.ReadAllText(prj) : null);
+                    if (double.IsNaN(pendingGeoDem.Lowest) || double.IsInfinity(pendingGeoDem.Lowest) ||
+                        double.IsNaN(pendingGeoDem.Highest) || double.IsInfinity(pendingGeoDem.Highest))
+                        throw new InvalidDataException("The elevation file contains no valid height samples.");
+                    if (OmsiTiff.IsTiff(bytes))
+                    {
+                        if (pendingGeoDem.IsRealHeights)
+                        {
+                            var scaleLow = pendingGeoDem.Lowest;
+                            var scaleHigh = Math.Max(pendingGeoDem.Highest, scaleLow + 0.01);
+                            var values = new float[pendingGeoDem.Metres.Length];
+                            var span = scaleHigh - scaleLow;
+                            for (var index = 0; index < values.Length; index++)
+                            {
+                                var sample = pendingGeoDem.Metres[index];
+                                values[index] = float.IsNaN(sample) ? 0f : (float)Math.Max(0.0, Math.Min(1.0, (sample - scaleLow) / span));
+                            }
+                            pendingHeightMap = new OmsiGreyPicture(pendingGeoDem.Width, pendingGeoDem.Height, values, false);
+                            fromPicture = new OmsiHeightRange { Lowest = scaleLow, Highest = scaleHigh };
+                        }
+                        else
+                        {
+                            pendingHeightMap = OmsiTiff.Decode(bytes, out fromPicture);
+                        }
+                    }
+                    else
+                    {
+                        var values = new float[pendingGeoDem.Metres.Length];
+                        var span = pendingGeoDem.Highest - pendingGeoDem.Lowest;
+                        for (var index = 0; index < values.Length; index++)
+                            values[index] = float.IsNaN(pendingGeoDem.Metres[index]) || span == 0 ? 0f : (float)((pendingGeoDem.Metres[index] - pendingGeoDem.Lowest) / span);
+                        pendingHeightMap = new OmsiGreyPicture(pendingGeoDem.Width, pendingGeoDem.Height, values, false);
+                        fromPicture = new OmsiHeightRange { Lowest = pendingGeoDem.Lowest, Highest = pendingGeoDem.Highest };
+                    }
+                }
+                else
+                    pendingHeightMap = OmsiPng.DecodeGrey(bytes);
                 var note = Path.ChangeExtension(path, ".txt");
                 // The heights in the .txt beside it, as openMapper writes them; else a TIFF's own heights in metres; else 0 to 100 m.
                 var range = (File.Exists(note) ? OmsiHeightMap.ReadRange(File.ReadAllText(note)) : null) ?? fromPicture ?? new OmsiHeightRange { Lowest = 0, Highest = 100 };
@@ -6380,7 +6421,13 @@ namespace OmsiMapEditor.UI
                     info = Loc.T("heightmap.info", ("width", pendingHeightMap.Width), ("height", pendingHeightMap.Height), ("meterWidth", width), ("meterHeight", height),
                         ("pixel", width / Math.Max(1, pendingHeightMap.Width - 1)));
                 }
-                terrainOptions.ShowImport(Path.GetFileName(path), info, range, pendingHeightMap.Coarse);
+                var detected = pendingGeoDem?.Crs;
+                if (!detected.HasValue && pendingGeoDem != null && pendingGeoDem.OriginX >= 800000 && pendingGeoDem.OriginX <= 870000 &&
+                    pendingGeoDem.OriginY >= 800000 && pendingGeoDem.OriginY <= 870000 && OmsiCrs.TryFromEpsg(2326, out var hk1980))
+                    detected = hk1980;
+                terrainOptions.ShowImport(Path.GetFileName(path), info, range, pendingHeightMap.Coarse,
+                    pendingGeoDem != null && pendingGeoDem.HasGeoTransform && Georeference() != null, detected,
+                    detected?.DefaultVerticalOffsetMetres ?? 0);
                 SetStatusT("heightmap.status.choose", ("file", Path.GetFileName(path)));
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException ||
@@ -6388,6 +6435,8 @@ namespace OmsiMapEditor.UI
             {
                 Debug.LogException(exception);
                 pendingHeightMap = null;
+                pendingGeoDem = null;
+                terrainOptions.HideImport();
                 SetStatusT("pictures.unreadable", ("reason", exception.Message));
             }
         }
@@ -6397,18 +6446,44 @@ namespace OmsiMapEditor.UI
         {
             if (pendingHeightMap == null || terrainOptions == null || !CanEdit)
                 return;
-            var range = terrainOptions.ImportRange;
-            if (!range.HasValue)
-            {
-                SetStatusT("heightmap.status.numbers");
-                return;
-            }
-            var picture = new OmsiGreyPicture(pendingHeightMap.Width, pendingHeightMap.Height, (float[])pendingHeightMap.Values.Clone(), pendingHeightMap.Coarse);
-            picture.Smooth(terrainOptions.ImportSmoothing);
             OmsiTerrainChange change;
             try
             {
-                change = session.ImportHeightMap(currentSummary, picture, range.Value, terrainOptions.ImportAdds);
+                if (pendingGeoDem != null && terrainOptions.UseCoordinates)
+                {
+                    var geo = Georeference();
+                    if (geo == null || !terrainOptions.VerticalOffset.HasValue)
+                    {
+                        SetStatusT("heightmap.status.numbers");
+                        return;
+                    }
+                    change = session.ImportGeoreferencedDem(currentSummary, geo, pendingGeoDem, terrainOptions.ChosenCrs,
+                        terrainOptions.VerticalOffset.Value, geoSettings?.Heights.Relative ?? false, geoSettings?.Heights.Base,
+                        terrainOptions.ImportSmoothing * 5.0, terrainOptions.ImportAdds, out var sampledVertices, out var measuredBase);
+                    if (sampledVertices == 0)
+                    {
+                        SetStatusT("terrain.import.no_overlap");
+                        return;
+                    }
+                    if (measuredBase.HasValue && geoSettings != null && geoSettings.Heights.Relative)
+                    {
+                        geoSettings.Heights.Base = measuredBase;
+                        SaveGeo();
+                        ShowGeo();
+                    }
+                }
+                else
+                {
+                    var range = terrainOptions.ImportRange;
+                    if (!range.HasValue)
+                    {
+                        SetStatusT("heightmap.status.numbers");
+                        return;
+                    }
+                    var picture = new OmsiGreyPicture(pendingHeightMap.Width, pendingHeightMap.Height, (float[])pendingHeightMap.Values.Clone(), pendingHeightMap.Coarse);
+                    picture.Smooth(terrainOptions.ImportSmoothing);
+                    change = session.ImportHeightMap(currentSummary, picture, range.Value, terrainOptions.ImportAdds);
+                }
             }
             catch (Exception exception) when (exception is InvalidOperationException || exception is IOException || exception is InvalidDataException)
             {
@@ -6417,6 +6492,7 @@ namespace OmsiMapEditor.UI
                 return;
             }
             pendingHeightMap = null;
+            pendingGeoDem = null;
             terrainOptions.HideImport();
             if (change == null)
             {

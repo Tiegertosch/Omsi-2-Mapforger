@@ -4,7 +4,7 @@
   "filedialog.project": "Projet MapWorks (*.omproj)",
   "filedialog.png": "Image PNG (*.png)",
   "filedialog.text": "Fichiers texte (*.txt)",
-  "filedialog.heightmaps": "Cartes de hauteur (*.png, *.tif, *.tiff)",
+  "filedialog.heightmaps": "Cartes de hauteur et MNT ASCII (*.png, *.tif, *.tiff, *.asc)",
   "filedialog.pictures": "Images (*.jpg, *.jpeg, *.png, *.bmp, *.tga)",
   "filedialog.groundtextures": "Textures de sol (*.bmp, *.tga, *.dds)",
   "filedialog.open_config": "Ouvrir une configuration de carte OMSI",

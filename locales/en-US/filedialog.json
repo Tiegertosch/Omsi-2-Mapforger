@@ -4,7 +4,7 @@
   "filedialog.project": "MapWorks project (*.omproj)",
   "filedialog.png": "PNG picture (*.png)",
   "filedialog.text": "Text files (*.txt)",
-  "filedialog.heightmaps": "Height maps (*.png, *.tif, *.tiff)",
+  "filedialog.heightmaps": "Height maps and ASCII DEM (*.png, *.tif, *.tiff, *.asc)",
   "filedialog.pictures": "Pictures (*.jpg, *.jpeg, *.png, *.bmp, *.tga)",
   "filedialog.groundtextures": "Ground textures (*.bmp, *.tga, *.dds)",
   "filedialog.open_config": "Open an OMSI map configuration",

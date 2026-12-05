@@ -14,7 +14,7 @@ namespace OmsiMapEditor.UI
         public const string ProjectExtension = "omproj";
         public static string PngFilter => Loc.T("filedialog.png") + "\0*.png\0" + Loc.T("filedialog.all") + "\0*.*\0";
         public static string DirectXFilter => Loc.T("filedialog.directx") + "\0*.x\0" + Loc.T("filedialog.all") + "\0*.*\0";
-        public static string HeightMapFilter => Loc.T("filedialog.heightmaps") + "\0*.png;*.tif;*.tiff\0" + Loc.T("filedialog.all") + "\0*.*\0";
+        public static string HeightMapFilter => Loc.T("filedialog.heightmaps") + "\0*.png;*.tif;*.tiff;*.asc\0" + Loc.T("filedialog.all") + "\0*.*\0";
         public static string GroundTextureFilter => Loc.T("filedialog.groundtextures") + "\0*.bmp;*.tga;*.dds\0";
         public static string PictureFilter => Loc.T("filedialog.pictures") + "\0*.jpg;*.jpeg;*.png;*.bmp;*.tga\0" + Loc.T("filedialog.all") + "\0*.*\0";
         public static string TextFilter => Loc.T("filedialog.text") + "\0*.txt\0" + Loc.T("filedialog.all") + "\0*.*\0";

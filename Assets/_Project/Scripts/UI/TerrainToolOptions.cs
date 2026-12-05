@@ -55,6 +55,12 @@ namespace OmsiMapEditor.UI
         private readonly Button replaceButton;
         private readonly Button addButton;
         private readonly Label coarseLabel;
+        private readonly VisualElement georefBox = new VisualElement();
+        private readonly VisualElement coordinateFields = new VisualElement();
+        private readonly Toggle georefToggle = new Toggle();
+        private readonly DropdownField crsField = new DropdownField();
+        private readonly TextField verticalOffsetField = new TextField();
+        private readonly List<OmsiCrsSpec> coordinateSystems = new List<OmsiCrsSpec>();
 
         public TerrainToolOptions()
         {
@@ -149,6 +155,20 @@ namespace OmsiMapEditor.UI
             importInfo = new Label();
             importInfo.AddToClassList("panel-info");
             importBox.Add(importInfo);
+            importBox.Add(georefBox);
+            LocBindings.Text(georefToggle, "terrain.import.georef");
+            LocBindings.Tooltip(georefToggle, "terrain.import.georef.tooltip");
+            OptionControls.AsCheck(georefToggle);
+            georefBox.Add(georefToggle);
+            georefBox.Add(coordinateFields);
+            crsField.AddToClassList("new-map-dropdown");
+            LocBindings.Tooltip(crsField, "terrain.import.crs.tooltip");
+            Row(coordinateFields, "terrain.import.crs", out _).Add(crsField);
+            verticalOffsetField.AddToClassList("picker-field");
+            LocBindings.Tooltip(verticalOffsetField, "terrain.import.vertical_offset.tooltip");
+            Row(coordinateFields, "terrain.import.vertical_offset", out _).Add(verticalOffsetField);
+            georefToggle.RegisterValueChangedCallback(_ => UpdateCoordinateFields());
+            crsField.RegisterValueChangedCallback(_ => verticalOffsetField.SetValueWithoutNotify(ChosenCrs.DefaultVerticalOffsetMetres.ToString("0.##", CultureInfo.InvariantCulture)));
             var lowestRow = Row(importBox, string.Empty, out lowestLabel);
             lowestField = new TextField();
             LocBindings.Tooltip(lowestField, "terrain.black.tooltip");
@@ -256,6 +276,10 @@ namespace OmsiMapEditor.UI
         public bool ImportAdds { get; private set; }
 
         public int ImportSmoothing => smoothingSlider.value;
+        public bool UseCoordinates => georefToggle.value;
+        public OmsiCrsSpec ChosenCrs => coordinateSystems[Math.Max(0, crsField.index)];
+        public double? VerticalOffset => double.TryParse(verticalOffsetField.value.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var value) &&
+            !double.IsNaN(value) && !double.IsInfinity(value) ? value : (double?)null;
 
         /// <summary>The heights black and white stand for, or null while one of them is no number.</summary>
         public OmsiHeightRange? ImportRange
@@ -263,15 +287,41 @@ namespace OmsiMapEditor.UI
             get
             {
                 if (double.TryParse(lowestField.value.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var lowest) &&
-                    double.TryParse(highestField.value.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var highest))
+                    double.TryParse(highestField.value.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var highest) &&
+                    !double.IsNaN(lowest) && !double.IsInfinity(lowest) && !double.IsNaN(highest) && !double.IsInfinity(highest))
                     return new OmsiHeightRange { Lowest = lowest, Highest = highest };
                 return null;
             }
         }
 
         /// <summary>Shows a picture about to be laid on the map: its name, how it fits, and the settings to choose.</summary>
-        public void ShowImport(string fileName, string info, OmsiHeightRange range, bool coarse)
+        public void ShowImport(string fileName, string info, OmsiHeightRange range, bool coarse, bool canPlaceByCoordinates = false, OmsiCrsSpec? detectedCrs = null, double defaultVerticalOffset = 0)
         {
+            coordinateSystems.Clear();
+            var names = new List<string>();
+            foreach (var epsg in new[] { 2326, 4326, 3857, 32650, 32632, 32633 })
+                if (OmsiCrs.TryFromEpsg(epsg, out var crs))
+                {
+                    coordinateSystems.Add(crs);
+                    names.Add(CrsName(crs));
+                }
+            var chosen = coordinateSystems.FindIndex(crs => crs.EpsgCode == 4326);
+            if (detectedCrs.HasValue)
+            {
+                chosen = coordinateSystems.FindIndex(crs => crs.EpsgCode == detectedCrs.Value.EpsgCode);
+                if (chosen < 0)
+                {
+                    chosen = coordinateSystems.Count;
+                    coordinateSystems.Add(detectedCrs.Value);
+                    names.Add(CrsName(detectedCrs.Value));
+                }
+            }
+            crsField.choices = names;
+            crsField.SetValueWithoutNotify(names[chosen]);
+            verticalOffsetField.SetValueWithoutNotify(defaultVerticalOffset.ToString("0.##", CultureInfo.InvariantCulture));
+            georefToggle.SetValueWithoutNotify(canPlaceByCoordinates);
+            georefBox.style.display = canPlaceByCoordinates ? DisplayStyle.Flex : DisplayStyle.None;
+            UpdateCoordinateFields();
             importName.text = fileName;
             importInfo.text = info;
             lowestField.SetValueWithoutNotify(range.Lowest.ToString("0.##", CultureInfo.InvariantCulture));
@@ -301,6 +351,20 @@ namespace OmsiMapEditor.UI
             SetAdd(add);
             if (smoothing.HasValue)
                 smoothingSlider.value = Math.Max(0, Math.Min(6, smoothing.Value));
+        }
+
+        private static string CrsName(OmsiCrsSpec crs)
+        {
+            var name = crs.Kind == OmsiCrsKind.Hk1980 ? "HK1980" : crs.Kind == OmsiCrsKind.Wgs84 ? "WGS84" :
+                crs.Kind == OmsiCrsKind.WebMercator ? "Web Mercator" : "UTM " + crs.UtmZone + (crs.Kind == OmsiCrsKind.UtmSouth ? "S" : "N");
+            return name + " (EPSG:" + crs.EpsgCode + ")";
+        }
+
+        private void UpdateCoordinateFields()
+        {
+            coordinateFields.style.display = UseCoordinates ? DisplayStyle.Flex : DisplayStyle.None;
+            lowestField.parent.style.display = UseCoordinates ? DisplayStyle.None : DisplayStyle.Flex;
+            highestField.parent.style.display = UseCoordinates ? DisplayStyle.None : DisplayStyle.Flex;
         }
 
         private void SetAdd(bool add)

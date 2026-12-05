@@ -31,7 +31,7 @@
   "terrain.export": "Export...",
   "terrain.export.tooltip": "Writes the ground of all tiles as a 16-bit grey PNG, a pixel per terrain point, with its lowest and highest height in a .txt beside it",
   "terrain.import": "Import...",
-  "terrain.import.tooltip": "Lays a grey picture (PNG of 8 or 16 bits, or TIFF; a TIFF of real heights brings its metres) over all tiles, stretched to the map's outer edges",
+  "terrain.import.tooltip": "Imports PNG, TIFF or ASCII DEM (.asc); georeferenced DEMs can be placed by coordinates, or stretched over all tiles",
   "terrain.black.tooltip": "The height black stands for",
   "terrain.white.tooltip": "The height white stands for",
   "terrain.smoothing.tooltip": "Passes of averaging each pixel with its neighbours, which hides the steps of an 8-bit picture",
@@ -47,5 +47,12 @@
   "terrain.black_adds": "Black adds (m)",
   "terrain.black_is": "Black is (m)",
   "terrain.white_adds": "White adds (m)",
-  "terrain.white_is": "White is (m)"
+  "terrain.white_is": "White is (m)",
+  "terrain.import.georef": "Place by map coordinates",
+  "terrain.import.georef.tooltip": "Samples the DEM at each tile’s geographic position instead of stretching it over the map",
+  "terrain.import.crs": "Coordinate system",
+  "terrain.import.crs.tooltip": "Projection of the DEM file (detected from GeoTIFF tags or a .prj sidecar when present)",
+  "terrain.import.vertical_offset": "Vertical offset (m)",
+  "terrain.import.vertical_offset.tooltip": "Added to every DEM height (e.g. -1.30 m to convert Hong Kong Principal Datum to Mean Sea Level)",
+  "terrain.import.no_overlap": "The DEM does not overlap this map’s coordinates."
 }
