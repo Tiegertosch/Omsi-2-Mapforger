@@ -795,6 +795,10 @@ namespace OmsiMapEditor.UI
             groundRenderer = new GameObject("Map Ground").AddComponent<MapGroundRenderer>();
             groundRenderer.Loaded += report =>
             {
+                if (orbitTerrainTarget.HasValue && mapCanvas != null && mapCanvas.ThreeDimensional &&
+                    new Vector3(mapCanvas.OrbitTarget.x, mapCanvas.OrbitHeight, mapCanvas.OrbitTarget.y) == orbitTerrainTarget.Value)
+                    mapCanvas.MoveOrbitTarget(Vector3.up * (groundRenderer.HeightAt(mapCanvas.OrbitTarget) - mapCanvas.OrbitHeight));
+                orbitTerrainTarget = null;
                 ReportLoaded(report);
                 mapCanvas?.SetSplineLineKinds(groundRenderer.SplineLineKinds);
                 session?.WarmUpReferenceIndex();
@@ -887,6 +891,7 @@ namespace OmsiMapEditor.UI
                     ReloadAfterPendingRollBack();
                     PollRoadPortsWarmup();
                 }
+                TickOrbitMovement();
                 using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ShellInspectorFollow))
                     FollowInspectorWithCamera();
                 if (groundRenderer == null || mapCanvas == null || rootElement == null)
@@ -920,7 +925,7 @@ namespace OmsiMapEditor.UI
                     if (mapCanvas.ThreeDimensional)
                     {
                         var target = mapCanvas.OrbitTarget;
-                        groundRenderer.SetOrbitView(screenRect, new Vector3(target.x, groundRenderer.HeightAt(target), target.y), mapCanvas.OrbitYaw,
+                        groundRenderer.SetOrbitView(screenRect, new Vector3(target.x, mapCanvas.OrbitHeight, target.y), mapCanvas.OrbitYaw,
                             mapCanvas.OrbitPitch, mapCanvas.OrbitDistance);
                         // Selection boxes and rings follow models that load, previews and undo, which arrive after the view drew.
                         if (selection.Count > 0)
@@ -936,6 +941,38 @@ namespace OmsiMapEditor.UI
                 using (PerformanceProfiler.Active.Scope(ProfilerScopeId.ShellVisibilitySync))
                     SyncRendererVisibilityWindows();
             }
+        }
+
+        // A newly opened map initializes its orbit height once terrain arrives, unless the camera moved meanwhile.
+        private Vector3? orbitTerrainTarget;
+
+        private void TickOrbitMovement()
+        {
+            if (mapCanvas == null || !mapCanvas.ThreeDimensional || !mapCanvas.HasView || RoadBuilderShown ||
+                InTextInput(rootElement?.focusController?.focusedElement as VisualElement) || AnyModalDialogShown() ||
+                Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl) ||
+                Input.GetKey(KeyCode.LeftCommand) || Input.GetKey(KeyCode.RightCommand) ||
+                Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt))
+                return;
+
+            var forward = Quaternion.Euler(mapCanvas.OrbitPitch, mapCanvas.OrbitYaw, 0f) * Vector3.forward;
+            var right = Quaternion.Euler(0f, mapCanvas.OrbitYaw, 0f) * Vector3.right;
+            var direction = Vector3.zero;
+            if (Input.GetKey(KeyCode.W))
+                direction += forward;
+            if (Input.GetKey(KeyCode.S))
+                direction -= forward;
+            if (Input.GetKey(KeyCode.D))
+                direction += right;
+            if (Input.GetKey(KeyCode.A))
+                direction -= right;
+            if (direction.sqrMagnitude == 0f)
+                return;
+
+            var speed = Mathf.Max(mapCanvas.OrbitDistance * 0.6f, 15f);
+            if (Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift))
+                speed *= 2.5f;
+            mapCanvas.MoveOrbitTarget(direction.normalized * speed * Time.unscaledDeltaTime);
         }
 
         /// <summary>Switches between editing the map from above and looking at it in 3D.</summary>
@@ -956,6 +993,8 @@ namespace OmsiMapEditor.UI
                 if (texturesHiddenAbove)
                     SetTextures(true);
                 mapCanvas.EnterOrbitView();
+                if (groundRenderer.IsLoading)
+                    orbitTerrainTarget = new Vector3(mapCanvas.OrbitTarget.x, mapCanvas.OrbitHeight, mapCanvas.OrbitTarget.y);
             }
             groundToggleButton?.SetEnabled(!mapCanvas.ThreeDimensional);
             routesToggleButton?.SetEnabled(routes != null && !mapCanvas.ThreeDimensional);
@@ -2527,6 +2566,9 @@ namespace OmsiMapEditor.UI
                     activeTool = EditorTool.Drag;
                 mapCanvas.Tool = activeTool;
                 mapCanvas.SetMap(summary, keepView);
+                orbitTerrainTarget = !keepView && mapCanvas.ThreeDimensional
+                    ? new Vector3(mapCanvas.OrbitTarget.x, mapCanvas.OrbitHeight, mapCanvas.OrbitTarget.y)
+                    : (Vector3?)null;
                 mapCanvas.SetSelection(selectedTile, selection);
                 mapCanvas.TexturedView = groundRenderer != null && groundRenderer.GroundVisible;
                 var installationRoot = OmsiObjectOutlineCatalog.InstallationRootOfMap(summary.RootPath);
@@ -7171,6 +7213,14 @@ namespace OmsiMapEditor.UI
             if (RoadBuilderShown && focused != null && roadBuilder.HasFocusInside() && RoadTypeWindowRules.SwallowsShortcut(evt.keyCode))
             {
                 roadBuilder.HandleKey(evt);
+                return;
+            }
+
+            if (mapCanvas != null && mapCanvas.ThreeDimensional && !RoadBuilderShown &&
+                !(evt.ctrlKey || evt.commandKey || evt.altKey) &&
+                (evt.keyCode == KeyCode.W || evt.keyCode == KeyCode.A || evt.keyCode == KeyCode.S || evt.keyCode == KeyCode.D))
+            {
+                evt.StopPropagation();
                 return;
             }
 

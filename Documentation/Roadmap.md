@@ -140,6 +140,7 @@ Grundorf wurde als erste Beispielkarte untersucht. Ein schreibgeschützter Impor
 
 - [x] Versioniertes Projektformat anlegen und externe OMSI-Karte aus einer gespeicherten Projektdatei wieder öffnen
 - [x] Kartenkacheln und Koordinatenverwaltung: Kachelkante 300 m oder gemessen bei `[worldcoordinates]` (ADR 007, 019), Zeichnen relativ zur untersten Kachelecke, Objekte über Kachelgrenzen übernehmen (ADR 012), Kacheln hinzufügen und löschen (ADR 031)
+- [x] Freier 3D-Kameraflug mit WASD, Shift-Beschleunigung, Blick nach oben und unbegrenzter Höhe ohne Geländekollision; W/A-Werkzeugkürzel bleiben in der Draufsicht erhalten
 - [x] 3D-Viewport und navigierbare Weltansicht ergänzen: Gelände aus den Höhen je Kachel, perspektivische Kamera mit Drehen, Verschieben und Zoomen (ADR 013)
 - [x] In der 3D-Ansicht Objekte wählen, über das Gelände verschieben und an drei Ringen drehen: grün Heading, rot Pitch, blau Bank (ADR 014)
 - [x] Pitch und Bank von Objekten lesen, zeichnen, im Inspector bearbeiten und rückgängig machen; Objekte mit `[splinehelper]` bleiben ungekippt (ADR 014)

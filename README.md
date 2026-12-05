@@ -45,6 +45,8 @@ Paint the ground textures of a map with the terrain brush: choose one of the map
 
 ## Current status
 
+- **3D camera flight:** Use **WASD** to fly forward/back along the camera direction and strafe horizontally; hold **Shift** for 2.5× speed. The camera can look upward and pass freely through terrain at any height. Text fields, modal dialogs, the road builder and Ctrl/Cmd/Alt combinations pause flight. W and A keep their tool shortcuts in the top-down view.
+
 - **Performance:** Multi-spline deletion refreshes the views once per batch. During map loading, eligible PNG/JPEG object textures are decoded by the existing background workers; Unity still uploads and compresses textures on the main thread.
 - **Performance profiler:** Press **F8** and copy a report to see model, texture and spline-delete timings, object-loading progress at export, and which scopes and garbage collections coincided with the slowest frames.
 

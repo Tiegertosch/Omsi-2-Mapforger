@@ -127,7 +127,7 @@ namespace OmsiMapEditor.UI
             {
                 var target = mapCanvas.OrbitTarget;
                 var size = mapCanvas.layout.size;
-                var orbit = new MapOrbitCamera(new Vector3(target.x, groundRenderer.HeightAt(target), target.y), mapCanvas.OrbitYaw, mapCanvas.OrbitPitch,
+                var orbit = new MapOrbitCamera(new Vector3(target.x, mapCanvas.OrbitHeight, target.y), mapCanvas.OrbitYaw, mapCanvas.OrbitPitch,
                     mapCanvas.OrbitDistance, size);
                 var picks = new List<double>();
                 var hits = 0;

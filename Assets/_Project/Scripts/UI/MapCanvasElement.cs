@@ -796,6 +796,8 @@ namespace OmsiMapEditor.UI
         /// <summary>The point the 3D camera looks at, in map-relative metres.</summary>
         public Vector2 OrbitTarget { get; private set; }
 
+        public float OrbitHeight { get; private set; }
+
         /// <summary>Heading of the 3D camera in degrees, clockwise from north.</summary>
         public float OrbitYaw { get; private set; }
 
@@ -810,6 +812,7 @@ namespace OmsiMapEditor.UI
             CancelDrag();
             ThreeDimensional = true;
             OrbitTarget = center;
+            OrbitHeight = GroundHeight != null ? GroundHeight(OrbitTarget) : 0f;
             OrbitDistance = Mathf.Clamp(layout.height * metersPerPixel, 20f, 15000f);
             OrbitPitch = 40f;
             OrbitYaw = 0f;
@@ -820,8 +823,15 @@ namespace OmsiMapEditor.UI
         public void SetOrbit(float yawDegrees, float pitchDegrees, float distance)
         {
             OrbitYaw = (yawDegrees % 360f + 360f) % 360f;
-            OrbitPitch = Mathf.Clamp(pitchDegrees, 5f, 89f);
+            OrbitPitch = Mathf.Clamp(pitchDegrees, -89f, 89f);
             OrbitDistance = Mathf.Clamp(distance, 5f, 15000f);
+            MarkDirtyRepaint();
+        }
+
+        public void MoveOrbitTarget(Vector3 delta)
+        {
+            OrbitTarget += new Vector2(delta.x, delta.z);
+            OrbitHeight += delta.y;
             MarkDirtyRepaint();
         }
 
@@ -927,7 +937,7 @@ namespace OmsiMapEditor.UI
         private bool cameraDragMoved;
 
         /// <summary>The camera as one value (2D centre and zoom, 3D target, angles and distance); it changes whenever the view moves, however it was moved.</summary>
-        public int CameraStamp => HashCode.Combine(center.x, center.y, metersPerPixel, OrbitTarget.x, OrbitTarget.y, OrbitYaw, OrbitPitch, OrbitDistance);
+        public int CameraStamp => HashCode.Combine(center.x, center.y, metersPerPixel, OrbitTarget.x, OrbitTarget.y, OrbitHeight, OrbitYaw, HashCode.Combine(OrbitPitch, OrbitDistance));
 
         /// <summary>Several objects are being placed together, as pasted from the clipboard; the pointer holds their middle.</summary>
         public bool IsPlacingGroup => placementGroup != null;
@@ -1547,6 +1557,7 @@ namespace OmsiMapEditor.UI
                 if (summary == null || mapBounds.width <= 0f)
                     return;
                 OrbitTarget = mapBounds.center;
+                OrbitHeight = GroundHeight != null ? GroundHeight(OrbitTarget) : 0f;
                 SetOrbit(OrbitYaw, Mathf.Max(OrbitPitch, 40f), Mathf.Max(mapBounds.width, mapBounds.height) * 1.2f);
                 return;
             }
@@ -1601,6 +1612,7 @@ namespace OmsiMapEditor.UI
             if (ThreeDimensional)
             {
                 OrbitTarget = item != null ? ToMap(tile, item.LocalX, item.LocalY) : ToMap(tile, tileSize * 0.5, tileSize * 0.5);
+                OrbitHeight = GroundHeight != null ? GroundHeight(OrbitTarget) : 0f;
                 SetOrbit(OrbitYaw, OrbitPitch, item != null ? Mathf.Min(OrbitDistance, 60f) : Mathf.Max(OrbitDistance, (float)tileSize * 1.2f));
                 return;
             }
@@ -3539,11 +3551,10 @@ namespace OmsiMapEditor.UI
             return result;
         }
 
-        /// <summary>The 3D camera as the ground renderer places it, looking at the ground under <see cref="OrbitTarget"/>.</summary>
+        /// <summary>The 3D camera as the ground renderer places it, looking at <see cref="OrbitTarget"/> at <see cref="OrbitHeight"/>.</summary>
         private MapOrbitCamera OrbitCamera()
         {
-            var height = GroundHeight != null ? GroundHeight(OrbitTarget) : 0f;
-            return new MapOrbitCamera(new Vector3(OrbitTarget.x, height, OrbitTarget.y), OrbitYaw, OrbitPitch, OrbitDistance, layout.size);
+            return new MapOrbitCamera(new Vector3(OrbitTarget.x, OrbitHeight, OrbitTarget.y), OrbitYaw, OrbitPitch, OrbitDistance, layout.size);
         }
 
         /// <summary>Where a ray meets the ground, found by stepping between ground heights; null when it points upwards.</summary>

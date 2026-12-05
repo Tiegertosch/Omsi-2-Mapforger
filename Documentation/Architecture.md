@@ -130,6 +130,8 @@ UI und Fachmodule dürfen von Core abhängen. Die UI nutzt zusätzlich `Editor.O
 
 ## Tests
 
+Die 3D-Kamera speichert ihre Zielhöhe in `MapCanvasElement.OrbitHeight` unabhängig vom Gelände. Eintritt und Sprünge zu Kartenorten übernehmen die Geländehöhe; `MoveOrbitTarget` verschiebt Ziel und Höhe frei, auch unter das Gelände. Canvas-Projektion, Bodenrenderer und Benchmark verwenden dieselbe Höhe; `CameraStamp` enthält sie. `EditorShellBootstrap` fragt WASD je Bild ab (Blickrichtung und waagrechte Seitwärtsbewegung, unskalierte Zeit, Shift 2,5-fach), vor der Inspector-Nachführung. Textfelder, modale Dialoge, Straßenbauer und Strg/Cmd/Alt sperren den Flug. In 3D bleiben WASD-Werkzeugkürzel aus, in der Draufsicht erhalten. Bei einem Kartenwechsel in 3D wird die Höhe nach dem Laden des neuen Geländes einmal initialisiert, sofern die Kamera inzwischen nicht bewegt wurde.
+
 EditMode-Tests liegen in `Assets/_Project/Tests/Editor/` und laufen über **Window > General > Test Runner**. Sie decken die Herkunft von Dateien aus Steams Manifesten, Anhängungen, Pitch und Bank, Textdekodierung und -kodierung, das verlustfreie Dateimodell, positionelles Lesen von Kachel-Datensätzen, Kachelversionen, das Kachelraster beider Koordinatenarten, Terrain-Höhen, Pfadgrenzen, Spline-Geometrie, den Spline-Kachelindex, die Spline-Verbindungsprüfung und die Einstellungsdatei ab. Die Tests erzeugen ihre OMSI-Beispieldateien selbst in einem temporären Ordner und benötigen keine OMSI-Installation.
 
 ## Leistung und Messung

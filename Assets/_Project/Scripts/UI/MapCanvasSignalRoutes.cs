@@ -95,6 +95,7 @@ namespace OmsiMapEditor.UI
             if (ThreeDimensional)
             {
                 OrbitTarget = middle;
+                OrbitHeight = GroundHeight != null ? GroundHeight(OrbitTarget) : 0f;
                 SetOrbit(OrbitYaw, Mathf.Max(OrbitPitch, 35f), Mathf.Clamp(Mathf.Max(width, height) * 1.6f, 40f, 1500f));
                 return;
             }

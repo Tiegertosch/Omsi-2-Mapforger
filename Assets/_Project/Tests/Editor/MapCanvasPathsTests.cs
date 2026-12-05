@@ -106,6 +106,71 @@ namespace OmsiMapEditor.Tests
             Assert.IsFalse(canvas.IsPathBesideView(splineIndex, highCamera, screen, terrainVersion));
         }
 
+        [TestCase(-45f, -45f)]
+        [TestCase(-89f, -89f)]
+        [TestCase(-100f, -89f)]
+        [TestCase(100f, 89f)]
+        public void OrbitPitchAllowsLookingAboveTheHorizon(float pitch, float expected)
+        {
+            var canvas = new MapCanvasElement();
+            canvas.SetOrbit(0f, pitch, 30f);
+            Assert.AreEqual(expected, canvas.OrbitPitch);
+        }
+
+        [Test]
+        public void OrbitMovementPassesThroughTerrainAndKeepsItsHeightWhenTerrainChanges()
+        {
+            var terrainHeight = 100f;
+            var canvas = new MapCanvasElement { GroundHeight = _ => terrainHeight };
+            canvas.EnterOrbitView();
+            Assert.AreEqual(100f, canvas.OrbitHeight);
+            var start = canvas.OrbitTarget;
+            var stamp = canvas.CameraStamp;
+
+            canvas.MoveOrbitTarget(new Vector3(0f, -150f, 0f));
+            Assert.AreEqual(-50f, canvas.OrbitHeight);
+            Assert.AreNotEqual(stamp, canvas.CameraStamp);
+            canvas.MoveOrbitTarget(new Vector3(12f, 0f, -8f));
+            Assert.AreEqual(start + new Vector2(12f, -8f), canvas.OrbitTarget);
+            terrainHeight = 500f;
+            canvas.SetOrbit(0f, 0f, 30f);
+
+            var camera = (MapOrbitCamera)typeof(MapCanvasElement).GetMethod("OrbitCamera",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Invoke(canvas, null);
+            Assert.AreEqual(new Vector3(start.x + 12f, -50f, start.y - 38f), camera.Position);
+
+            canvas.MoveOrbitTarget(new Vector3(0f, 10000f, 0f));
+            Assert.AreEqual(9950f, canvas.OrbitHeight);
+        }
+
+        [Test]
+        public void OrbitEntryWithoutTerrainStartsAtZeroHeight()
+        {
+            var canvas = new MapCanvasElement();
+            canvas.EnterOrbitView();
+            Assert.AreEqual(0f, canvas.OrbitHeight);
+        }
+
+        [Test]
+        public void OrbitJumpsResetHeightToTerrainAtTheNewTarget()
+        {
+            var summary = OmsiMapReader.Read(Path.Combine(mapFolder, "global.cfg"));
+            var canvas = new MapCanvasElement { GroundHeight = point => point.x + point.y };
+            canvas.SetMap(summary, false);
+            canvas.EnterOrbitView();
+            canvas.MoveOrbitTarget(new Vector3(0f, -1000f, 0f));
+            canvas.CenterOn(summary.Tiles[0], null);
+            Assert.AreEqual(canvas.OrbitTarget.x + canvas.OrbitTarget.y, canvas.OrbitHeight);
+
+            canvas.MoveOrbitTarget(new Vector3(0f, -1000f, 0f));
+            canvas.FitToMap();
+            Assert.AreEqual(canvas.OrbitTarget.x + canvas.OrbitTarget.y, canvas.OrbitHeight);
+
+            canvas.MoveOrbitTarget(new Vector3(0f, -1000f, 0f));
+            canvas.ShowWorldBox(new OmsiMapPoint(20, 30), new OmsiMapPoint(40, 50), Vector4.zero);
+            Assert.AreEqual(canvas.OrbitTarget.x + canvas.OrbitTarget.y, canvas.OrbitHeight);
+        }
+
         private void WriteTile(string relative, params string[] lines)
         {
             var bytes = Encoding.Unicode.GetPreamble().Concat(Encoding.Unicode.GetBytes(string.Join("\r\n", lines) + "\r\n")).ToArray();
