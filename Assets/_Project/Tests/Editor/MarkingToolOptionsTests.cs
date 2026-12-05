@@ -4,6 +4,7 @@ using OmsiMapEditor.OMSI;
 using OmsiMapEditor.UI;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.UIElements;
 
 namespace OmsiMapEditor.Tests
 {
@@ -82,12 +83,15 @@ namespace OmsiMapEditor.Tests
         [Test]
         public void ChangingTheCutSwitchInAPanelCountsAsTheUsersChoice()
         {
-            var window = ScriptableObject.CreateInstance<EditorWindow>();
+            // A runtime panel (no editor window), so the test also runs without a graphics device.
+            var settings = ScriptableObject.CreateInstance<PanelSettings>();
+            var host = new GameObject("MarkingToolOptionsTestHost");
             try
             {
-                window.Show();
+                var document = host.AddComponent<UIDocument>();
+                document.panelSettings = settings;
                 var panel = new MarkingToolOptions();
-                window.rootVisualElement.Add(panel);
+                document.rootVisualElement.Add(panel);
                 Assert.That(panel.panel, Is.Not.Null, "the change event needs a panel");
                 panel.ShowPieceAuto(true, new OmsiPieceMarkingOptions { CutEdgeLine = true }, true);
                 Assert.That(panel.CutEdgeLineChosen, Is.Null);
@@ -98,7 +102,8 @@ namespace OmsiMapEditor.Tests
             }
             finally
             {
-                window.Close();
+                Object.DestroyImmediate(host);
+                Object.DestroyImmediate(settings);
             }
         }
 
