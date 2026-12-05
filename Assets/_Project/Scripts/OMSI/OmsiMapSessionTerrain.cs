@@ -317,6 +317,17 @@ namespace OmsiMapEditor.OMSI
             return EndTerrainStroke(summary, stroke);
         }
 
+        public OmsiTerrainChange ImportGeoreferencedDem(OmsiMapSummary summary, OmsiGeoreference geo, OmsiGeoDem dem, OmsiCrsSpec crs,
+            double verticalOffset, bool relative, double? baseHeight, double smoothingMetres, bool add, out int sampledVertices, out double? measuredBase)
+        {
+            if (summary == null)
+                throw new ArgumentNullException(nameof(summary));
+            var stroke = BeginTerrainStroke(summary);
+            sampledVertices = OmsiHeightMap.ImportGeoreferenced(summary, stroke.Shaped, geo, dem, crs,
+                verticalOffset, relative, baseHeight, smoothingMetres, add, out measuredBase);
+            return EndTerrainStroke(summary, stroke);
+        }
+
         /// <summary>
         /// Terrain heights from the world laid on tiles, 61 × 61 each from the south, taking the place of the ground shaped
         /// by hand; roads fitted to the terrain are fitted in again. One step, or null when nothing changed.
@@ -336,7 +347,8 @@ namespace OmsiMapEditor.OMSI
             var stroke = BeginTerrainStroke(summary);
             var laid = new List<KeyValuePair<OmsiTileSummary, float[]>>();
             foreach (var pair in heights)
-                if (pair.Value != null && pair.Value.Length == OmsiTerrain.Resolution * OmsiTerrain.Resolution)
+                if (pair.Value != null && pair.Value.Length == OmsiTerrain.Resolution * OmsiTerrain.Resolution &&
+                    pair.Value.Any(value => !float.IsNaN(value) && !float.IsInfinity(value)))
                     laid.Add(pair);
             if (steppedEdges != null)
             {
@@ -362,7 +374,11 @@ namespace OmsiMapEditor.OMSI
             foreach (var pair in laid)
                 for (var row = 0; row < OmsiTerrain.Resolution; row++)
                     for (var column = 0; column < OmsiTerrain.Resolution; column++)
-                        stroke.Shaped.Set((long)pair.Key.X * cells + column, (long)pair.Key.Y * cells + row, pair.Value[row * OmsiTerrain.Resolution + column]);
+                    {
+                        var value = pair.Value[row * OmsiTerrain.Resolution + column];
+                        if (!float.IsNaN(value) && !float.IsInfinity(value))
+                            stroke.Shaped.Set((long)pair.Key.X * cells + column, (long)pair.Key.Y * cells + row, value);
+                    }
             // An edge that moved by less than 5 cm does not step: tiles loaded before meet the new ones.
             steppedEdges?.RemoveAll(edge =>
             {
