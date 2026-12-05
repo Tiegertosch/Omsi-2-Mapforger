@@ -1029,14 +1029,24 @@ namespace OmsiMapEditor.Tests
             Assert.AreEqual("lineL0", onLine.SnapPlace);
             Assert.AreEqual(1, onLine.Arm);
             Assert.AreEqual(-3.05, onLine.Across, 1e-9);
-            // Near the cycle-free mouth's give-way row: onto the row of the side arm.
+            // Near the cycle-free mouth's give-way row, which lies on the main carriageway's edge since the hand test of E7/E8: onto that
+            // edge, in metres without a place.
             var stop = frame.ArmAnchors.Where(each => each.Arm == 2 && each.Row == 1).ToList();
             frame.LocateOn(2, stop[0].X, stop[0].Y, out var stopAlong, out _);
             frame.Place(2, stopAlong + 0.2, 1.3, out var nearStopX, out var nearStopY, out _);
-            var onRow = OmsiJunctionMarkings.Snap(frame, set, nearStopX, nearStopY, false, tolerance);
-            Assert.AreEqual(2, onRow.Arm);
+            var onEdge = OmsiJunctionMarkings.Snap(frame, set, nearStopX, nearStopY, false, tolerance);
+            Assert.AreEqual("edge", onEdge.SnappedTo);
+            Assert.IsNull(onEdge.SnapPlace);
+            curve.ToCurve(onEdge.X, onEdge.Y, out _, out var edgeT);
+            Assert.AreEqual(3.25, edgeT, 1e-6);
+            // Near the upstream corner's row on the main road, between the places across: onto the row.
+            var cornerRow = AnchorAt(frame, 0, 1, 0.0);
+            frame.LocateOn(0, cornerRow.X, cornerRow.Y, out var rowAlong, out _);
+            frame.Place(0, rowAlong + 0.2, 1.6, out var nearRowX, out var nearRowY, out _);
+            var onRow = OmsiJunctionMarkings.Snap(frame, set, nearRowX, nearRowY, false, tolerance);
+            Assert.AreEqual(0, onRow.Arm);
             Assert.AreEqual("row", onRow.SnappedTo);
-            Assert.AreEqual(stopAlong, onRow.Along, 1e-9);
+            Assert.AreEqual(rowAlong, onRow.Along, 1e-9);
             // Onto an anchor of the main arm, by its key.
             var anchor = AnchorAt(frame, 0, 1, 0.0);
             var onAnchor = OmsiJunctionMarkings.Snap(frame, set, anchor.X + 0.1, anchor.Y, false, tolerance);
@@ -1050,7 +1060,7 @@ namespace OmsiMapEditor.Tests
             Assert.AreEqual(y, free.Y, 1e-9);
 
             // Stored, written, read and built: each point comes back where it snapped, to the millimetre, and its line starts there.
-            var snaps = new[] { onLine, onRow, onAnchor, free };
+            var snaps = new[] { onLine, onEdge, onRow, onAnchor, free };
             var markings = new OmsiMarkingSet();
             for (var index = 0; index < snaps.Length; index++)
             {

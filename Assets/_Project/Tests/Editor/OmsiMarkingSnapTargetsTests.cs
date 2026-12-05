@@ -204,23 +204,37 @@ namespace OmsiMapEditor.Tests
                     if (Math.Abs(places[index].Lateral - across) <= reach &&
                         (nearestPlace < 0 || Math.Abs(places[index].Lateral - across) < Math.Abs(places[nearestPlace].Lateral - across)))
                         nearestPlace = index;
-                var row = NearestRowAsBefore(frame, arm, along, reach);
-                if (nearestPlace >= 0)
+                // Since the hand test of E7/E8: off every place, onto an edge of the frame's own (a kerb round a corner, the asphalt's edge).
+                if (nearestPlace < 0 && frame.NearestEdge(x, y, reach, out var edgeX, out var edgeY, out _, out _) &&
+                    frame.Locate(edgeX, edgeY, out var edgeArm, out var edgeAlong, out var edgeAcross))
                 {
-                    across = places[nearestPlace].Lateral;
-                    snap.SnappedTo = places[nearestPlace].Kind;
-                    snap.SnapPlace = OmsiMarkingPlace.KeyOf(places, nearestPlace);
+                    arm = edgeArm;
+                    along = edgeAlong;
+                    across = edgeAcross;
+                    snap.SnappedTo = "edge";
                 }
-                if (row.HasValue)
-                {
-                    along = row.Value;
-                    if (nearestPlace < 0)
-                        snap.SnappedTo = "row";
-                }
-                else if (nearestPlace >= 0 || !OnMarkingAsBefore(frame, set, reference.Paths, x, y, reach, ref arm, ref along, ref across))
-                    along = Math.Round(along / OmsiJunctionMarkings.AlongStep, MidpointRounding.AwayFromZero) * OmsiJunctionMarkings.AlongStep;
                 else
-                    snap.SnappedTo = "marking";
+                {
+                    if (nearestPlace >= 0)
+                    {
+                        across = places[nearestPlace].Lateral;
+                        snap.SnappedTo = places[nearestPlace].Kind;
+                        snap.SnapPlace = OmsiMarkingPlace.KeyOf(places, nearestPlace);
+                    }
+                    // Since the hand test of E7/E8 a row may slant (the give-way row along the main carriageway's edge): measured at
+                    // the place across as snapped, a row straight across its arm as before at its mean.
+                    var row = NearestRowAsBefore(frame, arm, along, across, reach);
+                    if (row.HasValue)
+                    {
+                        along = row.Value;
+                        if (nearestPlace < 0)
+                            snap.SnappedTo = "row";
+                    }
+                    else if (nearestPlace >= 0 || !OnMarkingAsBefore(frame, set, reference.Paths, x, y, reach, ref arm, ref along, ref across))
+                        along = Math.Round(along / OmsiJunctionMarkings.AlongStep, MidpointRounding.AwayFromZero) * OmsiJunctionMarkings.AlongStep;
+                    else
+                        snap.SnappedTo = "marking";
+                }
             }
             if (!frame.Place(arm, along, across, out var placedX, out var placedY, out _))
                 return new OmsiMarkingSnap();
@@ -280,23 +294,21 @@ namespace OmsiMapEditor.Tests
             return snap;
         }
 
-        private static double? NearestRowAsBefore(IOmsiMarkingFrame frame, int arm, double along, double reach)
+        private static double? NearestRowAsBefore(IOmsiMarkingFrame frame, int arm, double along, double across, double reach)
         {
-            var sums = new Dictionary<int, double>();
-            var counts = new Dictionary<int, int>();
+            var rows = new SortedDictionary<int, List<double[]>>();
             foreach (var anchor in frame.ArmAnchors)
             {
-                if (anchor.Arm != arm || anchor.Row < 0 || !frame.LocateOn(arm, anchor.X, anchor.Y, out var anchorAlong, out _))
+                if (anchor.Arm != arm || anchor.Row < 0 || !frame.LocateOn(arm, anchor.X, anchor.Y, out var anchorAlong, out var anchorAcross))
                     continue;
-                sums.TryGetValue(anchor.Row, out var sum);
-                counts.TryGetValue(anchor.Row, out var count);
-                sums[anchor.Row] = sum + anchorAlong;
-                counts[anchor.Row] = count + 1;
+                if (!rows.TryGetValue(anchor.Row, out var row))
+                    rows.Add(anchor.Row, row = new List<double[]>());
+                row.Add(new[] { anchorAcross, anchorAlong });
             }
             double? nearest = null;
-            foreach (var row in sums.Keys.OrderBy(key => key))
+            foreach (var row in rows.Values)
             {
-                var rowAlong = sums[row] / counts[row];
+                var rowAlong = OmsiJunctionMarkings.RowAlongAt(row, across);
                 if (Math.Abs(rowAlong - along) <= reach && (!nearest.HasValue || Math.Abs(rowAlong - along) < Math.Abs(nearest.Value - along)))
                     nearest = rowAlong;
             }

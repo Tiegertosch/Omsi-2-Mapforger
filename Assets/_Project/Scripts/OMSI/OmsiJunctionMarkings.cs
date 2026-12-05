@@ -724,23 +724,37 @@ namespace OmsiMapEditor.OMSI
                     if (Math.Abs(places[index].Lateral - across) <= reach &&
                         (nearestPlace < 0 || Math.Abs(places[index].Lateral - across) < Math.Abs(places[nearestPlace].Lateral - across)))
                         nearestPlace = index;
-                var row = NearestRow(targets.RowAlongs(arm), along, reach);
-                if (nearestPlace >= 0)
+                if (nearestPlace < 0 && frame.NearestEdge(x, y, reach, out var edgeX, out var edgeY, out _, out _) &&
+                    frame.Locate(edgeX, edgeY, out var edgeArm, out var edgeAlong, out var edgeAcross))
                 {
-                    across = places[nearestPlace].Lateral;
-                    snap.SnappedTo = places[nearestPlace].Kind;
-                    snap.SnapPlace = OmsiMarkingPlace.KeyOf(places, nearestPlace);
+                    // Off every place across, onto an edge the frame knows beside them (a kerb round a corner, the asphalt's edge before
+                    // a verge): the point lies on it as found, in metres, with no place to keep and neither moved onto a row nor rounded
+                    // (ADR 106, hand test E7/E8).
+                    arm = edgeArm;
+                    along = edgeAlong;
+                    across = edgeAcross;
+                    snap.SnappedTo = "edge";
                 }
-                if (row.HasValue)
-                {
-                    along = row.Value;
-                    if (nearestPlace < 0)
-                        snap.SnappedTo = "row";
-                }
-                else if (nearestPlace >= 0 || !OnMarking(targets, x, y, reach, ref arm, ref along, ref across))
-                    along = Math.Round(along / AlongStep, MidpointRounding.AwayFromZero) * AlongStep;
                 else
-                    snap.SnappedTo = "marking";
+                {
+                    if (nearestPlace >= 0)
+                    {
+                        across = places[nearestPlace].Lateral;
+                        snap.SnappedTo = places[nearestPlace].Kind;
+                        snap.SnapPlace = OmsiMarkingPlace.KeyOf(places, nearestPlace);
+                    }
+                    var row = NearestRow(targets.Rows(arm), along, across, reach);
+                    if (row.HasValue)
+                    {
+                        along = row.Value;
+                        if (nearestPlace < 0)
+                            snap.SnappedTo = "row";
+                    }
+                    else if (nearestPlace >= 0 || !OnMarking(targets, x, y, reach, ref arm, ref along, ref across))
+                        along = Math.Round(along / AlongStep, MidpointRounding.AwayFromZero) * AlongStep;
+                    else
+                        snap.SnappedTo = "marking";
+                }
             }
             if (!frame.Place(arm, along, across, out var placedX, out var placedY, out _))
                 return new OmsiMarkingSnap();
@@ -825,33 +839,70 @@ namespace OmsiMapEditor.OMSI
             return snap;
         }
 
-        /// <summary>Where along an arm its rows of anchors lie, each the mean of its anchors, in the order of the rows.</summary>
-        internal static List<double> RowAlongs(IOmsiMarkingFrame frame, int arm)
+        /// <summary>
+        /// The rows of anchors of an arm in the order of the rows, each as its anchors' (across, along) in the frame's order. A row
+        /// may slant across its arm, as the give-way row of a road piece's side arm along the main carriageway's edge does.
+        /// </summary>
+        internal static List<List<double[]>> Rows(IOmsiMarkingFrame frame, int arm)
         {
-            var sums = new Dictionary<int, double>();
-            var counts = new Dictionary<int, int>();
+            var rows = new SortedDictionary<int, List<double[]>>();
             foreach (var anchor in frame.ArmAnchors)
             {
-                if (anchor.Arm != arm || anchor.Row < 0 || !frame.LocateOn(arm, anchor.X, anchor.Y, out var anchorAlong, out _))
+                if (anchor.Arm != arm || anchor.Row < 0 || !frame.LocateOn(arm, anchor.X, anchor.Y, out var anchorAlong, out var anchorAcross))
                     continue;
-                sums.TryGetValue(anchor.Row, out var sum);
-                counts.TryGetValue(anchor.Row, out var count);
-                sums[anchor.Row] = sum + anchorAlong;
-                counts[anchor.Row] = count + 1;
+                if (!rows.TryGetValue(anchor.Row, out var row))
+                    rows.Add(anchor.Row, row = new List<double[]>());
+                row.Add(new[] { anchorAcross, anchorAlong });
             }
-            var alongs = new List<double>(sums.Count);
-            foreach (var row in sums.Keys.OrderBy(key => key))
-                alongs.Add(sums[row] / counts[row]);
-            return alongs;
+            return new List<List<double[]>>(rows.Values);
         }
 
-        /// <summary>The row of anchors nearest a distance along their arm, if within reach; the first of equally near ones.</summary>
-        private static double? NearestRow(IReadOnlyList<double> rowAlongs, double along, double reach)
+        /// <summary>
+        /// How far along a row lies at a place across its arm: the mean of its anchors for a row straight across the arm, as
+        /// before rows could slant; for a slanting row the line through its anchors, held at its ends beyond them.
+        /// </summary>
+        internal static double RowAlongAt(IReadOnlyList<double[]> row, double across)
+        {
+            var least = double.MaxValue;
+            var most = double.MinValue;
+            var sum = 0.0;
+            foreach (var point in row)
+            {
+                least = Math.Min(least, point[1]);
+                most = Math.Max(most, point[1]);
+                sum += point[1];
+            }
+            if (most - least <= RowSlantTolerance)
+                return sum / row.Count;
+            var ordered = row.OrderBy(point => point[0]).ToList();
+            if (across <= ordered[0][0])
+                return ordered[0][1];
+            for (var index = 1; index < ordered.Count; index++)
+                if (across <= ordered[index][0])
+                {
+                    var width = ordered[index][0] - ordered[index - 1][0];
+                    var share = width < 1e-12 ? 0.0 : (across - ordered[index - 1][0]) / width;
+                    return ordered[index - 1][1] + (ordered[index][1] - ordered[index - 1][1]) * share;
+                }
+            return ordered[ordered.Count - 1][1];
+        }
+
+        /// <summary>A row whose anchors differ by no more than this many metres along their arm runs straight across it.</summary>
+        private const double RowSlantTolerance = 1e-6;
+
+        /// <summary>
+        /// The row of anchors nearest a place on an arm, measured along the arm at the place's across, if within reach; the first of
+        /// equally near ones.
+        /// </summary>
+        private static double? NearestRow(IReadOnlyList<List<double[]>> rows, double along, double across, double reach)
         {
             double? nearest = null;
-            foreach (var rowAlong in rowAlongs)
+            foreach (var row in rows)
+            {
+                var rowAlong = RowAlongAt(row, across);
                 if (Math.Abs(rowAlong - along) <= reach && (!nearest.HasValue || Math.Abs(rowAlong - along) < Math.Abs(nearest.Value - along)))
                     nearest = rowAlong;
+            }
             return nearest;
         }
 

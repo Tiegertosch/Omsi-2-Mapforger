@@ -20,6 +20,9 @@ namespace OmsiMapEditor.UI
         /// <summary>A snap that takes longer than this many milliseconds goes to the log.</summary>
         private const double SlowSnapMilliseconds = 5.0;
 
+        /// <summary>A point snapped onto an edge lies on it; the guide finds the edge's direction within this many metres of the point.</summary>
+        private const double MarkingEdgeGuideReach = 0.001;
+
         // The frame of the marked junction and the markings as the file holds them, with the points; the anchors, pieces and anchor
         // colours derive from them (or, while a point is dragged, from the set with the point moved).
         private IOmsiMarkingFrame markingFrame;
@@ -196,30 +199,15 @@ namespace OmsiMapEditor.UI
             return snap.Valid && OnMarkingCarriageway(snap) ? snap : null;
         }
 
-        /// <summary>True for a snapped place within the carriageway band of its arm: across its outermost places and a snap reach beyond, from the junction's centre out to the end of the arrows' reach.</summary>
+        /// <summary>
+        /// True for a snapped place on the carriageway of the junction or piece, as its frame says at the place itself
+        /// (<see cref="IOmsiMarkingFrame.OnCarriageway"/>): the arms' bands and the asphalt round the corners, a snap reach beyond.
+        /// </summary>
         private bool OnMarkingCarriageway(OmsiMarkingSnap snap)
         {
-            var places = markingFrame.Places(snap.Arm);
-            if (places.Count == 0 || (markingIsPiece ? snap.Arm >= markingFrame.ArmCount : snap.Arm >= markingLayout.Arms.Count))
+            if (snap.Arm < 0 || snap.Arm >= markingFrame.ArmCount)
                 return false;
-            var least = double.MaxValue;
-            var most = double.MinValue;
-            foreach (var place in places)
-            {
-                least = Math.Min(least, place.Lateral);
-                most = Math.Max(most, place.Lateral);
-            }
-            var reach = OmsiJunctionMarkings.LargestSnapMeters;
-            if (markingIsPiece)
-            {
-                // A piece: along the main road to the piece's ends, on the side arm from the mouth to its port.
-                var main = markingPieceModel.Layout.Frame;
-                var first = snap.Arm == 0 ? 0.0 : snap.Arm == 1 ? 0.0 : -reach;
-                var last = snap.Arm == 0 ? main.MouthStation : snap.Arm == 1 ? main.Length - main.MouthStation : markingPieceModel.Layout.Arm.Length;
-                return snap.Across >= least - reach && snap.Across <= most + reach && snap.Along >= first && snap.Along <= last;
-            }
-            return snap.Across >= least - reach && snap.Across <= most + reach && snap.Along >= -markingLayout.Arms[snap.Arm].Mouth &&
-                   snap.Along <= markingFrame.ArrowReach(snap.Arm);
+            return markingFrame.OnCarriageway(snap.X, snap.Y, OmsiJunctionMarkings.LargestSnapMeters);
         }
 
         /// <summary>What a snap says in words, such as "carriageway edge"; empty for a point snapped to nothing.</summary>
@@ -239,9 +227,18 @@ namespace OmsiMapEditor.UI
                 mapCanvas.SetMarkingSnapTarget(null, 0.0, 0.0);
                 return;
             }
-            // The guide runs one metre along the arm's way out: its heading at a star, the frame's own course at a piece (a bend turns it).
+            // The guide runs one metre along the arm's way out: its heading at a star, the frame's own course at a piece (a bend turns it);
+            // on an edge beside the places (a kerb round a corner, the asphalt's edge) along that edge.
             double directionX, directionY;
-            if (markingIsPiece)
+            if (snap.SnappedTo == "edge" && snap.SnapPlace == null)
+            {
+                if (!markingFrame.NearestEdge(snap.X, snap.Y, MarkingEdgeGuideReach, out _, out _, out directionX, out directionY))
+                {
+                    mapCanvas.SetMarkingSnapTarget(null, 0.0, 0.0);
+                    return;
+                }
+            }
+            else if (markingIsPiece)
             {
                 if (!markingFrame.Place(snap.Arm, snap.Along, snap.Across, out var fromX, out var fromY, out _) ||
                     !markingFrame.Place(snap.Arm, snap.Along + 1.0, snap.Across, out var toX, out var toY, out _))

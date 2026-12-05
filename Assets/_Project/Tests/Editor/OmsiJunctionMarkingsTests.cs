@@ -623,6 +623,16 @@ namespace OmsiMapEditor.Tests
             {
                 return junction.ArrowReach(arm);
             }
+
+            public bool OnCarriageway(double x, double y, double reach)
+            {
+                return junction.OnCarriageway(x, y, reach);
+            }
+
+            public bool NearestEdge(double x, double y, double reach, out double edgeX, out double edgeY, out double directionX, out double directionY)
+            {
+                return junction.NearestEdge(x, y, reach, out edgeX, out edgeY, out directionX, out directionY);
+            }
         }
 
         [Test]
@@ -741,6 +751,11 @@ namespace OmsiMapEditor.Tests
             public double? SurfaceHeight(double x, double y) => null;
             public bool RunsIn(OmsiMarkingAnchor from, OmsiMarkingAnchor to) => junction.RunsIn(from, to);
             public double ArrowReach(int arm) => junction.ArrowReach(arm);
+
+            public bool OnCarriageway(double x, double y, double reach) => junction.OnCarriageway(x, y, reach);
+
+            public bool NearestEdge(double x, double y, double reach, out double edgeX, out double edgeY, out double directionX, out double directionY) =>
+                junction.NearestEdge(x, y, reach, out edgeX, out edgeY, out directionX, out directionY);
         }
 
         [Test]

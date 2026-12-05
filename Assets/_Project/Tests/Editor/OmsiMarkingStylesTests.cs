@@ -706,8 +706,21 @@ namespace OmsiMapEditor.Tests
                     var middle = Middle(tooth[0], tooth[1]);
                     Assert.IsTrue(built.LocateOn(arm, middle[0], middle[1], out var baseAlong, out _));
                     Assert.IsTrue(built.LocateOn(arm, tooth[2][0], tooth[2][1], out var tipAlong, out _));
-                    // The tip lies 0.6 m farther out along the arm than its base: away from the mouth, towards the traffic giving way.
-                    Assert.AreEqual(baseAlong + 0.6, tipAlong, 0.02, "line " + piece.Line);
+                    if (piece.Line == 0)
+                    {
+                        // The give-way row runs along the main carriageway's edge since the hand test of E7/E8, slanting across a side road
+                        // that meets it at an angle: the tip lies 0.6 m from its base at right angles to the row, out along the arm, towards
+                        // the traffic giving way.
+                        Assert.AreEqual(0.6, Distance(middle, tooth[2]), 0.02, "line 0");
+                        Assert.AreEqual(0.0, (tooth[2][0] - middle[0]) * (tooth[1][0] - tooth[0][0]) + (tooth[2][1] - middle[1]) * (tooth[1][1] - tooth[0][1]), 1e-6,
+                            "line 0: the tip stands at right angles to the base");
+                        Assert.Greater(tipAlong, baseAlong + 0.3, "line 0");
+                    }
+                    else
+                    {
+                        // The tip lies 0.6 m farther out along the arm than its base: away from the mouth, towards the traffic giving way.
+                        Assert.AreEqual(baseAlong + 0.6, tipAlong, 0.02, "line " + piece.Line);
+                    }
                     Assert.AreEqual(0.5, Distance(tooth[0], tooth[1]), 1e-6);
                     total++;
                 }

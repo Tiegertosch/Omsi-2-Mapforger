@@ -484,6 +484,15 @@ namespace OmsiMapEditor.OMSI
         public bool IsTransition { get; private set; }
 
         /// <summary>
+        /// The carriageway's outline in plan as laid out, points (x, y) round it: each arm's carriageway across its end and the kerbs
+        /// round the corners between the arms. Empty for a transition. For free marking points (ADR 106).
+        /// </summary>
+        public IReadOnlyList<double[]> CarriagewayOutline { get; private set; } = new List<double[]>();
+
+        /// <summary>The kerbs round the corners between neighbouring arms as laid out, each as points (x, y); empty for a transition.</summary>
+        public IReadOnlyList<IReadOnlyList<double[]>> CornerKerbs { get; private set; } = new List<IReadOnlyList<double[]>>();
+
+        /// <summary>
         /// How far out along each arm its lanes start or end their turns: at the nose of its median island (ADR 051), else
         /// at the arm's end.
         /// </summary>
@@ -944,6 +953,11 @@ namespace OmsiMapEditor.OMSI
                 foreach (var point in corners[index].Kerb)
                     ring.Add(point);
             }
+            CarriagewayOutline = ring.ConvertAll(point => new[] { point.X, point.Y });
+            var kerbs = new List<IReadOnlyList<double[]>>();
+            foreach (var corner in corners)
+                kerbs.Add(corner.Kerb.ConvertAll(point => new[] { point.X, point.Y }));
+            CornerKerbs = kerbs;
             // The main road's surface runs across; an arm of another surface keeps its own beyond the main road's kerb on its side.
             var main = MainArm();
             var across = Point.Along(Arms[main], 0.0, 1.0);

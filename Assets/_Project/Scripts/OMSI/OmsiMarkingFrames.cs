@@ -75,6 +75,84 @@ namespace OmsiMapEditor.OMSI
 
         /// <summary>How far beyond an arm's mouth direction arrows may lie, in metres.</summary>
         double ArrowReach(int arm);
+
+        /// <summary>
+        /// True where a free marking point may lie at a point of the object frame: on the object's carriageway, including the asphalt
+        /// round its corners, or no further than <paramref name="reach"/> beyond it. The editor asks it at the place a point would be
+        /// set, wherever the arm it is located on reaches.
+        /// </summary>
+        bool OnCarriageway(double x, double y, double reach);
+
+        /// <summary>
+        /// The nearest point within <paramref name="reach"/> on an edge of the carriageway that is no place across an arm, such as
+        /// the kerb round a corner or the asphalt's edge where a verge at carriageway height lies beyond it, with the edge's
+        /// direction there as a unit vector. A free point snaps to it but keeps metres, not a place; false where none lies in reach.
+        /// </summary>
+        bool NearestEdge(double x, double y, double reach, out double edgeX, out double edgeY, out double directionX, out double directionY);
+    }
+
+    /// <summary>Plan geometry the marking frames share: outlines and polylines in the object frame, as points (x, y).</summary>
+    internal static class OmsiMarkingOutline
+    {
+        /// <summary>True for a point inside a ring (even-odd rule) or no further than <paramref name="reach"/> from its edge.</summary>
+        public static bool InOrNear(IReadOnlyList<double[]> ring, double x, double y, double reach)
+        {
+            if (ring == null || ring.Count < 3)
+                return false;
+            var inside = false;
+            var nearest = double.MaxValue;
+            for (int index = 0, previous = ring.Count - 1; index < ring.Count; previous = index++)
+            {
+                var a = ring[previous];
+                var b = ring[index];
+                if ((b[1] > y) != (a[1] > y) && x < (a[0] - b[0]) * (y - b[1]) / (a[1] - b[1]) + b[0])
+                    inside = !inside;
+                nearest = Math.Min(nearest, Foot(a, b, x, y, out _, out _));
+            }
+            return inside || nearest <= reach;
+        }
+
+        /// <summary>
+        /// The nearest point of a polyline to (x, y), its distance and the polyline's direction there; false where it lies further
+        /// than <paramref name="reach"/> or the polyline has no segment.
+        /// </summary>
+        public static bool Nearest(IReadOnlyList<double[]> line, double x, double y, double reach, out double distance, out double footX, out double footY,
+            out double directionX, out double directionY)
+        {
+            distance = double.MaxValue;
+            footX = footY = directionX = directionY = 0.0;
+            if (line == null)
+                return false;
+            for (var index = 1; index < line.Count; index++)
+            {
+                var a = line[index - 1];
+                var b = line[index];
+                var length = Math.Sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]));
+                if (length < 1e-9)
+                    continue;
+                var candidate = Foot(a, b, x, y, out var candidateX, out var candidateY);
+                if (candidate >= distance)
+                    continue;
+                distance = candidate;
+                footX = candidateX;
+                footY = candidateY;
+                directionX = (b[0] - a[0]) / length;
+                directionY = (b[1] - a[1]) / length;
+            }
+            return distance <= reach;
+        }
+
+        /// <summary>The distance from (x, y) to the segment a-b and the segment's point nearest it.</summary>
+        private static double Foot(double[] a, double[] b, double x, double y, out double footX, out double footY)
+        {
+            var dx = b[0] - a[0];
+            var dy = b[1] - a[1];
+            var square = dx * dx + dy * dy;
+            var share = square < 1e-18 ? 0.0 : Math.Max(0.0, Math.Min(1.0, ((x - a[0]) * dx + (y - a[1]) * dy) / square));
+            footX = a[0] + dx * share;
+            footY = a[1] + dy * share;
+            return Math.Sqrt((x - footX) * (x - footX) + (y - footY) * (y - footY));
+        }
     }
 
     /// <summary>A place across an arm a free marking point can snap to (<see cref="IOmsiMarkingFrame.Places"/>).</summary>
@@ -383,6 +461,46 @@ namespace OmsiMapEditor.OMSI
         }
 
         /// <summary>
+        /// In the band of the arm the point is located on (across within its outermost places and <paramref name="reach"/> beyond,
+        /// along from the junction's centre to the end of the arrows' reach), or in the junction's carriageway as laid out
+        /// (<see cref="OmsiJunctionLayout.CarriagewayOutline"/>, the asphalt round its corners included) or within reach of it.
+        /// </summary>
+        public bool OnCarriageway(double x, double y, double reach)
+        {
+            if (double.IsNaN(x) || double.IsInfinity(x) || double.IsNaN(y) || double.IsInfinity(y))
+                return false;
+            reach = double.IsNaN(reach) || reach < 0.0 ? 0.0 : reach;
+            TakeAnchors();
+            if (Locate(x, y, out var arm, out var along, out var across) && armPlaces[arm] != null && armPlaces[arm].Count > 0)
+            {
+                var places = armPlaces[arm];
+                if (across >= places[0].Key - reach && across <= places[places.Count - 1].Key + reach && along >= -Layout.Arms[arm].Mouth &&
+                    along <= ArrowReach(arm))
+                    return true;
+            }
+            return OmsiMarkingOutline.InOrNear(Layout.CarriagewayOutline, x, y, reach);
+        }
+
+        /// <summary>The nearest point on a kerb round a corner of the junction (<see cref="OmsiJunctionLayout.CornerKerbs"/>).</summary>
+        public bool NearestEdge(double x, double y, double reach, out double edgeX, out double edgeY, out double directionX, out double directionY)
+        {
+            edgeX = edgeY = directionX = directionY = 0.0;
+            if (double.IsNaN(x) || double.IsInfinity(x) || double.IsNaN(y) || double.IsInfinity(y) || double.IsNaN(reach) || reach < 0.0)
+                return false;
+            var best = double.MaxValue;
+            foreach (var kerb in Layout.CornerKerbs)
+                if (OmsiMarkingOutline.Nearest(kerb, x, y, reach, out var distance, out var footX, out var footY, out var alongX, out var alongY) && distance < best)
+                {
+                    best = distance;
+                    edgeX = footX;
+                    edgeY = footY;
+                    directionX = alongX;
+                    directionY = alongY;
+                }
+            return best <= reach;
+        }
+
+        /// <summary>
         /// The anchors of a junction's arms, in the order of its connection points: on each arm its carriageway edges, the
         /// boundaries between neighbouring lanes and the edges of a median, at the arm's end and at its mouth.
         /// </summary>
@@ -455,6 +573,13 @@ namespace OmsiMapEditor.OMSI
         private readonly OmsiBuiltSurface built;
         private double stopAlong;
 
+        // The main road's outermost places in t and the side arm's in its across, for where free points may lie.
+        private readonly double mainLeast, mainMost, sideLeast, sideMost;
+
+        // The corners' kerb lines and the mouth's outline, points (x, y) in plan; empty where the piece has not both corners.
+        private readonly List<List<double[]>> cornerCurves = new List<List<double[]>>();
+        private readonly List<double[]> mouthOutline = new List<double[]>();
+
         /// <summary>The frame of a road piece as it was built, made anew at each call; null when the model was not built.</summary>
         public static OmsiRoadPieceMarkingFrame Of(OmsiRoadPieceModel model)
         {
@@ -508,6 +633,11 @@ namespace OmsiMapEditor.OMSI
                     upStation = Clamp(corner.MainStation);
                 else
                     downStation = Clamp(corner.MainStation);
+            mainLeast = mainPlaces.Count > 0 ? mainPlaces[0].Key : -mainSections.RoadLeft;
+            mainMost = mainPlaces.Count > 0 ? mainPlaces[mainPlaces.Count - 1].Key : mainSections.RoadRight;
+            sideLeast = sidePlaces.Count > 0 ? sidePlaces[0].Key : -sideSections.RoadLeft;
+            sideMost = sidePlaces.Count > 0 ? sidePlaces[sidePlaces.Count - 1].Key : sideSections.RoadRight;
+            MakeMouthOutline();
             MakeAnchors();
         }
 
@@ -597,7 +727,12 @@ namespace OmsiMapEditor.OMSI
 
         private void MakeAnchors()
         {
-            stopAlong = StopAlong();
+            var clear = ClearLine();
+            stopAlong = StopAlong(clear);
+            // A give-way line lies along the main carriageway's edge (Wartelinie in line with the edge of the road with priority, RMS):
+            // each anchor of the side arm's row 1 where its place across meets the line it keeps clear of. Over a sidewalk crossing
+            // (Gehwegüberfahrt) the row stays straight across the arm at the farthest of them, as before (ADR 106, hand test E7/E8).
+            var alongEdge = layout.Crossing == null;
             for (var arm = 0; arm < 3; arm++)
             {
                 var places = LateralPlaces(arm);
@@ -607,7 +742,12 @@ namespace OmsiMapEditor.OMSI
                         : arm == 1 ? (row == 0 ? frame.Length : downStation) - frame.MouthStation
                         : row == 0 ? layout.Arm.Length : stopAlong;
                     for (var index = 0; index < places.Count; index++)
-                        AddAnchor(arm, row, index, along, places[index].Key, places[index].Value);
+                    {
+                        var at = along;
+                        if (arm == 2 && row == 1 && alongEdge)
+                            at = MeetsClearLine(places[index].Key, clear) ?? stopAlong;
+                        AddAnchor(arm, row, index, at, places[index].Key, places[index].Value);
+                    }
                 }
                 if (arm < 2)
                     AddCycleCrossingCorners(arm);
@@ -673,45 +813,169 @@ namespace OmsiMapEditor.OMSI
         }
 
         /// <summary>
-        /// Where along the side arm a give-way line lies: as far out as any place across the arm meets the line it keeps clear of, the
-        /// main carriageway's edge or, with a cycle crossing, its outer edge and <see cref="CycleCrossingClearance"/> beyond; never
-        /// beyond the port.
+        /// The line a give-way line keeps clear of, in t as seen on the mouth's side: the main carriageway's edge or, with a cycle
+        /// crossing, its outer edge and <see cref="CycleCrossingClearance"/> beyond. It follows the main road round a bend.
         /// </summary>
-        private double StopAlong()
+        private double ClearLine()
         {
             var clear = roadEdge;
             foreach (var shape in CycleCrossings())
                 foreach (var point in shape.Points)
                     clear = Math.Max(clear, sigma * point.T + CycleCrossingClearance);
+            return clear;
+        }
+
+        /// <summary>
+        /// How far along the side arm a place across it meets the line a give-way line keeps clear of; never beyond the port. Null
+        /// where it does not meet it within the arm's length either way.
+        /// </summary>
+        private double? MeetsClearLine(double lateral, double clear)
+        {
+            double Beyond(double along)
+            {
+                Place(2, along, lateral, out var x, out var y, out _);
+                frame.ToCurve(x, y, out _, out var t);
+                return sigma * t - clear;
+            }
+            var length = layout.Arm.Length;
+            double low = -length, high = length;
+            if (Beyond(high) < 0.0 || Beyond(low) >= 0.0)
+                return null;
+            for (var step = 0; step < 60; step++)
+            {
+                var middle = (low + high) / 2.0;
+                if (Beyond(middle) < 0.0)
+                    low = middle;
+                else
+                    high = middle;
+            }
+            return Math.Min(length, high);
+        }
+
+        /// <summary>
+        /// The farthest along the side arm any place across it meets the line a give-way line keeps clear of (<see cref="ClearLine"/>);
+        /// never beyond the port. The row over a sidewalk crossing lies there, and the reach of arrows on the side arm counts from it.
+        /// </summary>
+        private double StopAlong(double clear)
+        {
             var length = layout.Arm.Length;
             var farthest = double.NegativeInfinity;
             foreach (var place in sidePlaces)
             {
-                double Beyond(double along)
+                var meets = MeetsClearLine(place.Key, clear);
+                if (meets.HasValue)
+                    farthest = Math.Max(farthest, meets.Value);
+                else
                 {
-                    Place(2, along, place.Key, out var x, out var y, out _);
+                    // Beyond the line all the way: the place counts from the arm's far end inwards, as before.
+                    Place(2, -length, place.Key, out var x, out var y, out _);
                     frame.ToCurve(x, y, out _, out var t);
-                    return sigma * t - clear;
+                    if (sigma * t - clear >= 0.0)
+                        farthest = Math.Max(farthest, -length);
                 }
-                double low = -length, high = length;
-                if (Beyond(high) < 0.0)
-                    continue;
-                if (Beyond(low) >= 0.0)
-                {
-                    farthest = Math.Max(farthest, low);
-                    continue;
-                }
-                for (var step = 0; step < 60; step++)
-                {
-                    var middle = (low + high) / 2.0;
-                    if (Beyond(middle) < 0.0)
-                        low = middle;
-                    else
-                        high = middle;
-                }
-                farthest = Math.Max(farthest, high);
             }
             return double.IsNegativeInfinity(farthest) ? 0.0 : Math.Min(length, farthest);
+        }
+
+        /// <summary>
+        /// The corners' kerb lines and the outline of the mouth's carriageway: along the main carriageway's edge from the upstream corner
+        /// to the downstream one, round the downstream corner, along the side carriageway's edge to the port, across the port and back
+        /// along the other edge and round the upstream corner.
+        /// </summary>
+        private void MakeMouthOutline()
+        {
+            OmsiRoadPieceCornerLayout up = null, down = null;
+            foreach (var corner in layout.Corners)
+            {
+                if (corner.Curve.Count < 2)
+                    continue;
+                var line = new List<double[]>(corner.Curve.Count);
+                foreach (var point in corner.Curve)
+                    line.Add(new[] { point.X, point.Y });
+                cornerCurves.Add(line);
+                if (corner.Upstream)
+                    up = corner;
+                else
+                    down = corner;
+            }
+            if (up == null || down == null)
+                return;
+            var upFoot = up.Curve[0];
+            var downFoot = down.Curve[0];
+            frame.ToCurve(upFoot.X, upFoot.Y, out var upS, out var upT);
+            frame.ToCurve(downFoot.X, downFoot.Y, out var downS, out var downT);
+            mouthOutline.Add(new[] { upFoot.X, upFoot.Y });
+            var count = Math.Max(1, OmsiRoadPieceLayout.StepCount(Math.Abs(downS - upS) / RouteStep));
+            for (var step = 1; step < count; step++)
+            {
+                var share = (double)step / count;
+                frame.ToLocal(upS + (downS - upS) * share, upT + (downT - upT) * share, out var x, out var y);
+                mouthOutline.Add(new[] { x, y });
+            }
+            foreach (var point in down.Curve)
+                mouthOutline.Add(new[] { point.X, point.Y });
+            foreach (var end in new[] { down.Curve[down.Curve.Count - 1], up.Curve[up.Curve.Count - 1] })
+            {
+                LocateOn(2, end.X, end.Y, out _, out var across);
+                Place(2, layout.Arm.Length, across, out var x, out var y, out _);
+                mouthOutline.Add(new[] { x, y });
+            }
+            for (var index = up.Curve.Count - 1; index >= 1; index--)
+                mouthOutline.Add(new[] { up.Curve[index].X, up.Curve[index].Y });
+        }
+
+        // ---- Where free points lie ----
+
+        /// <summary>
+        /// On the main road's band (between the piece's ends, across its outermost places and <paramref name="reach"/> beyond, over the
+        /// mouth too), in the mouth's carriageway round the corners (<see cref="MakeMouthOutline"/>) or within reach of it, or on the side
+        /// arm's band (from <paramref name="reach"/> inside the mouth point to the port, across its outermost places and reach beyond).
+        /// </summary>
+        public bool OnCarriageway(double x, double y, double reach)
+        {
+            if (double.IsNaN(x) || double.IsInfinity(x) || double.IsNaN(y) || double.IsInfinity(y))
+                return false;
+            reach = double.IsNaN(reach) || reach < 0.0 ? 0.0 : reach;
+            frame.ToCurve(x, y, out var s, out var t);
+            if (s >= 0.0 && s <= frame.Length && t >= mainLeast - reach && t <= mainMost + reach)
+                return true;
+            LocateOn(2, x, y, out var along, out var across);
+            if (along >= -reach && along <= layout.Arm.Length && across >= sideLeast - reach && across <= sideMost + reach)
+                return true;
+            return OmsiMarkingOutline.InOrNear(mouthOutline, x, y, reach);
+        }
+
+        /// <summary>
+        /// The nearest point on a corner's kerb line or on the main carriageway's edge on the mouth's side (between the piece's ends),
+        /// which lies before a verge at carriageway height where the main road's outermost place does not.
+        /// </summary>
+        public bool NearestEdge(double x, double y, double reach, out double edgeX, out double edgeY, out double directionX, out double directionY)
+        {
+            edgeX = edgeY = directionX = directionY = 0.0;
+            if (double.IsNaN(x) || double.IsInfinity(x) || double.IsNaN(y) || double.IsInfinity(y) || double.IsNaN(reach) || reach < 0.0)
+                return false;
+            var best = double.MaxValue;
+            foreach (var curve in cornerCurves)
+                if (OmsiMarkingOutline.Nearest(curve, x, y, reach, out var distance, out var footX, out var footY, out var alongX, out var alongY) && distance < best)
+                {
+                    best = distance;
+                    edgeX = footX;
+                    edgeY = footY;
+                    directionX = alongX;
+                    directionY = alongY;
+                }
+            frame.ToCurve(x, y, out var s, out var t);
+            var edgeT = sigma * roadEdge;
+            if (s >= 0.0 && s <= frame.Length && Math.Abs(t - edgeT) <= reach && Math.Abs(t - edgeT) < best)
+            {
+                best = Math.Abs(t - edgeT);
+                frame.ToLocal(s, edgeT, out edgeX, out edgeY);
+                frame.ToLocal(s + 1.0, edgeT, out var aheadX, out var aheadY);
+                var length = Math.Sqrt((aheadX - edgeX) * (aheadX - edgeX) + (aheadY - edgeY) * (aheadY - edgeY));
+                directionX = (aheadX - edgeX) / length;
+                directionY = (aheadY - edgeY) / length;
+            }
+            return best <= reach;
         }
 
         // ---- Placing and locating ----

@@ -146,7 +146,7 @@ namespace OmsiMapEditor.OMSI
     {
         private readonly List<OmsiMarkingLine> lines;
         private readonly Dictionary<string, string> pointPlaces = new Dictionary<string, string>(StringComparer.Ordinal);
-        private readonly Dictionary<int, List<double>> rowAlongs = new Dictionary<int, List<double>>();
+        private readonly Dictionary<int, List<List<double[]>>> rows = new Dictionary<int, List<List<double[]>>>();
         private List<List<double[]>> linePaths;
 
         internal OmsiMarkingSnapTargets(IOmsiMarkingFrame frame, OmsiMarkingSet set, List<OmsiMarkingAnchor> anchors, List<OmsiMarkingAnchor> crossings)
@@ -194,15 +194,15 @@ namespace OmsiMapEditor.OMSI
             return key != null && pointPlaces.TryGetValue(key, out var place) ? place : null;
         }
 
-        /// <summary>Where along an arm its rows of anchors lie, in the order of the rows.</summary>
-        internal List<double> RowAlongs(int arm)
+        /// <summary>The rows of anchors of an arm (<see cref="OmsiJunctionMarkings.Rows"/>), worked out on first use.</summary>
+        internal List<List<double[]>> Rows(int arm)
         {
-            if (!rowAlongs.TryGetValue(arm, out var alongs))
+            if (!rows.TryGetValue(arm, out var armRows))
             {
-                alongs = OmsiJunctionMarkings.RowAlongs(Frame, arm);
-                rowAlongs.Add(arm, alongs);
+                armRows = OmsiJunctionMarkings.Rows(Frame, arm);
+                rows.Add(arm, armRows);
             }
-            return alongs;
+            return armRows;
         }
 
         /// <summary>The path of each of the set's lines in their order, null for a line without one; empty without lines.</summary>
