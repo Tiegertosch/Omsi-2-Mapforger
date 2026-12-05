@@ -3175,6 +3175,13 @@ Ergänzt ADR 044 (Fahrbahnmarkierungen an erzeugten Kreuzungen) und ADR 045 (Mar
 - **Goldtests:** unverändert grün. Validierung siehe `DevelopmentSetup.md`.
 - **Offen:** Handtest des Projektinhabers (Gabelung am Eckbogen, Warnung an der Gehwegüberfahrt), openOMSI-Fahrt.
 
+**Nachtrag „Handtest E7/E8 bestanden“** (5. Dezember 2026, Zweig `feature/junction-builder`, Stand 54af62c):
+
+- **Ergebnis:** Der Projektinhaber hat E7 und E8 samt aller Nacharbeiten (`c44abab` bis `54af62c`) von Hand getestet, im Editor und in openOMSI. Die Markierungen werden in openOMSI alle korrekt angezeigt. Kein Befund mehr offen aus dem Handtest.
+- **Entscheidungen des Projektinhabers:** Eine Klickzeit von etwa 0,5 s je Markierungsänderung ist in Ordnung, `RefitTerrainAtJunctions` bleibt. Die Wartelinie liegt in der Flucht des Hauptfahrbahnrands. Eine Gehwegüberfahrt bekommt keine Wartelinie und keinen Breitstrich, sondern eine durchgehende Randlinie. Die Randlinie am Radweg-Profil läuft ohne Schnitt über die Mündung.
+- **Offen (nicht beantwortet, für später):** Ob am Bordstein bei Park- oder Radstreifen auf Fahrbahnhöhe ohne eigene Randlinie ein Breitstrich gehört. Wunsch des Projektinhabers: Rauschen und Abnutzung in den Markierungstexturen (weiß, gelb, rot), ausdrücklich nach E9.
+- **Nächste Etappe:** E9 (Abschlussprüfung, Doku, Player-Build mit „Record Reviewed Player Assets“ vor dem Release).
+
 ## ADR 107: Gelände unter Straßen für openOMSI – anpassen statt ausschneiden
 
 **Datum:** 29. November 2026 · **Status:** Angenommen vom Projektinhaber (29. November 2026), auch die Abweichung von ADR 022/040. Nicht committet, Spieltest in openOMSI offen.
