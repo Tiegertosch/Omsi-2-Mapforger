@@ -77,7 +77,13 @@ namespace OmsiMapEditor.UI
         private readonly TextField ownUrlField = new TextField();
         private readonly TextField ownAttributionField = new TextField();
         private readonly IntegerField ownZoomField = new IntegerField { value = 19 };
-        private readonly Toggle ownWmsToggle = new Toggle();
+        private readonly DropdownField ownKindField = new DropdownField();
+        private readonly DropdownField elevationSourceField = new DropdownField();
+        private readonly Label terrainNote = new Label();
+        private string terrainAttribution;
+        private IReadOnlyList<OmsiImagerySource> shownElevationSources = new List<OmsiImagerySource>();
+        private static readonly OmsiImageryKind[] OwnKinds = { OmsiImageryKind.Imagery, OmsiImageryKind.Wms, OmsiImageryKind.Terrarium, OmsiImageryKind.TerrainRgb, OmsiImageryKind.FloatTiffDem };
+        private static string[] OwnKindNames => new[] { Loc.T("satellite.own.kind.xyz"), Loc.T("satellite.own.kind.wms", ("bbox", "{bbox}")), Loc.T("satellite.own.kind.terrarium"), Loc.T("satellite.own.kind.terrainrgb"), Loc.T("satellite.own.kind.demtiff", ("bbox", "{bbox}")) };
         private readonly Label ownProblem = new Label();
 
         /// <summary>The choices of "Picture of a tile" and the edges they stand for; 0 for every pixel of the source.</summary>
@@ -275,6 +281,12 @@ namespace OmsiMapEditor.UI
             picturesTab.Add(loadRow);
             // The heights button belongs to the terrain tab, at its top.
             Section(terrainTab, "satellite.section.terrain");
+            var elevationRow = Row(terrainTab, "satellite.elevation_source");
+            elevationSourceField.AddToClassList("new-map-dropdown");
+            LocBindings.Tooltip(elevationSourceField, "satellite.elevation_source.tooltip");
+            SetElevationSources(OmsiImagerySource.Elevation);
+            elevationSourceField.RegisterValueChangedCallback(evt => ElevationSourceChanged?.Invoke(elevationSourceField.index <= 0 ? null : evt.newValue));
+            elevationRow.Add(elevationSourceField);
             terrainTab.Add(heightsOnlyButton);
             LocBindings.Text(autoToggle, "satellite.auto");
             OptionControls.AsCheck(autoToggle);
@@ -322,7 +334,7 @@ namespace OmsiMapEditor.UI
             measureButton = Button("satellite.measure", () => MeasureAgainRequested?.Invoke(), "satellite.measure.tooltip");
             baseRow.Add(measureButton);
             terrainTab.Add(baseRow);
-            var terrainNote = LocBindings.NewLabel("satellite.terrain_note");
+            ShowTerrainAttribution(null);
             terrainNote.AddToClassList("satellite-attribution");
             terrainTab.Add(terrainNote);
 
@@ -425,15 +437,17 @@ namespace OmsiMapEditor.UI
             Field(Row(own, "satellite.own.attribution"), ownAttributionField, "satellite.own.attribution.tooltip");
             foreach (var field in new[] { ownNameField, ownUrlField, ownAttributionField })
                 field.AddToClassList("satellite-wide-field");
-            // The finest zoom is a row like the ones above it (label column, field), the WMS switch follows on its own line.
+            // The finest zoom and server type use the same label and field rows as the URL.
             var zoomRow = Row(own, "satellite.own.zoom");
             ownZoomField.AddToClassList("picker-field");
             ownZoomField.AddToClassList("new-map-number");
             LocBindings.Tooltip(ownZoomField, "satellite.own.zoom.tooltip");
             zoomRow.Add(ownZoomField);
-            LocBindings.Text(ownWmsToggle, "satellite.own.wms", ("bbox", "{bbox}"));
-            OptionControls.AsCheck(ownWmsToggle);
-            own.Add(ownWmsToggle);
+            ownKindField.choices = new List<string>(OwnKindNames);
+            ownKindField.SetValueWithoutNotify(OwnKindNames[0]);
+            ownKindField.AddToClassList("new-map-dropdown");
+            LocBindings.Tooltip(ownKindField, "satellite.own.kind.tooltip");
+            Row(own, "satellite.own.kind").Add(ownKindField);
             var serverNote = new Label();
             LocBindings.Text(serverNote, "satellite.own.url_note", ("zxy", "{z} {x} {y}"), ("bbox", "{bbox}"), ("widthHeight", "{width} {height}"), ("key", "{key}"));
             serverNote.AddToClassList("satellite-note");
@@ -444,7 +458,7 @@ namespace OmsiMapEditor.UI
             own.Add(Button("satellite.own.add", () =>
             {
                 ownProblem.text = string.Empty;
-                OwnSourceAdded?.Invoke(ownNameField.value, ownUrlField.value, ownAttributionField.value, ownZoomField.value, ownWmsToggle.value);
+                OwnSourceAdded?.Invoke(ownNameField.value, ownUrlField.value, ownAttributionField.value, ownZoomField.value, OwnKinds[Math.Max(0, ownKindField.index)]);
             }, "satellite.own.add.tooltip", "plus"));
             own.Add(ownSourceRows);
             moreTab.Add(own);
@@ -485,6 +499,7 @@ namespace OmsiMapEditor.UI
 
         /// <summary>The source chosen by name, or null for the sharpest.</summary>
         public event Action<string> SourceChanged;
+        public event Action<string> ElevationSourceChanged;
 
         /// <summary>Loading asked for: the selected tile only or all, pictures, heights.</summary>
         public event Action<bool, bool, bool> LoadRequested;
@@ -503,8 +518,8 @@ namespace OmsiMapEditor.UI
         /// <summary>A key was typed for a source, by the source's name; empty to take it away.</summary>
         public event Action<string, string> KeyChanged;
 
-        /// <summary>An own tile server: name, URL, attribution, finest zoom, WMS.</summary>
-        public event Action<string, string, string, int, bool> OwnSourceAdded;
+        /// <summary>An own tile server: name, URL, attribution, finest zoom, and imagery or elevation encoding.</summary>
+        public event Action<string, string, string, int, OmsiImageryKind> OwnSourceAdded;
 
         public event Action<string> OwnSourceRemoved;
 
@@ -555,6 +570,7 @@ namespace OmsiMapEditor.UI
             opacitySlider.SetValueWithoutNotify((float)settings.ImageryOpacity);
             ShowOpacity((float)settings.ImageryOpacity);
             sourceField.SetValueWithoutNotify(chosenSource != null && sourceField.choices.Contains(chosenSource) ? chosenSource : SharpestChoice);
+            elevationSourceField.SetValueWithoutNotify(elevationSourceField.choices.Contains(settings.ElevationSource) ? settings.ElevationSource : Loc.T("satellite.elevation_best"));
             pictureSizeField.SetValueWithoutNotify(PictureSizeNames[Math.Max(0, Array.IndexOf(PictureSizes, settings.PictureSize))]);
             heightsToggle.SetValueWithoutNotify(settings.WithTerrain);
             autoToggle.SetValueWithoutNotify(settings.AutoNewTiles);
@@ -566,6 +582,13 @@ namespace OmsiMapEditor.UI
         {
             searchField.textEdition.placeholder = Loc.T("satellite.search.placeholder");
             var chosenName = sourceField.index <= 0 ? null : sourceField.value;
+            var elevationName = elevationSourceField.index <= 0 ? null : elevationSourceField.value;
+            var kindIndex = Math.Max(0, ownKindField.index);
+            ownKindField.choices = new List<string>(OwnKindNames);
+            ownKindField.SetValueWithoutNotify(OwnKindNames[kindIndex]);
+            SetElevationSources(shownElevationSources);
+            elevationSourceField.SetValueWithoutNotify(elevationName ?? Loc.T("satellite.elevation_best"));
+            ShowTerrainAttribution(terrainAttribution);
             var sizeIndex = Math.Max(0, pictureSizeField.index);
             SetSources(shownSources);
             sourceField.SetValueWithoutNotify(chosenName != null && sourceField.choices.Contains(chosenName) ? chosenName : SharpestChoice);
@@ -574,6 +597,23 @@ namespace OmsiMapEditor.UI
             if (placing)
                 SetPlacing(true);
             UpdateButtons();
+        }
+
+        public void SetElevationSources(IEnumerable<OmsiImagerySource> sources)
+        {
+            shownElevationSources = new List<OmsiImagerySource>(sources);
+            var choices = new List<string> { Loc.T("satellite.elevation_best") };
+            foreach (var source in shownElevationSources)
+                choices.Add(source.Name);
+            elevationSourceField.choices = choices;
+            if (!choices.Contains(elevationSourceField.value))
+                elevationSourceField.SetValueWithoutNotify(choices[0]);
+        }
+
+        public void ShowTerrainAttribution(string text)
+        {
+            terrainAttribution = text;
+            terrainNote.text = string.IsNullOrEmpty(text) ? Loc.T("satellite.terrain_note") : text;
         }
 
         public void SetSources(IEnumerable<OmsiImagerySource> sources)
@@ -595,11 +635,12 @@ namespace OmsiMapEditor.UI
         {
             keyRows.Clear();
             ownSourceRows.Clear();
+            var shownKeys = new HashSet<string>();
             foreach (var source in sources)
             {
-                if (source.NeedsKey)
+                if (source.NeedsKey && shownKeys.Add(source.KeyAlias ?? source.Name))
                 {
-                    var name = source.Name;
+                    var name = source.KeyAlias ?? source.Name;
                     var row = RowText(keyRows, name);
                     var field = new TextField { isPasswordField = true, value = key(name) ?? string.Empty };
                     field.textEdition.placeholder = Loc.T("satellite.key.placeholder");
@@ -617,7 +658,11 @@ namespace OmsiMapEditor.UI
                     var name = source.Name;
                     var row = new VisualElement();
                     row.AddToClassList("satellite-row");
-                    var label = new Label(Loc.T("satellite.own.source", ("name", name), ("wms", source.Kind == OmsiImageryKind.Wms ? "yes" : "no"), ("zoom", source.MaxZoom)));
+                    var kindCode = source.Kind == OmsiImageryKind.Wms ? "wms" :
+                        source.Kind == OmsiImageryKind.Terrarium ? "terrarium" :
+                        source.Kind == OmsiImageryKind.TerrainRgb ? "terrainrgb" :
+                        source.Kind == OmsiImageryKind.FloatTiffDem ? "demtiff" : "xyz";
+                    var label = new Label(Loc.T("satellite.own.source", ("name", name), ("kind", kindCode), ("zoom", source.MaxZoom)));
                     label.AddToClassList("satellite-note");
                     label.AddToClassList("satellite-grow");
                     row.Add(label);

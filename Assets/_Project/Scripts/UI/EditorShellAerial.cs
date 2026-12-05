@@ -58,6 +58,7 @@ namespace OmsiMapEditor.UI
         private List<OmsiTerrainEdge> steppedEdges = new List<OmsiTerrainEdge>();
         private float sharpCheckedAt;
         private string aerialMapKey;
+        private OmsiImagerySource loadedElevationSource;
 
         // Tiles added while "New tiles get pictures by themselves" is ticked, by position, waiting for the load running now.
         private readonly List<KeyValuePair<int, int>> autoTiles = new List<KeyValuePair<int, int>>();
@@ -117,6 +118,15 @@ namespace OmsiMapEditor.UI
                     return;
                 geoSettings.Source = name;
                 SaveGeo();
+            };
+            satelliteWindow.ElevationSourceChanged += name =>
+            {
+                if (geoSettings == null)
+                    return;
+                loadedElevationSource = null;
+                geoSettings.ElevationSource = name;
+                SaveGeo();
+                UpdateTerrainAttribution();
             };
             satelliteWindow.LoadRequested += (selectedOnly, pictures, heights) => StartAerialLoad(selectedOnly, pictures, heights);
             satelliteWindow.CancelRequested += () =>
@@ -188,29 +198,41 @@ namespace OmsiMapEditor.UI
                 SaveImageryPreferences();
                 SetStatusT(string.IsNullOrWhiteSpace(key) ? "aerial.key.removed" : "aerial.key.kept", ("name", name)); // i18n:keys
             };
-            satelliteWindow.OwnSourceAdded += (name, url, attribution, zoom, wms) =>
+            satelliteWindow.OwnSourceAdded += (name, url, attribution, zoom, kind) =>
             {
                 OmsiImagerySource source;
                 try
                 {
-                    source = OmsiImagerySource.Own(name, url, attribution, zoom, wms);
+                    source = OmsiImagerySource.Own(name, url, attribution, zoom, kind);
                 }
                 catch (ArgumentException exception)
                 {
                     satelliteWindow.ShowOwnSourceProblem(exception.Message);
                     return;
                 }
-                if (imageryPreferences.All().Exists(item => item.Name == source.Name) || source.Name == OmsiImagerySource.OsmMap.Name)
+                if (imageryPreferences.All().Exists(item => item.Name == source.Name) || imageryPreferences.AllElevation().Exists(item => item.Name == source.Name) || source.Name == OmsiImagerySource.OsmMap.Name)
                 {
                     satelliteWindow.ShowOwnSourceProblem(Loc.T("aerial.own.exists"));
                     return;
                 }
-                if (!wms && !(url.Contains("{z}") && url.Contains("{x}") && url.Contains("{y}")) || wms && !url.Contains("{bbox}"))
+                var hasTile = url.Contains("{z}") && url.Contains("{x}") && url.Contains("{y}");
+                var hasBbox = url.Contains("{bbox}");
+                if (kind == OmsiImageryKind.Wms && !hasBbox)
                 {
-                    satelliteWindow.ShowOwnSourceProblem(wms ? Loc.T("aerial.own.wms_needs", ("bbox", "{bbox}")) : Loc.T("aerial.own.tile_needs", ("z", "{z}"), ("x", "{x}"), ("y", "{y}")));
+                    satelliteWindow.ShowOwnSourceProblem(Loc.T("aerial.own.wms_needs", ("bbox", "{bbox}")));
                     return;
                 }
-                imageryPreferences.Sources.Add(source);
+                if (kind == OmsiImageryKind.FloatTiffDem && !hasBbox && !hasTile)
+                {
+                    satelliteWindow.ShowOwnSourceProblem(Loc.T("aerial.own.demtiff_needs", ("bbox", "{bbox}"), ("z", "{z}"), ("x", "{x}"), ("y", "{y}")));
+                    return;
+                }
+                if (kind != OmsiImageryKind.Wms && kind != OmsiImageryKind.FloatTiffDem && !hasTile)
+                {
+                    satelliteWindow.ShowOwnSourceProblem(Loc.T("aerial.own.tile_needs", ("z", "{z}"), ("x", "{x}"), ("y", "{y}")));
+                    return;
+                }
+                (source.IsElevation ? imageryPreferences.ElevationSources : imageryPreferences.Sources).Add(source);
                 SaveImageryPreferences();
                 satelliteWindow.ShowOwnSourceProblem(null);
                 ShowImagerySources();
@@ -218,6 +240,7 @@ namespace OmsiMapEditor.UI
             satelliteWindow.OwnSourceRemoved += name =>
             {
                 imageryPreferences.Sources.RemoveAll(source => source.Name == name);
+                imageryPreferences.ElevationSources.RemoveAll(source => source.Name == name);
                 imageryPreferences.Keys.Remove(name);
                 SaveImageryPreferences();
                 ShowImagerySources();
@@ -307,6 +330,7 @@ namespace OmsiMapEditor.UI
             var world = currentSummary.UsesWorldCoordinates;
             satelliteWindow.Show(geoSettings, world, geoSettings.Source);
             satelliteWindow.ShowAnchor(world ? null : geoSettings.Anchor, world);
+            UpdateTerrainAttribution();
             satelliteTileChosen = null;
             var map = satelliteWindow.WorldMap;
             map.Outlines.Clear();
@@ -489,6 +513,17 @@ namespace OmsiMapEditor.UI
                     : null
             };
             job.Tiles.AddRange(tiles);
+            if (heights)
+            {
+                var elevation = imageryPreferences.AllElevation();
+                var chosenElevation = elevation.Find(source => source.Name == geoSettings.ElevationSource);
+                if (chosenElevation != null)
+                    job.ElevationSources.Add(chosenElevation);
+                else
+                    foreach (var source in elevation)
+                        if (imageryPreferences.Usable(source))
+                            job.ElevationSources.Add(source);
+            }
             if (pictures)
             {
                 var chosen = FindImagerySource(geoSettings.Source);
@@ -616,6 +651,8 @@ namespace OmsiMapEditor.UI
                         // The inspector was drawn with the new heights but before this; it proposes the water from it.
                         RenderInspector();
                     }
+                    loadedElevationSource = job.ChosenElevationSource;
+                    UpdateTerrainAttribution();
                     steppedEdges = stepped;
                     var steppedTiles = new HashSet<long>();
                     foreach (var edge in stepped)
@@ -923,7 +960,17 @@ namespace OmsiMapEditor.UI
                 return;
             var all = imageryPreferences.All();
             satelliteWindow.SetSources(all);
+            var elevation = imageryPreferences.AllElevation();
+            satelliteWindow.SetElevationSources(elevation);
+            all.AddRange(elevation);
             satelliteWindow.ShowKeys(all, name => imageryPreferences.Key(name));
+            UpdateTerrainAttribution();
+        }
+
+        private void UpdateTerrainAttribution()
+        {
+            var chosen = imageryPreferences.AllElevation().Find(source => source.Name == geoSettings?.ElevationSource);
+            satelliteWindow?.ShowTerrainAttribution(chosen?.Attribution ?? loadedElevationSource?.Attribution);
         }
 
         /// <summary>
@@ -1453,6 +1500,7 @@ namespace OmsiMapEditor.UI
                 return;
             }
             aerialMapKey = mapKey;
+            loadedElevationSource = null;
             satelliteTabChosen = false;
             autoTiles.Clear();
             steppedEdges = new List<OmsiTerrainEdge>();
@@ -1700,6 +1748,14 @@ namespace OmsiMapEditor.UI
             {
                 geoSettings.PictureSize = pictureSize;
                 SaveGeo();
+            }
+            var elevation = Argument("-satelliteElevation", 1);
+            if (elevation != null && geoSettings != null)
+            {
+                loadedElevationSource = null;
+                geoSettings.ElevationSource = string.Equals(elevation, "best", StringComparison.OrdinalIgnoreCase) ? null : elevation;
+                SaveGeo();
+                ShowGeo();
             }
             var source = Argument("-satelliteSource", 1);
             if (source != null && geoSettings != null)

@@ -7,6 +7,8 @@
   "@aerial.own.wms_needs": "{bbox} is a placeholder of the URL, shown unchanged",
   "aerial.own.tile_needs": "A tile URL needs {z}, {x} and {y}.",
   "@aerial.own.tile_needs": "{z}, {x} and {y} are placeholders of the URL, shown unchanged",
+  "aerial.own.demtiff_needs": "A GeoTIFF elevation URL needs {bbox}, or {z}, {x} and {y}.",
+  "@aerial.own.demtiff_needs": "{bbox}, {z}, {x} and {y} are placeholders of the URL, shown unchanged",
   "aerial.open_map": "Open a map first.",
   "aerial.save_first": "Save the map as a project first (File > Save map project as...): the pictures and the map's place stay in the project.",
   "aerial.search_credit": "{attribution}  ·  Search © OpenStreetMap contributors",
