@@ -7,6 +7,8 @@
   "@aerial.own.wms_needs": "{bbox} is a placeholder of the URL, shown unchanged",
   "aerial.own.tile_needs": "Un tile URL nécessite {z}, {x} et {y}.",
   "@aerial.own.tile_needs": "{z}, {x} and {y} are placeholders of the URL, shown unchanged",
+  "aerial.own.demtiff_needs": "Une URL d'élévation GeoTIFF a besoin de {bbox}, ou de {z}, {x} et {y}.",
+  "@aerial.own.demtiff_needs": "{bbox}, {z}, {x} and {y} are placeholders of the URL, shown unchanged",
   "aerial.open_map": "Ouvrez d'abord une carte.",
   "aerial.save_first": "Enregistrez d'abord la carte en tant que projet (Fichier > Enregistrer le projet de carte sous...) : les images et la place de la carte restent dans le projet.",
   "aerial.search_credit": "{attribution} · Recherche © Contributeurs OpenStreetMap",

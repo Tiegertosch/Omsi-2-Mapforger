@@ -127,6 +127,8 @@ namespace OmsiMapEditor.UI
                 signalWindow.BottomInset = toolBottom;
             if (roadBuilder != null)
                 roadBuilder.BottomInset = toolBottom;
+            if (profilerWindow != null)
+                profilerWindow.BottomInset = toolBottom;
             UpdateRoadDock();
             KeepSatelliteWindowAboveBar();
         }

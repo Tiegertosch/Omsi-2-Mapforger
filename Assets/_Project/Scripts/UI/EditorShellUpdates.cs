@@ -103,7 +103,7 @@ namespace OmsiMapEditor.UI
             if (Argument("-updateSource") is string source)
                 updateSource = source;
             updateInstallWhenFound = Array.IndexOf(args, "-updateInstall") >= 0;
-            if (!Application.isEditor)
+            if (Application.platform == RuntimePlatform.WindowsPlayer)
                 ClearUpdateLeftovers();
 
             if (Argument("-updatedFrom") is string from)
@@ -204,6 +204,8 @@ namespace OmsiMapEditor.UI
         {
             if (Application.isEditor)
                 return Loc.T("updates.problem.editor");
+            if (Application.platform != RuntimePlatform.WindowsPlayer)
+                return Loc.T("updates.problem.manual_install");
             if (release.AssetUrl == null)
                 return Loc.T("updates.problem.no_asset", ("asset", MapWorksUpdates.AssetSuffix.TrimStart('-')));
             try
@@ -223,7 +225,7 @@ namespace OmsiMapEditor.UI
         private void InstallUpdate()
         {
             var release = offeredRelease;
-            if (release == null || updateCancellation != null)
+            if (Application.platform != RuntimePlatform.WindowsPlayer || release == null || updateCancellation != null)
                 return;
             var version = release.Version;
             var staging = Path.Combine(ProgramFolder, MapWorksUpdates.StagingPrefix + version);

@@ -433,6 +433,8 @@ namespace OmsiMapEditor.OMSI
 
             public void Add(float value)
             {
+                if (float.IsNaN(value) || float.IsInfinity(value))
+                    return;
                 if (counter++ % stride != 0)
                     return;
                 values.Add(value);

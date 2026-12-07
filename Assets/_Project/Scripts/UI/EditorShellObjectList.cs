@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Threading.Tasks;
 using OmsiMapEditor.Core.Localization;
 using OmsiMapEditor.OMSI;
 using UnityEngine;
@@ -17,6 +18,9 @@ namespace OmsiMapEditor.UI
     /// </summary>
     public sealed partial class EditorShellBootstrap
     {
+        /// <summary>Delay in milliseconds before a search filter edit rebuilds the object list rows.</summary>
+        private const long ObjectListFilterDebounceMilliseconds = 120;
+
         /// <summary>The height of a row of the object list in logical pixels; the same value as <c>.objlist-row</c> plus its margin in EditorShell.uss.</summary>
         private const float ObjectRowHeight = 28f;
 
@@ -58,6 +62,7 @@ namespace OmsiMapEditor.UI
         private OmsiPlacedObjectIndex objectIndex;
         private OmsiPlacedObjectRows objectListRows;
         private ListView objectListView;
+        private TextField objectListFilterField;
         private Label objectListSummary;
         private Label objectListEmpty;
         private VisualElement objectListChips;
@@ -65,6 +70,9 @@ namespace OmsiMapEditor.UI
         private bool objectListRebuildPending;
         private bool objectListActivating;
         private double objectIndexMilliseconds;
+        private int objectIndexGeneration;
+        private Task<(OmsiPlacedObjectIndex Index, double Milliseconds)> objectIndexTask;
+        private IVisualElementScheduledItem objectListFilterDebounce;
 
         // The -object... arguments of a test run, applied once the list is up.
         private string objectArgOpenGroup;
@@ -99,8 +107,8 @@ namespace OmsiMapEditor.UI
         {
             ResetObjectListForMap();
             objectListRebuildPending = false;
-            var watch = System.Diagnostics.Stopwatch.StartNew();
-            RebuildObjectIndex();
+            objectIndex = null;
+            objectListRows = null;
             var tab = new VisualElement();
             tab.AddToClassList("objlist");
 
@@ -110,7 +118,8 @@ namespace OmsiMapEditor.UI
             filter.AddToClassList("browser-filter");
             filter.textEdition.placeholder = Loc.T("objects.list.filter");
             filter.tooltip = Loc.T("objects.list.filter.tooltip");
-            filter.SetEnabled(objectIndex.ObjectCount > 0);
+            filter.SetEnabled(false);
+            objectListFilterField = filter;
             tab.Add(filter);
 
             var arrangement = new VisualElement();
@@ -139,7 +148,7 @@ namespace OmsiMapEditor.UI
                 objectListChips.Add(button);
             }
             // The origin is known only after the installation was read; until then the chips stay away.
-            objectListChips.style.display = objectIndex.HasOrigins && objectIndex.ObjectCount > 0 ? DisplayStyle.Flex : DisplayStyle.None;
+            objectListChips.style.display = DisplayStyle.None;
             tab.Add(objectListChips);
 
             objectListSummary = new Label();
@@ -156,7 +165,7 @@ namespace OmsiMapEditor.UI
             filter.RegisterValueChangedCallback(evt =>
             {
                 objectListFilter = evt.newValue ?? string.Empty;
-                RebuildObjectRows(false, "filter");
+                ScheduleObjectFilterRebuild();
             });
             // Down from the search field goes into the list.
             filter.RegisterCallback<KeyDownEvent>(evt =>
@@ -168,11 +177,7 @@ namespace OmsiMapEditor.UI
                 evt.StopPropagation();
             }, TrickleDown.TrickleDown);
 
-            var indexMs = objectIndexMilliseconds;
-            RebuildObjectRows(true, "open");
-            Debug.Log("Object list: opened in " + watch.Elapsed.TotalMilliseconds.ToString("0.0", CultureInfo.InvariantCulture) + " ms (index " + indexMs.ToString("0.0", CultureInfo.InvariantCulture) +
-                      " ms for " + objectIndex.ObjectCount + " objects in " + objectIndex.Types.Count + " types and " + objectIndex.Tiles.Count + " tiles, origins " +
-                      (objectIndex.HasOrigins ? "known" : "not yet known") + ").");
+            StartObjectIndexBuild(true, "open");
             return tab;
         }
 
@@ -389,6 +394,107 @@ namespace OmsiMapEditor.UI
             objectIndexMilliseconds = watch.Elapsed.TotalMilliseconds;
         }
 
+        private void StartObjectIndexBuild(bool keepScroll, string reason)
+        {
+            if (currentSummary == null)
+                return;
+            var generation = ++objectIndexGeneration;
+            var summary = currentSummary;
+            var tiles = new List<OmsiTileSummary>(summary.Tiles);
+            var origins = contentOrigins;
+            Func<string, OmsiContentOrigin> originOf = origins != null ? (Func<string, OmsiContentOrigin>)origins.Of : null;
+            objectIndexStale = false;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            if (rootElement == null)
+            {
+                objectIndex = OmsiPlacedObjectIndex.Build(tiles, originOf);
+                objectIndexMilliseconds = watch.Elapsed.TotalMilliseconds;
+                ApplyBuiltObjectIndex(keepScroll, reason, watch.Elapsed.TotalMilliseconds);
+                return;
+            }
+            var task = Task.Run(() =>
+            {
+                var buildWatch = System.Diagnostics.Stopwatch.StartNew();
+                var built = OmsiPlacedObjectIndex.Build(tiles, originOf);
+                buildWatch.Stop();
+                return (Index: built, Milliseconds: buildWatch.Elapsed.TotalMilliseconds);
+            });
+            objectIndexTask = task;
+            IVisualElementScheduledItem poll = null;
+            poll = rootElement.schedule.Execute(() =>
+            {
+                if (!task.IsCompleted)
+                    return;
+                poll.Pause();
+                if (generation != objectIndexGeneration || !barPopupOpen || projectTab != ProjectTab.Objects || objectListView == null || currentSummary != summary)
+                    return;
+                objectIndexTask = null;
+                if (task.IsFaulted)
+                {
+                    Debug.LogException(task.Exception?.GetBaseException() ?? task.Exception);
+                    return;
+                }
+                var result = task.Result;
+                objectIndex = result.Index;
+                objectIndexMilliseconds = result.Milliseconds;
+                ApplyBuiltObjectIndex(keepScroll, reason, watch.Elapsed.TotalMilliseconds);
+            }).Every(50);
+        }
+
+        private void ApplyBuiltObjectIndex(bool keepScroll, string reason, double elapsedMilliseconds)
+        {
+            if (objectIndex == null || objectListView == null)
+                return;
+            if (contentOrigins != null && !objectIndex.HasOrigins)
+                objectIndex.ResolveOrigins(contentOrigins.Of);
+            objectListFilterField?.SetEnabled(objectIndex.ObjectCount > 0);
+            if (objectListChips != null)
+                objectListChips.style.display = objectIndex.HasOrigins && objectIndex.ObjectCount > 0 ? DisplayStyle.Flex : DisplayStyle.None;
+            RebuildObjectRows(keepScroll, reason);
+            if (string.Equals(reason, "open", StringComparison.Ordinal))
+                Debug.Log("Object list: opened in " + elapsedMilliseconds.ToString("0.0", CultureInfo.InvariantCulture) + " ms (index " +
+                          objectIndexMilliseconds.ToString("0.0", CultureInfo.InvariantCulture) + " ms for " + objectIndex.ObjectCount + " objects in " +
+                          objectIndex.Types.Count + " types and " + objectIndex.Tiles.Count + " tiles, origins " + (objectIndex.HasOrigins ? "known" : "not yet known") + ").");
+        }
+
+        private void ScheduleObjectFilterRebuild()
+        {
+            objectListFilterDebounce?.Pause();
+            objectListFilterDebounce = null;
+            if (objectListView == null)
+                return;
+            if (rootElement == null)
+            {
+                RebuildObjectRows(false, "filter");
+                return;
+            }
+            objectListFilterDebounce = rootElement.schedule.Execute(() =>
+            {
+                objectListFilterDebounce = null;
+                RebuildObjectRows(false, "filter");
+            }).StartingIn(ObjectListFilterDebounceMilliseconds);
+        }
+
+        private void EnsureObjectIndexReadySync()
+        {
+            if (objectIndex != null || !barPopupOpen || projectTab != ProjectTab.Objects || objectListView == null || currentSummary == null)
+                return;
+            var task = objectIndexTask;
+            objectIndexGeneration++;
+            objectIndexTask = null;
+            if (task != null)
+            {
+                var result = task.GetAwaiter().GetResult();
+                objectIndex = result.Index;
+                objectIndexMilliseconds = result.Milliseconds;
+            }
+            else
+            {
+                RebuildObjectIndex();
+            }
+            ApplyBuiltObjectIndex(true, "open", objectIndexMilliseconds);
+        }
+
         /// <summary>Builds the rows for the filter, arrangement and open groups, and gives them to the list.</summary>
         /// <param name="keepScroll">True keeps the place in the list (a group opened, a change); false starts at the top (a new search).</param>
         private void RebuildObjectRows(bool keepScroll, string reason)
@@ -511,9 +617,14 @@ namespace OmsiMapEditor.UI
         /// <summary>Drops the index and the list when the popup shows something else or is closed.</summary>
         private void ReleaseObjectList()
         {
+            objectIndexGeneration++;
+            objectIndexTask = null;
+            objectListFilterDebounce?.Pause();
+            objectListFilterDebounce = null;
             objectIndex = null;
             objectListRows = null;
             objectListView = null;
+            objectListFilterField = null;
             objectListSummary = null;
             objectListEmpty = null;
             objectListChips = null;
@@ -523,16 +634,15 @@ namespace OmsiMapEditor.UI
         private void ScheduleObjectListRebuild()
         {
             objectIndexStale = true;
-            if (!ObjectListOpen || objectListRebuildPending)
+            if (!barPopupOpen || projectTab != ProjectTab.Objects || objectListView == null || currentSummary == null || objectListRebuildPending)
                 return;
             objectListRebuildPending = true;
             objectListView.schedule.Execute(() =>
             {
                 objectListRebuildPending = false;
-                if (!ObjectListOpen || !objectIndexStale)
+                if (!barPopupOpen || projectTab != ProjectTab.Objects || objectListView == null || currentSummary == null || !objectIndexStale)
                     return;
-                RebuildObjectIndex();
-                RebuildObjectRows(true, "changed");
+                StartObjectIndexBuild(true, "changed");
             }).ExecuteLater(100);
         }
 
@@ -657,6 +767,7 @@ namespace OmsiMapEditor.UI
 
         private void RunObjectListActions()
         {
+            EnsureObjectIndexReadySync();
             if (!ObjectListOpen)
                 return;
             if (objectArgOpenGroup != null)
@@ -674,8 +785,15 @@ namespace OmsiMapEditor.UI
             {
                 // Types the text letter by letter into the search field, as a user does; every letter is one search ("Object list: filter ..." in the log).
                 var field = objectListView.parent.Q<TextField>();
+                objectListFilterDebounce?.Pause();
+                objectListFilterDebounce = null;
                 for (var length = 1; length <= objectArgTyped.Length; length++)
-                    field.value = objectArgTyped.Substring(0, length);
+                {
+                    var typed = objectArgTyped.Substring(0, length);
+                    field.SetValueWithoutNotify(typed);
+                    objectListFilter = typed;
+                    RebuildObjectRows(false, "filter");
+                }
                 objectArgTyped = null;
             }
             if (objectArgClickId.HasValue)

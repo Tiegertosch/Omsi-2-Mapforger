@@ -98,8 +98,8 @@ namespace OmsiMapEditor.OMSI
         public static List<string> FoldersOf(string installationRoot, string top)
         {
             var result = new List<string>();
-            var folder = Path.Combine(installationRoot ?? string.Empty, top);
-            if (string.IsNullOrWhiteSpace(installationRoot) || !Directory.Exists(folder))
+            var folder = string.IsNullOrWhiteSpace(installationRoot) ? null : OmsiRelativePath.ResolveExistingDirectory(installationRoot, top);
+            if (folder == null)
                 return result;
             foreach (var path in Directory.EnumerateDirectories(folder, "*", SearchOption.TopDirectoryOnly))
             {
@@ -129,30 +129,32 @@ namespace OmsiMapEditor.OMSI
         /// </summary>
         public static IEnumerable<string> EnumerateFiles(string installationRoot, string top, string pattern, ICollection<string> excludedFolders)
         {
-            var folder = Path.Combine(installationRoot, top);
-            if (!Directory.Exists(folder))
+            var folder = OmsiRelativePath.ResolveExistingDirectory(installationRoot, top);
+            if (folder == null)
                 yield break;
-            foreach (var file in Directory.EnumerateFiles(folder, pattern, SearchOption.TopDirectoryOnly))
+            var topOnly = new EnumerationOptions { MatchCasing = MatchCasing.CaseInsensitive, AttributesToSkip = 0, IgnoreInaccessible = false };
+            var recursive = new EnumerationOptions { MatchCasing = MatchCasing.CaseInsensitive, AttributesToSkip = 0, IgnoreInaccessible = false, RecurseSubdirectories = true };
+            foreach (var file in Directory.EnumerateFiles(folder, pattern, topOnly))
                 yield return file;
             foreach (var directory in Directory.EnumerateDirectories(folder, "*", SearchOption.TopDirectoryOnly))
             {
                 var name = Path.GetFileName(directory);
                 if (string.Equals(name, EditorFolder, StringComparison.OrdinalIgnoreCase))
                 {
-                    foreach (var file in Directory.EnumerateFiles(directory, pattern, SearchOption.TopDirectoryOnly))
+                    foreach (var file in Directory.EnumerateFiles(directory, pattern, topOnly))
                         yield return file;
                     foreach (var project in Directory.EnumerateDirectories(directory, "*", SearchOption.TopDirectoryOnly))
                     {
                         if (IsExcluded(top + "\\" + EditorFolder + "\\" + Path.GetFileName(project), excludedFolders))
                             continue;
-                        foreach (var file in Directory.EnumerateFiles(project, pattern, SearchOption.AllDirectories))
+                        foreach (var file in Directory.EnumerateFiles(project, pattern, recursive))
                             yield return file;
                     }
                     continue;
                 }
                 if (IsExcluded(top + "\\" + name, excludedFolders))
                     continue;
-                foreach (var file in Directory.EnumerateFiles(directory, pattern, SearchOption.AllDirectories))
+                foreach (var file in Directory.EnumerateFiles(directory, pattern, recursive))
                     yield return file;
             }
         }

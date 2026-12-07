@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using OmsiMapEditor.Core;
 using OmsiMapEditor.OMSI;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -13,7 +14,7 @@ namespace OmsiMapEditor.UI
     /// </summary>
     internal sealed partial class MapCanvasElement
     {
-        private readonly List<Vector2> signalRouteMarkers = new List<Vector2>();
+        private readonly List<OmsiMapPoint> signalRouteMarkers = new List<OmsiMapPoint>();
         private readonly List<Vector2[]> signalRouteLines = new List<Vector2[]>();
         private readonly List<Vector2> signalRoutePoints = new List<Vector2>();
         private readonly List<Vector2[]> signalRouteAlternatives = new List<Vector2[]>();
@@ -26,8 +27,7 @@ namespace OmsiMapEditor.UI
         {
             signalRouteMarkers.Clear();
             if (signals != null && summary != null)
-                foreach (var point in signals)
-                    signalRouteMarkers.Add(WorldToMap(point));
+                signalRouteMarkers.AddRange(signals);
             MarkDirtyRepaint();
         }
 
@@ -95,6 +95,7 @@ namespace OmsiMapEditor.UI
             if (ThreeDimensional)
             {
                 OrbitTarget = middle;
+                OrbitHeight = GroundHeight != null ? GroundHeight(OrbitTarget) : 0f;
                 SetOrbit(OrbitYaw, Mathf.Max(OrbitPitch, 35f), Mathf.Clamp(Mathf.Max(width, height) * 1.6f, 40f, 1500f));
                 return;
             }
@@ -117,68 +118,75 @@ namespace OmsiMapEditor.UI
             MarkDirtyRepaint();
         }
 
-        private void DrawSignalRoutes(Painter2D painter, Rect visible, MapOrbitCamera? camera = null)
+        private void DrawSignalRoutes(Painter2D painter, Rect? viewport, MapOrbitCamera? camera = null)
         {
-            if (!ShowsSignalRoutes)
-                return;
-            var threeDimensional = camera.HasValue;
-            painter.lineJoin = LineJoin.Round;
-            painter.lineCap = LineCap.Round;
-
-            // The other ways of a route being planned: thin and dim, under the way chosen.
-            if (signalRouteAlternatives.Count > 0)
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.CanvasSignalRoutes))
             {
-                // Light, so that it stands out from the rails of the map, which are drawn in the accent family.
-                var dim = (Color)routeColor;
-                dim.a = 0.75f;
-                StrokeRouteLines(painter, signalRouteAlternatives, dim, 3f, threeDimensional, camera);
-            }
+                if (!ShowsSignalRoutes)
+                    return;
+                var threeDimensional = camera.HasValue;
+                painter.lineJoin = LineJoin.Round;
+                painter.lineCap = LineCap.Round;
 
-            // The track of the route chosen: a wide soft stroke under a narrow bright one.
-            if (signalRouteLines.Count > 0)
-            {
-                var halo = (Color)splineColor;
-                halo.a = 0.35f;
-                StrokeRouteLines(painter, signalRouteLines, halo, 11f, threeDimensional, camera);
-                StrokeRouteLines(painter, signalRouteLines, splineColor, 4f, threeDimensional, camera);
-            }
+                // The other ways of a route being planned: thin and dim, under the way chosen.
+                if (signalRouteAlternatives.Count > 0)
+                {
+                    // Light, so that it stands out from the rails of the map, which are drawn in the accent family.
+                    var dim = (Color)routeColor;
+                    dim.a = 0.75f;
+                    StrokeRouteLines(painter, signalRouteAlternatives, dim, 3f, threeDimensional, camera);
+                }
 
-            // Pieces that have no line (an object without paths): a ring each.
-            painter.lineWidth = 3f;
-            painter.strokeColor = splineColor;
-            foreach (var point in signalRoutePoints)
-            {
-                if (!HandleScreen(point, float.NaN, camera, out var at))
-                    continue;
-                painter.BeginPath();
-                painter.Arc(at, 8f, Angle.Degrees(0f), Angle.Degrees(360f), ArcDirection.Clockwise);
-                painter.Stroke();
-            }
+                // The track of the route chosen: a wide soft stroke under a narrow bright one.
+                if (signalRouteLines.Count > 0)
+                {
+                    var halo = (Color)splineColor;
+                    halo.a = 0.35f;
+                    StrokeRouteLines(painter, signalRouteLines, halo, 11f, threeDimensional, camera);
+                    StrokeRouteLines(painter, signalRouteLines, splineColor, 4f, threeDimensional, camera);
+                }
 
-            // All signals with a route: one small ring each, only what is in view.
-            painter.lineWidth = 2f;
-            painter.strokeColor = routeColor;
-            painter.fillColor = handleFillColor;
-            foreach (var marker in signalRouteMarkers)
-            {
-                if (!threeDimensional && !visible.Contains(marker))
-                    continue;
-                if (!HandleScreen(marker, float.NaN, camera, out var at))
-                    continue;
-                painter.BeginPath();
-                painter.Arc(at, 5f, Angle.Degrees(0f), Angle.Degrees(360f), ArcDirection.Clockwise);
-                painter.Fill();
-                painter.Stroke();
-            }
+                // Pieces that have no line (an object without paths): a ring each.
+                painter.lineWidth = 3f;
+                painter.strokeColor = splineColor;
+                foreach (var point in signalRoutePoints)
+                {
+                    if (!HandleScreen(point, float.NaN, camera, out var at))
+                        continue;
+                    painter.BeginPath();
+                    painter.Arc(at, 8f, Angle.Degrees(0f), Angle.Degrees(360f), ArcDirection.Clockwise);
+                    painter.Stroke();
+                }
 
-            // The signals of the route chosen, by shape: next signal a square, distant signal a diamond, the signal itself a disc on top.
-            if (signalRouteNext.HasValue && HandleScreen(signalRouteNext.Value, float.NaN, camera, out var nextAt))
-                DrawRouteSignalShape(painter, nextAt, 0, placementColor);
-            if (signalRouteDistant.HasValue && HandleScreen(signalRouteDistant.Value, float.NaN, camera, out var distantAt))
-                DrawRouteSignalShape(painter, distantAt, 1, (Color)objectColor);
-            if (signalRouteSignal.HasValue && HandleScreen(signalRouteSignal.Value, float.NaN, camera, out var signalAt))
-                DrawRouteSignalShape(painter, signalAt, 2, splineColor);
-            painter.lineCap = LineCap.Butt;
+                // All signals with a route: one small ring each, only what is in view.
+                painter.lineWidth = 2f;
+                painter.strokeColor = routeColor;
+                painter.fillColor = handleFillColor;
+                var window = CurrentVisibilityWindow();
+                foreach (var point in signalRouteMarkers)
+                {
+                    if (!IsPointInVisibility(point, window))
+                        continue;
+                    var marker = WorldToMap(point);
+                    if (viewport.HasValue && !viewport.Value.Contains(marker))
+                        continue;
+                    if (!HandleScreen(marker, float.NaN, camera, out var at))
+                        continue;
+                    painter.BeginPath();
+                    painter.Arc(at, 5f, Angle.Degrees(0f), Angle.Degrees(360f), ArcDirection.Clockwise);
+                    painter.Fill();
+                    painter.Stroke();
+                }
+
+                // The signals of the route chosen, by shape: next signal a square, distant signal a diamond, the signal itself a disc on top.
+                if (signalRouteNext.HasValue && HandleScreen(signalRouteNext.Value, float.NaN, camera, out var nextAt))
+                    DrawRouteSignalShape(painter, nextAt, 0, placementColor);
+                if (signalRouteDistant.HasValue && HandleScreen(signalRouteDistant.Value, float.NaN, camera, out var distantAt))
+                    DrawRouteSignalShape(painter, distantAt, 1, (Color)objectColor);
+                if (signalRouteSignal.HasValue && HandleScreen(signalRouteSignal.Value, float.NaN, camera, out var signalAt))
+                    DrawRouteSignalShape(painter, signalAt, 2, splineColor);
+                painter.lineCap = LineCap.Butt;
+            }
         }
 
         private void StrokeRouteLines(Painter2D painter, List<Vector2[]> lines, Color color, float width, bool threeDimensional, MapOrbitCamera? camera)

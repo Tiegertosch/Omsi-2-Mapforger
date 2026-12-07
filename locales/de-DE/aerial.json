@@ -5,6 +5,7 @@
   "aerial.own.exists": "Eine Quelle mit diesem Namen gibt es schon.",
   "aerial.own.wms_needs": "Eine WMS-URL braucht {bbox}.",
   "aerial.own.tile_needs": "Eine Kachel-URL braucht {z}, {x} und {y}.",
+  "aerial.own.demtiff_needs": "Eine GeoTIFF-Höhen-URL braucht {bbox} oder {z}, {x} und {y}.",
   "aerial.open_map": "Öffne zuerst eine Karte.",
   "aerial.save_first": "Speichere die Karte zuerst als Projekt (Datei > Kartenprojekt speichern unter...): Die Bilder und der Ort der Karte bleiben im Projekt.",
   "aerial.search_credit": "{attribution}  ·  Suche © OpenStreetMap-Mitwirkende",

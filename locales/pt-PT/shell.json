@@ -34,6 +34,8 @@
   "menu.view.satellite.tooltip": "Coloque o mapa na Terra e carregue imagens do ar e das alturas do terreno para o seu tiles, sem qualquer chave, como faz o openMapper.",
   "menu.view.road_builder": "Construtor de estradas...",
   "menu.view.check": "Verificar mapa...",
+  "menu.view.profiler": "Perfilador de desempenho...",
+  "menu.view.profiler.tooltip": "Abrir a janela do perfilador de desempenho em tempo real (F8).",
   "menu.help.check_updates": "Procurar atualizações...",
   "menu.help.check_updates.tooltip": "Procure no GitHub uma versão mais recente do MapWorks e instale-o",
   "menu.help.report_bug": "Comunicar um erro...",

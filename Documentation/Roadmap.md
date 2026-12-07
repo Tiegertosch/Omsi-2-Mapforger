@@ -8,6 +8,33 @@
 - [x] Git- und C#-Konventionen dokumentieren
 - [x] Unity-Import, Kompilierung und Windows-Build auf einer installierten Unity-Umgebung ausführen
 
+## Nativer Linux-x64-Player (ADR 106)
+
+- [x] Separaten Linux-x64-Build mit Unity `6000.6.6f1` und Linux Build Support (Mono) sowie ein separates Release-Archiv für Linux vorsehen.
+- [x] Unter Linux Zenity für Dateidialoge und `xdg-open` für Berichtsordner nutzen. Für Updates die GitHub-Release-Seite öffnen.
+- [x] Groß- und Kleinschreibung in Zenity-Dateifiltern und beim Import von Karten, Modellen, Splines und Texturen berücksichtigen; Schreibweise vorhandener Dateien beim Export erhalten.
+- [ ] Linux-x64-Player und Windows-Player auf dem Stand dieses Patches bauen und jeweils einen Smoke-Test durchführen. Unter Linux auch Mods mit abweichender Groß-/Kleinschreibung in Asset-Pfaden prüfen.
+- [ ] Linux-Archiv nach der Prüfung von Hand an dasselbe GitHub-Release wie Windows-Setup und Windows-Zip anhängen. [Entwicklungsumgebung](DevelopmentSetup.md#kommandozeile)
+
+## Kachelsichtweite (ADR 107)
+
+- [x] Sichtweite in 3D und optional in der Draufsicht über **Settings > General** ändern. Ebenenschalter, Auswahl und Werkzeugvorschauen bleiben unabhängig davon.
+
+## Hauptthread entlasten und Aufbau verteilen (ADR 109)
+
+Stand 5. Dezember 2026: Die Auslagerungsarbeiten der Phasen 1–5 sind mit der unten benannten Ausnahme im Quellstand umgesetzt. Die folgenden Häkchen bezeichnen die Implementierung; die Abschlussprüfungen der Phase 6 stehen getrennt darunter.
+
+- [x] Phase 1: Ampel-Installationsscan, Kartenexport, Höhenkarten-/DEM-Lesen, -Anwenden und -Export, reguläre interaktive Kartenauffrischungen sowie eigene Bilder, Terrain-`.x` und Kartenanlage auf Arbeitsfäden verlegen; Ergebnisse über Hauptthread-Fortsetzungen übernehmen.
+- [ ] Phase 1, verbleibende Ausnahme: Den allgemeinen Fehlerpfad `ReloadAfterPendingRollBack` → `ReloadAfterFailedRollBack` → `ReloadMap` ebenfalls auslagern; er liest anders als die Hintergrundvariante für fehlgeschlagenes Undo/Redo noch synchron.
+- [x] Phase 2: ID-Grenze beim Hintergrundlesen vorbereiten, interaktive Lösch-/Transferwege nicht auf den Verweis-Index warten lassen und ihn nach Änderungen aufwärmen; Straßentyp-Batch, vollständigen Kreuzungs-Geländerefit, Fahrplan-/Haltestellendaten und Objekt-Index im Hintergrund berechnen; Objektfilter um 120 ms verzögern.
+- [x] Phase 3: Vorschau-Cache lesen/dekodieren sowie PNG kodieren/schreiben auf Arbeitsfäden; `AsyncGPUReadback` mit vier Resolve-Zielen, `ReadPixels` als Ausweichpfad; PNG-/JPEG-Vorbereitung auf inkrementelle Objekte und Spline-Texturen erweitern.
+- [x] Phase 4: Gelände-/Loch-/Spline-Vorbereitung und Objektplatzierungen auslagern, gelesene Höhen zwischen Renderern teilen; Uploads, Materialerneuerung, Verdrängung, Wasser und Höhenlinien über mehrere Bilder verteilen. `UploadBudgetMilliseconds = 8f` ist kooperativ zwischen Arbeitseinheiten, keine garantierte Obergrenze für einen Aufruf oder ein Bild.
+- [x] Phase 5: Kachelindizes und inkrementelle Canvas-Auffrischungen, initiale Spline-Polylinien und Umrisse im Hintergrund, vorbereitete Pfadgeometrie samt Vereinfachungsstufen, Zählungen und Elementzuordnung; freie Kachelplätze und Trefferhilfen zwischenspeichern.
+- [x] Phase 6, Dokumentation: Arbeitsfäden, Eingabeaufnahmen, Generations-/Referenzprüfungen, Beschäftigtzustände und tatsächliche Budgetgrenzen in Architektur und ADR 109 festhalten. Synchrone Prüfeinstiege, geteilte Objektlisten des Objekt-Index und die weiterhin synchrone Platzierungsübernahme bleiben als Grenzen benannt.
+- [ ] Phase 6, Prüfung: vollständige EditMode-Testsuite auf dem gemeinsamen Stand ausführen und Ergebnis separat festhalten.
+- [ ] Phase 6, Messung: Vorher-Nachher-Benchmarks auf Grundorf und Berlin-Spandau beziehungsweise einer großen Zusatzkarte; p95/maximale Bildzeiten und Vorgangsdauern für Öffnen, Export, DEM-Import, Ampel-Assistent, ersten 3D-Klick, Schwenken und Katalog-Scrollen erfassen.
+- [ ] Phase 6, Sichtprüfung: Grundorf und Berlin-Spandau in 2D/3D mit `-language en-US` aufnehmen; Texturorientierung, Alpha, Gelände-/Spline-/Loch-Auffrischung und Vorschauen prüfen. Die Dokumentationsaktualisierung enthält noch keine bestandenen Benchmark-, Screenshot- oder vollständigen Testsuite-Nachweise.
+
 ## Schritt 2: OMSI-Bestandsformate untersuchen
 
 Grundorf wurde als erste Beispielkarte untersucht. Ein schreibgeschützter Importer liest `global.cfg`, Kachel-`.map`-Dateien und Terrain-Höhen. Die Unity-Editorübersicht zeichnet Kacheln, Objektpunkte und angenäherte Spline-Linien. Der Importumfang und die feste Grenze für OMSI-Spielinhalte stehen in [GrundorfFormatInventory.md](GrundorfFormatInventory.md).
@@ -128,6 +155,9 @@ Grundorf wurde als erste Beispielkarte untersucht. Ein schreibgeschützter Impor
 
 - [x] Versioniertes Projektformat anlegen und externe OMSI-Karte aus einer gespeicherten Projektdatei wieder öffnen
 - [x] Kartenkacheln und Koordinatenverwaltung: Kachelkante 300 m oder gemessen bei `[worldcoordinates]` (ADR 007, 019), Zeichnen relativ zur untersten Kachelecke, Objekte über Kachelgrenzen übernehmen (ADR 012), Kacheln hinzufügen und löschen (ADR 031)
+- [x] FPS-Freilook und Orbit-Drehung in 3D umschalten: Einstellung unter **Settings > General** und **FPS/Orbit**-Knopf; rechte Maustaste dreht den Blick auf der Stelle beziehungsweise die Kamera um den Zielpunkt
+- [x] Freier 3D-Kameraflug mit WASD, Shift-Beschleunigung, Blick nach oben und unbegrenzter Höhe ohne Geländekollision; W/A-Werkzeugkürzel bleiben in der Draufsicht erhalten
+- [x] **Settings > Keybinds**: Kamerabewegung, Beschleunigung und alle Werkzeugkürzel ändern, sofort speichern und zurücksetzen; Kameratasten haben in 3D Vorrang, Escape bricht die Tastenerfassung ab
 - [x] 3D-Viewport und navigierbare Weltansicht ergänzen: Gelände aus den Höhen je Kachel, perspektivische Kamera mit Drehen, Verschieben und Zoomen (ADR 013)
 - [x] In der 3D-Ansicht Objekte wählen, über das Gelände verschieben und an drei Ringen drehen: grün Heading, rot Pitch, blau Bank (ADR 014)
 - [x] Pitch und Bank von Objekten lesen, zeichnen, im Inspector bearbeiten und rückgängig machen; Objekte mit `[splinehelper]` bleiben ungekippt (ADR 014)
@@ -243,7 +273,11 @@ Grundorf wurde als erste Beispielkarte untersucht. Ein schreibgeschützter Impor
   - [x] Zufällige Ausrichtung beim Platzieren, Einfügen und für die Auswahl (ADR 071)
   - [x] Objekte kopieren und einfügen (ADR 070): Strg+C, Strg+V mit Vorschau am Zeiger, Strg+D; Beschriftungen, Pitch, Bank, Regeln und angehängte Objekte kommen mit, ein Rückgängig-Schritt, alles oder nichts
   - [x] Ausreißer in den Höhen entfernen und Wasser einebnen (ADR 069): Median gegen einzelne Pixel, Wasserflächen und Küstenlinien aus OpenStreetMap als Maske, ein Wasserspiegel je Gewässer aus den Ufern, Bett 1,5 m darunter; Kontrollkästchen „Level water“
-  - Später: Google (nur für Konten außerhalb des EWR), eigene Höhenquellen, Höhenkarten als TIFF schreiben, Flüsse als Linie einebnen, das Wasser der Kachel (`[water]`) gleich mit setzen
+  - [x] Regionale Quellen für Hongkong (LandsD Imagery/Basemap auf `mapapi.hkmapservice.gov.hk`) und Japan (GSI) ergänzen, vorhandene Quellenindizes erhalten (ADR 108).
+  - [x] Eigene Höhenquellen und Quellenauswahl: Mapterhorn 512-Pixel-WebP/Terrarium, USGS 3DEP Float32-TIFF, bestehende AWS Terrain Tiles, Mapbox/MapTiler Terrain-RGB; Schlüssel-Aliase, eigene Serverarten, automatische Ausweichquellen und Namensnennung (ADR 108).
+  - [x] Lokale GeoTIFF- und ArcInfo-ASC-Höhenraster mit `.prj` anhand ihrer Koordinaten importieren: HK1980/HKPD, WGS84, Web Mercator, UTM N/S, vertikaler Versatz, Glättung, Ersetzen/Hinzufügen, Undo/Redo; vorhandenes Gelände bei NoData und außerhalb der Abdeckung erhalten (ADR 108).
+  - [ ] Geodaten-Erweiterung: abschließende Logik-/Unity-Prüfungen dokumentieren; Live-Dienste (auch Schlüsselanbieter), echte Dateidialoge und visuelle Player-Prüfung von Auswahl, Namensnennung, DEM-Lage und Undo/Redo abschließen. Nachweise in `DevelopmentSetup.md`.
+  - Später: Google (nur für Konten außerhalb des EWR), Höhenkarten als TIFF schreiben, Flüsse als Linie einebnen, das Wasser der Kachel (`[water]`) gleich mit setzen
 - [x] Fahrplandaten lesend importieren und ihre Querverweise als Validierungsregeln prüfen (`OmsiTimetable`, `OmsiTimetableCheck`); Verweise auf Elemente, die erst Chrono-Varianten anlegen, werden eigens benannt
 - [x] Haltestellen und Linienverläufe in der Kartenübersicht darstellen: „Routes“ in der Ansichtsleiste, Linienliste im Projekt-Panel zum Hervorheben, Linienwege auf der befahrenen Spur von Splines und Kreuzungsobjekten (`OmsiTimetableRoutes`), Haltestellennamen beim Hineinzoomen; nur in der Draufsicht
 - [x] Chrono-Varianten als geordnete Änderungsebenen laden und für ein gewähltes Datum überlagern: Bereich „Chrono“ im Projekt-Panel mit Datum, Variantenliste und „Base map“, Überlagerung im Hintergrund, Linienwege aus dem Fahrplan des Datums, Ansicht schreibgeschützt (ADR 020)
@@ -282,9 +316,13 @@ Grundorf wurde als erste Beispielkarte untersucht. Ein schreibgeschützter Impor
     - [x] Objekte nahe dem Ausschnitt zuerst und sofort zeigen, mit Arbeitern nach dem Boden (ADR 059); Spandau kalt 19,5 statt knapp 30 s
     - [x] Weniger Müll beim Laden: Modelle 363 → 148 MB, Texturen 918 → 679 MB (DDS-Stufen ohne Kopie), Umrisse 409 → 361 MB; danach acht statt vier Arbeiter (Objektdateien kalt 13,5 statt 15,5 s), Umrisse in Ordnerreihenfolge
     - [ ] Zurückgestellt: Umrisse und Modelle aus denselben zerlegten Meshes (~150 MB, Cache über zwei Threads, Umrisse nehmen alle LOD-Stufen); Zusammenfassung (202 MB, verlustfreies Dateimodell)
+    - [x] Live-Profiler: Objektaufbau, Texturformate und Kompression aufschlüsseln und den Stand der Warteschlange sowie GC-Läufe der langsamsten Bilder exportieren
+    - [x] Beim Löschen mehrerer Splines die Ansichten nur einmal aktualisieren; Bearbeitung und Aktualisierung getrennt messen
+    - [x] Geeignete PNG-/JPEG-Objekttexturen beim Kartenladen mit begrenztem Pufferspeicher im Hintergrund dekodieren
+    - [ ] Spline-Löschen und Textur-Dekodierung im Player auf Kwun Tsuen City im Vorher-Nachher-Vergleich messen
     - [ ] `ShowMap` beim Öffnen großer Karten kürzer (~425 ms auf Spandau)
   - [ ] Offen mit Zustimmung (Audit, Stufe 5): Kachelliste nur für geänderte Kacheln, Shell-Dienste für Undo und Auswahl, IL2CPP prüfen
-- [x] Updates (ADR 054): neues Release auf GitHub beim Start (höchstens alle 20 Stunden, abschaltbar, Version überspringbar) und unter **Help > Check for updates...** finden, herunterladen, prüfen, Programmdateien nach dem Beenden tauschen und mit dem offenen Projekt neu starten, bei Fehlern zurückrollen; `BuildRelease` packt die Zip fürs Release
+- [x] Windows-Updates (ADR 054): neues Release auf GitHub beim Start (höchstens alle 20 Stunden, abschaltbar, Version überspringbar) und unter **Help > Check for updates...** finden, herunterladen, prüfen, Programmdateien nach dem Beenden tauschen und mit dem offenen Projekt neu starten, bei Fehlern zurückrollen; `BuildRelease` packt die Zip fürs Release
 - [x] Fehler melden (ADR 053): **Help > Report a bug...** öffnet eine vorausgefüllte GitHub-Issue im Browser mit Systemangaben und dem Ende des Logs, das ganze Log liegt als Datei bereit; nach einem Absturz oder einem beendeten Hänger öffnet sich das Formular beim nächsten Start mit dem Log jener Sitzung und Unitys Absturzbericht
 - KI-Pfade nach dem Vorbild der Mod „Traffic“ für Cities: Skylines II (github.com/krzychu124/Traffic, ohne Lizenz: nur das Konzept, kein Code; Plan des Nutzers vom 27. Oktober 2026). Grundlage aus openOMSI: Vorfahrt kommt nur aus `[rule] <Pfad> priority <Wert>` hinter dem Element in der Kachel (ohne Regel 128, Originalkarten 192 auf der Hauptstraße und 64 aus der Nebenstraße), `[blockpath]` wirkt nicht, Pfade verbinden sich über nahe Enden mit passender Richtung:
   - [x] Etappe 1 (ADR 046): Pfade anzeigen – Ansichtsknopf „Paths“ und `-paths`; Spuren der Splines und `[path]` der Objekte nach Art (Straße, Fußweg, Gleis) gefärbt und einzeln ausblendbar, mit Richtungspfeilen; Pfadenden ohne Anschluss rot; Klick zeigt Element, Pfad und Regeln im Inspector; im Hintergrund und nur für sichtbare Kacheln

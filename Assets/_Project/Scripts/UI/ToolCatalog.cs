@@ -1,4 +1,8 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
+using OmsiMapEditor.Core;
+using OmsiMapEditor.Core.Localization;
 using UnityEngine;
 using UnityEngine.UIElements;
 
@@ -12,20 +16,58 @@ namespace OmsiMapEditor.UI
     /// </summary>
     internal sealed class ToolCatalog
     {
+        private const string SidebarOpenPrefKey = "Mapforge.PickerSidebarOpen";
+        private const string PageSizePrefKey = "Mapforge.PickerPageSize";
+
         /// <param name="closeTooltipKey">The tooltip of the X.</param>
         /// <param name="searchTooltipKey">The tooltip and placeholder of the search, or null for a catalog without one.</param>
         /// <param name="scrollingTiles">True for a scrolling area of tiles; false leaves <see cref="Tiles"/> null for pages of the tool's own.</param>
-        public ToolCatalog(string closeTooltipKey, Action close, string searchTooltipKey = null, bool scrollingTiles = true)
+        /// <param name="withFolderSidebar">True to include the collapsible folder tree sidebar and header folder pill.</param>
+        /// <param name="withPagination">True to include the compact pagination footer bar.</param>
+        public ToolCatalog(
+            string closeTooltipKey,
+            Action close,
+            string searchTooltipKey = null,
+            bool scrollingTiles = true,
+            bool withFolderSidebar = false,
+            bool withPagination = false)
         {
+            this.searchTooltipKey = searchTooltipKey;
             Panel = new VisualElement();
             Panel.AddToClassList("tool-panel");
             Panel.AddToClassList("picker-panel");
             var header = new VisualElement();
             header.AddToClassList("picker-header");
+
+            if (withFolderSidebar)
+            {
+                sidebarOpen = PlayerPrefs.GetInt(SidebarOpenPrefKey, 1) != 0;
+                sidebarToggle = new Button(() => SetSidebarOpen(!sidebarOpen));
+                LocBindings.TitledTooltip(sidebarToggle, "catalog.folders.toggle", "catalog.folders.toggle.tooltip");
+                sidebarToggle.AddToClassList("panel-icon-button");
+                sidebarToggle.AddToClassList("picker-sidebar-toggle");
+                sidebarToggle.Add(new IconElement("panel-left"));
+                header.Add(sidebarToggle);
+            }
+
             Tabs = new VisualElement();
             Tabs.AddToClassList("panel-tabs");
             Tabs.AddToClassList("picker-tabs");
             header.Add(Tabs);
+
+            if (withFolderSidebar)
+            {
+                folderPill = new Button(() => folderPillClear?.Invoke());
+                LocBindings.Tooltip(folderPill, "catalog.folders.clear.tooltip");
+                folderPill.AddToClassList("picker-folder-pill");
+                folderPill.style.display = DisplayStyle.None;
+                folderPillLabel = new Label { pickingMode = PickingMode.Ignore };
+                folderPillLabel.AddToClassList("picker-folder-pill-label");
+                folderPill.Add(folderPillLabel);
+                folderPill.Add(new IconElement("x") { pickingMode = PickingMode.Ignore });
+                header.Add(folderPill);
+            }
+
             if (searchTooltipKey != null)
             {
                 searchRow = new VisualElement();
@@ -33,7 +75,7 @@ namespace OmsiMapEditor.UI
                 searchRow.AddToClassList("picker-search");
                 Search = new TextField();
                 Search.AddToClassList("panel-search-field");
-                Search.textEdition.placeholder = Core.Localization.Loc.T(searchTooltipKey); // i18n:keys
+                Search.textEdition.placeholder = Loc.T(searchTooltipKey); // i18n:keys
                 // Esc in the field folds the search, before the shell's own Esc, which leaves a focused text field alone.
                 Search.RegisterCallback<KeyDownEvent>(evt =>
                 {
@@ -65,6 +107,29 @@ namespace OmsiMapEditor.UI
             closeButton.Add(new IconElement("x"));
             header.Add(closeButton);
             Panel.Add(header);
+
+            VisualElement contentHost = Panel;
+            if (withFolderSidebar)
+            {
+                var body = new VisualElement();
+                body.AddToClassList("picker-body");
+
+                sidebar = new ScrollView(ScrollViewMode.Vertical)
+                {
+                    horizontalScrollerVisibility = ScrollerVisibility.Hidden
+                };
+                sidebar.AddToClassList("picker-sidebar");
+                body.Add(sidebar);
+
+                var content = new VisualElement();
+                content.AddToClassList("picker-content");
+                body.Add(content);
+
+                Panel.Add(body);
+                contentHost = content;
+                ApplySidebarState();
+            }
+
             if (scrollingTiles)
             {
                 // The scroll bar always shows, so the tiles keep their places whatever the tab holds.
@@ -74,16 +139,44 @@ namespace OmsiMapEditor.UI
                 };
                 Tiles.AddToClassList("picker-tiles");
                 Tiles.contentContainer.AddToClassList("picker-tiles-content");
-                Panel.Add(Tiles);
+                contentHost.Add(Tiles);
             }
             Empty = new Label();
             Empty.AddToClassList("panel-info");
             Empty.AddToClassList("picker-empty");
-            Panel.Add(Empty);
+            contentHost.Add(Empty);
+
+            if (withPagination)
+            {
+                pageSize = CatalogPagination.NormalizePageSize(PlayerPrefs.GetInt(PageSizePrefKey, CatalogPagination.DefaultPageSize));
+                BuildPaginationBar(contentHost);
+            }
         }
 
+        private readonly string searchTooltipKey;
         private readonly VisualElement searchRow;
         private readonly Button searchToggle;
+
+        private readonly Button sidebarToggle;
+        private readonly ScrollView sidebar;
+        private readonly Button folderPill;
+        private readonly Label folderPillLabel;
+        private bool sidebarOpen;
+        private string lastSelectedFolder;
+        private string lastRootFolder;
+        private Action folderPillClear;
+
+        private VisualElement paginationBar;
+        private Button pagePrevButton;
+        private Button pageNextButton;
+        private VisualElement pageSlots;
+        private TextField pageJumpInput;
+        private Label pageOfLabel;
+        private Label pageRangeLabel;
+        private Dictionary<int, Button> pageSizeButtons;
+        private int pageSize = CatalogPagination.DefaultPageSize;
+        private CatalogPageState lastPageState;
+        private bool hasPageState;
 
         /// <summary>The catalog: header, tiles, empty note.</summary>
         public VisualElement Panel { get; }
@@ -99,6 +192,376 @@ namespace OmsiMapEditor.UI
 
         /// <summary>The note that lies over the tile area while it is empty.</summary>
         public Label Empty { get; }
+
+        /// <summary>True when the collapsible folder sidebar is currently visible.</summary>
+        public bool SidebarOpen => sidebarOpen;
+
+        /// <summary>The currently selected page size (24, 48, or 96).</summary>
+        public int PageSize => pageSize;
+
+        /// <summary>Fired when the user navigates to a different 1-based page number.</summary>
+        public event Action<int> PageSelected;
+
+        /// <summary>Fired when the user switches the page size.</summary>
+        public event Action<int> PageSizeChanged;
+
+        /// <summary>Shows or hides the folder sidebar, persisting the user preference unless <paramref name="forcedCompact"/> is true.</summary>
+        public void SetSidebarOpen(bool open, bool forcedCompact = false)
+        {
+            if (sidebar == null)
+                return;
+            sidebarOpen = open;
+            if (!forcedCompact)
+                PlayerPrefs.SetInt(SidebarOpenPrefKey, open ? 1 : 0);
+            ApplySidebarState();
+        }
+
+        /// <summary>Rebuilds the folder sidebar tree from <paramref name="tree"/>.</summary>
+        public void RenderFolderTree(
+            CatalogFolderTree tree,
+            string selectedFolder,
+            HashSet<string> expandedFolders,
+            Action<string> onSelectFolder,
+            Action<string> onToggleExpand,
+            Action<CatalogFolderNode> onToggleDlcMark = null)
+        {
+            if (sidebar == null)
+                return;
+            sidebar.Clear();
+            if (tree == null)
+                return;
+
+            var isRootSelected = IsRootFolder(selectedFolder, tree.RootFolder);
+            var allRow = new Button();
+            allRow.AddToClassList("picker-folder-row");
+            allRow.EnableInClassList("picker-folder-row-selected", isRootSelected);
+            allRow.style.paddingLeft = 4;
+
+            var allSpacer = new VisualElement { pickingMode = PickingMode.Ignore };
+            allSpacer.AddToClassList("picker-folder-spacer");
+            allRow.Add(allSpacer);
+
+            var allName = LocBindings.NewLabel("catalog.folders.all");
+            allName.pickingMode = PickingMode.Ignore;
+            allName.AddToClassList("picker-folder-name");
+            allRow.Add(allName);
+
+            var allCount = new Label(tree.TotalItemCount.ToString(CultureInfo.InvariantCulture)) { pickingMode = PickingMode.Ignore };
+            allCount.AddToClassList("picker-folder-count");
+            allRow.Add(allCount);
+
+            var rootPath = tree.RootFolder;
+            allRow.clicked += () => onSelectFolder?.Invoke(rootPath);
+            sidebar.Add(allRow);
+
+            var visibleNodes = tree.FlattenVisible(expandedFolders);
+            for (var i = 0; i < visibleNodes.Count; i++)
+            {
+                var node = visibleNodes[i];
+                var isSelected = !string.IsNullOrEmpty(selectedFolder)
+                    && string.Equals(NormalizeFolderPath(selectedFolder), NormalizeFolderPath(node.Path), StringComparison.OrdinalIgnoreCase);
+
+                var row = new Button();
+                row.AddToClassList("picker-folder-row");
+                row.EnableInClassList("picker-folder-row-selected", isSelected);
+                row.style.paddingLeft = 4 + node.Depth * 12;
+                row.tooltip = node.Path;
+
+                Button chevron = null;
+                if (node.HasChildren)
+                {
+                    var isExpanded = IsPathExpanded(expandedFolders, node.Path);
+                    chevron = new Button();
+                    chevron.AddToClassList("picker-folder-chevron");
+                    chevron.Add(new IconElement(isExpanded ? "chevron-down" : "chevron-right"));
+                    var togglePath = node.Path;
+                    chevron.clicked += () => onToggleExpand?.Invoke(togglePath);
+                    row.Add(chevron);
+                }
+                else
+                {
+                    var spacer = new VisualElement { pickingMode = PickingMode.Ignore };
+                    spacer.AddToClassList("picker-folder-spacer");
+                    row.Add(spacer);
+                }
+
+                var nameLabel = new Label(node.Name) { pickingMode = PickingMode.Ignore };
+                nameLabel.AddToClassList("picker-folder-name");
+                row.Add(nameLabel);
+
+                var countLabel = new Label(node.ItemCount.ToString(CultureInfo.InvariantCulture)) { pickingMode = PickingMode.Ignore };
+                countLabel.AddToClassList("picker-folder-count");
+                row.Add(countLabel);
+
+                Button mark = null;
+                if (onToggleDlcMark != null && !node.IsBaseGame)
+                {
+                    mark = new Button
+                    {
+                        tooltip = Loc.T(node.IsMarkedDlc ? "objects.folder.unmark" : "objects.folder.mark") // i18n:keys
+                    };
+                    mark.AddToClassList("panel-icon-button");
+                    mark.AddToClassList("dlc-mark-button");
+                    mark.EnableInClassList("dlc-mark-on", node.IsMarkedDlc);
+                    mark.Add(new IconElement("tag"));
+                    var capturedNode = node;
+                    mark.clicked += () => onToggleDlcMark(capturedNode);
+                    row.Add(mark);
+                }
+
+                var selectPath = node.Path;
+                row.RegisterCallback<ClickEvent>(evt =>
+                {
+                    if (IsInside(evt.target, chevron) || IsInside(evt.target, mark))
+                        return;
+                    onSelectFolder?.Invoke(selectPath);
+                });
+                sidebar.Add(row);
+            }
+        }
+
+        /// <summary>Updates the header active-folder pill shown when the sidebar is collapsed and a subfolder is selected.</summary>
+        public void UpdateActiveFolderPill(string selectedFolder, string rootFolder, Action onClear)
+        {
+            lastSelectedFolder = selectedFolder;
+            lastRootFolder = rootFolder;
+            folderPillClear = onClear;
+            RefreshFolderPill();
+        }
+
+        /// <summary>Updates the pagination footer controls for <paramref name="state"/>.</summary>
+        public void RenderPagination(CatalogPageState state)
+        {
+            if (paginationBar == null)
+                return;
+            lastPageState = state;
+            hasPageState = true;
+
+            if (state.TotalItems <= 0)
+            {
+                paginationBar.style.display = DisplayStyle.None;
+                return;
+            }
+
+            paginationBar.style.display = DisplayStyle.Flex;
+            pagePrevButton.SetEnabled(state.CurrentPage > 1);
+            pageNextButton.SetEnabled(state.CurrentPage < state.TotalPages);
+
+            pageSlots.Clear();
+            var slots = CatalogPagination.PageSlots(state.CurrentPage, state.TotalPages);
+            for (var i = 0; i < slots.Count; i++)
+            {
+                var slot = slots[i];
+                if (slot.IsEllipsis)
+                {
+                    var ellipsis = new Label("\u2026");
+                    ellipsis.AddToClassList("picker-page-ellipsis");
+                    pageSlots.Add(ellipsis);
+                }
+                else
+                {
+                    var targetPage = slot.PageNumber;
+                    var button = new Button(() => SelectPage(targetPage))
+                    {
+                        text = targetPage.ToString(CultureInfo.InvariantCulture)
+                    };
+                    button.AddToClassList("picker-page-btn");
+                    button.EnableInClassList("picker-page-active", targetPage == state.CurrentPage);
+                    pageSlots.Add(button);
+                }
+            }
+
+            pageJumpInput.SetValueWithoutNotify(state.CurrentPage.ToString(CultureInfo.InvariantCulture));
+            RefreshPaginationDynamicTexts();
+            UpdatePageSizeButtons();
+        }
+
+        /// <summary>Refreshes localized chrome strings (sidebar, pagination, search placeholder) after a UI language change.</summary>
+        public void RefreshChromeTexts()
+        {
+            LocBindings.Refresh(Panel);
+            if (Search != null && searchTooltipKey != null)
+                Search.textEdition.placeholder = Loc.T(searchTooltipKey); // i18n:keys
+            if (paginationBar != null && hasPageState && lastPageState.TotalItems > 0)
+                RefreshPaginationDynamicTexts();
+        }
+
+        private void BuildPaginationBar(VisualElement host)
+        {
+            paginationBar = new VisualElement();
+            paginationBar.AddToClassList("picker-pagination");
+            paginationBar.style.display = DisplayStyle.None;
+
+            pagePrevButton = LocBindings.WithTooltip(new Button(() => SelectPage(lastPageState.CurrentPage - 1)), "catalog.page.prev.tooltip");
+            pagePrevButton.AddToClassList("picker-page-btn");
+            pagePrevButton.Add(new IconElement("chevron-left"));
+            paginationBar.Add(pagePrevButton);
+
+            pageSlots = new VisualElement();
+            pageSlots.AddToClassList("picker-page-slots");
+            paginationBar.Add(pageSlots);
+
+            pageNextButton = LocBindings.WithTooltip(new Button(() => SelectPage(lastPageState.CurrentPage + 1)), "catalog.page.next.tooltip");
+            pageNextButton.AddToClassList("picker-page-btn");
+            pageNextButton.Add(new IconElement("chevron-right"));
+            paginationBar.Add(pageNextButton);
+
+            pageJumpInput = LocBindings.WithTooltip(new TextField(), "catalog.page.jump.tooltip");
+            pageJumpInput.AddToClassList("picker-page-input");
+            pageJumpInput.RegisterCallback<KeyDownEvent>(evt =>
+            {
+                if (evt.keyCode == KeyCode.Return || evt.keyCode == KeyCode.KeypadEnter)
+                {
+                    CommitPageJump();
+                    pageJumpInput.Blur();
+                    evt.StopPropagation();
+                }
+                else if (evt.keyCode == KeyCode.Escape)
+                {
+                    if (hasPageState)
+                        pageJumpInput.SetValueWithoutNotify(lastPageState.CurrentPage.ToString(CultureInfo.InvariantCulture));
+                    pageJumpInput.Blur();
+                    evt.StopPropagation();
+                }
+            }, TrickleDown.TrickleDown);
+            pageJumpInput.RegisterCallback<FocusOutEvent>(_ => CommitPageJump());
+            paginationBar.Add(pageJumpInput);
+
+            pageOfLabel = new Label();
+            pageOfLabel.AddToClassList("picker-page-of");
+            paginationBar.Add(pageOfLabel);
+
+            pageRangeLabel = new Label();
+            pageRangeLabel.AddToClassList("picker-page-range");
+            paginationBar.Add(pageRangeLabel);
+
+            var sizesGroup = new VisualElement();
+            sizesGroup.AddToClassList("picker-page-sizes");
+            pageSizeButtons = new Dictionary<int, Button>();
+            foreach (var size in CatalogPagination.PageSizes)
+            {
+                var capturedSize = size;
+                var sizeButton = LocBindings.WithTooltip(
+                    new Button(() => SetPageSize(capturedSize)) { text = size.ToString(CultureInfo.InvariantCulture) },
+                    "catalog.page.size.tooltip");
+                sizeButton.AddToClassList("picker-page-size-btn");
+                sizeButton.EnableInClassList("picker-page-active", size == pageSize);
+                pageSizeButtons[size] = sizeButton;
+                sizesGroup.Add(sizeButton);
+            }
+            paginationBar.Add(sizesGroup);
+
+            host.Add(paginationBar);
+        }
+
+        private void ApplySidebarState()
+        {
+            if (sidebar != null)
+                sidebar.style.display = sidebarOpen ? DisplayStyle.Flex : DisplayStyle.None;
+            sidebarToggle?.EnableInClassList("picker-sidebar-toggle-on", sidebarOpen);
+            RefreshFolderPill();
+        }
+
+        private void RefreshFolderPill()
+        {
+            if (folderPill == null)
+                return;
+            var isRoot = IsRootFolder(lastSelectedFolder, lastRootFolder);
+            var displayName = CatalogFolderTree.DisplayName(lastSelectedFolder);
+            var show = !sidebarOpen && !isRoot && !string.IsNullOrEmpty(displayName);
+            if (show)
+                folderPillLabel.text = displayName;
+            folderPill.style.display = show ? DisplayStyle.Flex : DisplayStyle.None;
+        }
+
+        private void RefreshPaginationDynamicTexts()
+        {
+            pageOfLabel.text = Loc.T("catalog.page.of", ("total", lastPageState.TotalPages));
+            pageRangeLabel.text = Loc.T(
+                "catalog.page.range",
+                ("from", lastPageState.FirstItemNumber),
+                ("to", lastPageState.LastItemNumber),
+                ("total", lastPageState.TotalItems));
+        }
+
+        private void SelectPage(int requestedPage)
+        {
+            if (!hasPageState)
+                return;
+            var clamped = Math.Max(1, Math.Min(lastPageState.TotalPages, requestedPage));
+            if (clamped == lastPageState.CurrentPage)
+                return;
+            PageSelected?.Invoke(clamped);
+        }
+
+        private void CommitPageJump()
+        {
+            if (!hasPageState || pageJumpInput == null)
+                return;
+            var raw = pageJumpInput.value?.Trim();
+            if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+            {
+                var clamped = Math.Max(1, Math.Min(lastPageState.TotalPages, parsed));
+                pageJumpInput.SetValueWithoutNotify(clamped.ToString(CultureInfo.InvariantCulture));
+                if (clamped != lastPageState.CurrentPage)
+                    PageSelected?.Invoke(clamped);
+                return;
+            }
+            pageJumpInput.SetValueWithoutNotify(lastPageState.CurrentPage.ToString(CultureInfo.InvariantCulture));
+        }
+
+        private void SetPageSize(int requestedSize)
+        {
+            var normalized = CatalogPagination.NormalizePageSize(requestedSize);
+            if (normalized == pageSize)
+                return;
+            pageSize = normalized;
+            PlayerPrefs.SetInt(PageSizePrefKey, pageSize);
+            UpdatePageSizeButtons();
+            PageSizeChanged?.Invoke(pageSize);
+        }
+
+        private void UpdatePageSizeButtons()
+        {
+            if (pageSizeButtons == null)
+                return;
+            foreach (var pair in pageSizeButtons)
+                pair.Value.EnableInClassList("picker-page-active", pair.Key == pageSize);
+        }
+
+        private static bool IsRootFolder(string selectedFolder, string rootFolder)
+        {
+            var normalizedSelected = NormalizeFolderPath(selectedFolder);
+            if (string.IsNullOrEmpty(normalizedSelected))
+                return true;
+            var normalizedRoot = NormalizeFolderPath(rootFolder);
+            return string.Equals(normalizedSelected, normalizedRoot, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsPathExpanded(HashSet<string> expandedFolders, string path)
+        {
+            if (expandedFolders == null || expandedFolders.Count == 0 || string.IsNullOrEmpty(path))
+                return false;
+            if (expandedFolders.Contains(path))
+                return true;
+            var normalizedTarget = NormalizeFolderPath(path);
+            foreach (var entry in expandedFolders)
+            {
+                if (string.Equals(NormalizeFolderPath(entry), normalizedTarget, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        private static string NormalizeFolderPath(string path)
+        {
+            return string.IsNullOrWhiteSpace(path) ? string.Empty : path.Trim().Replace('\\', '/').Trim('/');
+        }
+
+        private static bool IsInside(IEventHandler target, VisualElement container)
+        {
+            return container != null && target is VisualElement element && (element == container || container.Contains(element));
+        }
 
         /// <summary>A tab as an icon; name and description show in its tooltip. The tool marks the open tab with <c>panel-tab-active</c>.</summary>
         public Button AddTab(string icon, string nameKey, string tooltipKey, Action clicked)

@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using NUnit.Framework;
+using OmsiMapEditor.Core;
 using OmsiMapEditor.Core.Localization;
 using OmsiMapEditor.UI;
 using UnityEngine.UIElements;
@@ -146,6 +147,40 @@ namespace OmsiMapEditor.Tests
             Assert.IsTrue(german.SetLanguage("de-DE"));
             Assert.AreEqual("Datei", german.T("menu.file"));
             Assert.AreEqual("Bereit", german.T("status.ready"));
+        }
+
+        [Test]
+        public void ProfilerScopeLabelsStayEnglishWhenTheInterfaceLanguageChanges()
+        {
+            Loc.Manager = new TranslationManager(RepositoryLocales());
+            Assert.IsTrue(Loc.Manager.SetLanguage("en-US"));
+            var profiler = new PerformanceProfiler(frameCapacity: 1, eventCapacity: 1);
+            profiler.SetEnabled(true);
+            profiler.RecordScopeSample(ProfilerScopeId.CanvasRedraw, 10.0);
+            profiler.RecordScopeSample(ProfilerScopeId.CanvasOutlines, 1.0);
+            profiler.RecordScopeSample(ProfilerScopeId.CanvasObjects, 1.0);
+            profiler.RecordScopeSample(ProfilerScopeId.CanvasTileAdders, 1.0);
+            profiler.RecordScopeSample(ProfilerScopeId.CanvasObjectsByTile, 1.0);
+            profiler.RecordScopeSample(ProfilerScopeId.CanvasSplineRibbons, 1.0);
+            profiler.RecordScopeSample(ProfilerScopeId.TerrainRefresh, 1.0);
+            profiler.RecordScopeSample(ProfilerScopeId.PreviewCacheRead, 1.0);
+            profiler.EndFrame(16.0, 0, 0, 0, 0, 0, 0, 0);
+            var window = new ProfilerWindow(null, null, null, null, null);
+            window.UpdateView(profiler, "1", "1");
+
+            foreach (var language in new[] { "en-US", "de-DE" })
+            {
+                Assert.IsTrue(Loc.Manager.SetLanguage(language));
+                window.RefreshTexts();
+                var labels = window.Query<Label>(className: "profiler-col-name").ToList().ConvertAll(label => label.text);
+                foreach (var expected in new[]
+                {
+                    "  └ Canvas Outlines", "  └ Canvas Objects", "  └ Canvas Tile Adders",
+                    "Canvas Objects By Tile", "Canvas Spline Ribbons", "Terrain Refresh",
+                    "Preview Cache Read (Object Preview Update)"
+                })
+                    CollectionAssert.Contains(labels, expected, language);
+            }
         }
 
         [Test]

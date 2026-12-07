@@ -131,6 +131,8 @@ namespace OmsiMapEditor.OMSI
             if (File.Exists(none))
                 return null;
             var key = source.NeedsKey ? Keys?.Invoke(source.Name) : null;
+            if (source.NeedsKey && string.IsNullOrWhiteSpace(key) && source.KeyAlias != null)
+                key = Keys?.Invoke(source.KeyAlias);
             if (source.NeedsKey && string.IsNullOrEmpty(key))
                 throw new IOException(source.Name + ": no key entered.");
             var answer = GetWithRetries(source.TileUrl(zoom, x, y, key), cancel);
@@ -140,7 +142,7 @@ namespace OmsiMapEditor.OMSI
                 case 200 when answer.Value.Length > 0 && !IsPicture(answer.Value):
                     // A maintenance page or a WMS error with "200 OK": not kept, so it is asked for again later.
                     throw new IOException(source.Name + ": the server sent no picture" + Said(answer.Value) + ".");
-                case 200 when answer.Value.Length > 0 && !(source.Kind != OmsiImageryKind.Terrarium && IsPlaceholder(answer.Value)):
+                case 200 when answer.Value.Length > 0 && (source.IsElevation || !IsPlaceholder(answer.Value)):
                     Keep(data, answer.Value);
                     return answer.Value;
                 case 200:
@@ -263,8 +265,10 @@ namespace OmsiMapEditor.OMSI
         /// <summary>Whether a file is a picture the editor reads: JPEG or PNG.</summary>
         public static bool IsPicture(byte[] bytes)
         {
-            return bytes != null && bytes.Length > 8 &&
-                   (bytes[0] == 0xFF && bytes[1] == 0xD8 || bytes[0] == 0x89 && bytes[1] == (byte)'P' && bytes[2] == (byte)'N' && bytes[3] == (byte)'G');
+            return bytes != null && bytes.Length >= 8 &&
+                   (bytes[0] == 0xFF && bytes[1] == 0xD8 ||
+                    bytes[0] == 0x89 && bytes[1] == (byte)'P' && bytes[2] == (byte)'N' && bytes[3] == (byte)'G' ||
+                    OmsiWebp.IsWebp(bytes) || OmsiTiff.IsTiff(bytes));
         }
 
         /// <summary>What a server's page or error says, in a few words: its title, or a WMS ServiceException's text.</summary>
@@ -351,6 +355,14 @@ namespace OmsiMapEditor.OMSI
         }
     }
 
+    /// <summary>A raster of elevation samples in metres; NaN marks missing data.</summary>
+    public sealed class OmsiFloatTile
+    {
+        public int Width;
+        public int Height;
+        public float[] Metres;
+    }
+
     /// <summary>A source's tiles over an area side by side, read at Web Mercator positions (openMapper's `Mosaic`).</summary>
     public sealed class OmsiMosaic
     {
@@ -434,6 +446,81 @@ namespace OmsiMapEditor.OMSI
             return mosaic;
         }
 
+        /// <summary>Fetches elevation in metres, preserving missing samples and parent tile precision.</summary>
+        public static OmsiMosaic FetchHeights(int zoom, OmsiMapPoint low, OmsiMapPoint high, int expectedPixels,
+            Func<int, int, int, OmsiFloatTile> tile, CancellationToken cancel)
+        {
+            if (zoom < 0 || zoom > 30 || expectedPixels < 1 || expectedPixels > 4096)
+                throw new ArgumentOutOfRangeException(nameof(expectedPixels));
+            if (tile == null)
+                throw new ArgumentNullException(nameof(tile));
+            var count = 1L << zoom;
+            int Cell(double value)
+            {
+                return (int)Math.Min(count - 1, Math.Max(0.0, Math.Floor(value * count)));
+            }
+            var x0 = Cell(low.X);
+            var y0 = Cell(low.Y);
+            var columns = Cell(high.X) - x0 + 1;
+            var rows = Cell(high.Y) - y0 + 1;
+            if (columns < 1 || rows < 1 || columns * rows > 40 * 40)
+                throw new InvalidOperationException("The area is too large for this zoom.");
+            // Bound allocation before decoding untrusted tile dimensions.
+            var length = (long)columns * rows * expectedPixels * expectedPixels;
+            if (length > 64L * 1024 * 1024)
+                throw new InvalidOperationException("The elevation mosaic is too large for this zoom.");
+            var mosaic = new OmsiMosaic(zoom, x0, y0, columns, rows, expectedPixels, null);
+            mosaic.metres = new float[(int)length];
+            for (var index = 0; index < mosaic.metres.Length; index++)
+                mosaic.metres[index] = float.NaN;
+            var jobs = new List<KeyValuePair<int, int>>();
+            for (var j = 0; j < rows; j++)
+                for (var i = 0; i < columns; i++)
+                    jobs.Add(new KeyValuePair<int, int>(i, j));
+            Parallel.ForEach(jobs, new ParallelOptions { MaxDegreeOfParallelism = 6, CancellationToken = cancel }, job =>
+            {
+                for (var up = 0; up <= Math.Min(Up, zoom); up++)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    var picture = tile(zoom - up, (x0 + job.Key) >> up, (y0 + job.Value) >> up);
+                    if (picture == null)
+                        continue;
+                    if (picture.Width < 1 || picture.Height < 1 || picture.Metres == null ||
+                        picture.Metres.LongLength != (long)picture.Width * picture.Height)
+                        throw new InvalidDataException("Invalid elevation tile dimensions.");
+                    var divisor = 1 << up;
+                    var mask = divisor - 1;
+                    var left = (x0 + job.Key) & mask;
+                    var top = (y0 + job.Value) & mask;
+                    var width = columns * expectedPixels;
+                    var valid = false;
+                    for (var y = 0; y < expectedPixels; y++)
+                        for (var x = 0; x < expectedPixels; x++)
+                        {
+                            var sx = Math.Min(picture.Width - 1, (int)((left + (x + 0.5) / expectedPixels) * picture.Width / divisor));
+                            var sy = Math.Min(picture.Height - 1, (int)((top + (y + 0.5) / expectedPixels) * picture.Height / divisor));
+                            var target = (job.Value * expectedPixels + y) * width + job.Key * expectedPixels + x;
+                            var value = picture.Metres[sy * picture.Width + sx];
+                            if (!float.IsNaN(mosaic.metres[target]) || float.IsNaN(value) || float.IsInfinity(value))
+                                continue;
+                            mosaic.metres[target] = value;
+                            valid = true;
+                        }
+                    if (valid)
+                    {
+                        if (up > 0)
+                            lock (mosaic)
+                                mosaic.Coarser = true;
+                        return;
+                    }
+                }
+                lock (mosaic)
+                    mosaic.Coarser = true;
+            });
+            mosaic.Despike();
+            return mosaic;
+        }
+
         /// <summary>
         /// Replaces every pixel that stands out by more than <see cref="SpikeMetres"/> from the median of its 3 × 3 neighbours
         /// with that median. A step, such as a quay wall, is kept (a median keeps edges), and a pixel that does not stand out
@@ -443,9 +530,10 @@ namespace OmsiMapEditor.OMSI
         {
             var width = columns * pixels;
             var height = rows * pixels;
-            var source = new float[width * height];
-            for (var index = 0; index < source.Length; index++)
-                source[index] = OmsiImagerySource.TerrariumHeight(rgb[index * 3], rgb[index * 3 + 1], rgb[index * 3 + 2]);
+            var source = metres ?? new float[width * height];
+            if (metres == null)
+                for (var index = 0; index < source.Length; index++)
+                    source[index] = OmsiImagerySource.TerrariumHeight(rgb[index * 3], rgb[index * 3 + 1], rgb[index * 3 + 2]);
             var result = (float[])source.Clone();
             var window = new float[9];
             for (var y = 0; y < height; y++)
@@ -459,15 +547,18 @@ namespace OmsiMapEditor.OMSI
                         for (var i = -1; i <= 1; i++)
                         {
                             var neighbour = source[Clamp(y + j, height) * width + Clamp(x + i, width)];
+                            if (float.IsNaN(neighbour))
+                                continue;
                             window[count++] = neighbour;
                             if (Math.Abs(neighbour - value) > SpikeMetres)
                                 apart++;
                         }
-                    if (apart < 5)
+                    if (count == 0 || !float.IsNaN(value) && apart < 5)
                         continue;
-                    Array.Sort(window);
-                    if (Math.Abs(value - window[4]) > SpikeMetres)
-                        result[y * width + x] = window[4];
+                    Array.Sort(window, 0, count);
+                    var median = window[count / 2];
+                    if (float.IsNaN(value) || Math.Abs(value - median) > SpikeMetres)
+                        result[y * width + x] = median;
                 }
             metres = result;
         }
@@ -587,6 +678,24 @@ namespace OmsiMapEditor.OMSI
             {
                 return metres != null ? metres[pixel] : OmsiImagerySource.TerrariumHeight(rgb[pixel * 3], rgb[pixel * 3 + 1], rgb[pixel * 3 + 2]);
             }
+            if (metres != null)
+            {
+                var sum = 0.0;
+                var weight = 0.0;
+                void Add(int pixel, double part)
+                {
+                    if (part > 0.0 && !float.IsNaN(metres[pixel]))
+                    {
+                        sum += metres[pixel] * part;
+                        weight += part;
+                    }
+                }
+                Add(a, (1 - u) * (1 - v));
+                Add(b, u * (1 - v));
+                Add(c, (1 - u) * v);
+                Add(d, u * v);
+                return weight > 0.0 ? sum / weight : double.NaN;
+            }
             var top = At(a) + (At(b) - At(a)) * u;
             var bottom = At(c) + (At(d) - At(c)) * u;
             return top + (bottom - top) * v;
@@ -600,6 +709,27 @@ namespace OmsiMapEditor.OMSI
     /// </summary>
     public static class OmsiAerial
     {
+        public static OmsiFloatTile DecodeElevationTile(OmsiImagerySource source, byte[] bytes)
+        {
+            if (source == null || !source.IsElevation)
+                throw new ArgumentException("An elevation source is required.", nameof(source));
+            if (source.Kind == OmsiImageryKind.FloatTiffDem)
+            {
+                var values = OmsiTiff.DecodeFloatGrid(bytes, out var width, out var height);
+                return new OmsiFloatTile { Width = width, Height = height, Metres = values };
+            }
+            var image = OmsiWebp.IsWebp(bytes) ? OmsiWebp.DecodeRgb(bytes) : OmsiPng.DecodeRgb(bytes);
+            var metres = new float[image.Width * image.Height];
+            for (var pixel = 0; pixel < metres.Length; pixel++)
+            {
+                var at = pixel * 3;
+                metres[pixel] = source.Kind == OmsiImageryKind.TerrainRgb
+                    ? OmsiImagerySource.TerrainRgbHeight(image.Rgb[at], image.Rgb[at + 1], image.Rgb[at + 2])
+                    : OmsiImagerySource.TerrariumHeight(image.Rgb[at], image.Rgb[at + 1], image.Rgb[at + 2]);
+            }
+            return new OmsiFloatTile { Width = image.Width, Height = image.Height, Metres = metres };
+        }
+
         /// <summary>The Web Mercator box of a map tile, a little wider for the pixels at its rim.</summary>
         public static void TileBox(OmsiGeoreference geo, int tileX, int tileY, double tileSize, double reach, out OmsiMapPoint low, out OmsiMapPoint high)
         {
@@ -668,10 +798,10 @@ namespace OmsiMapEditor.OMSI
         }
 
         /// <summary>The coarsest zoom whose pixels are no larger than a spacing at a latitude, at most a maximum.</summary>
-        public static int HeightZoom(double lat, double spacing, int max)
+        public static int HeightZoom(double lat, double spacing, int max, int tilePixels = 256)
         {
             for (var zoom = 0; zoom <= max; zoom++)
-                if (OmsiGeoreference.MetresPerPixel(lat, zoom) <= spacing)
+                if (OmsiGeoreference.MetresPerPixel(lat, zoom) * 256.0 / tilePixels <= spacing)
                     return zoom;
             return max;
         }
@@ -699,6 +829,25 @@ namespace OmsiMapEditor.OMSI
             low = new OmsiMapPoint(low.X - around, low.Y - around);
             high = new OmsiMapPoint(high.X + around, high.Y + around);
             return OmsiMosaic.Fetch(zoom, low, high, true, tile, cancel);
+        }
+
+        public static float[] SampleHeights(OmsiGeoreference geo, int tileX, int tileY, double tileSize, int zoom, double smoothing,
+            OmsiImagerySource source, Func<int, int, int, OmsiFloatTile> tile, CancellationToken cancel,
+            OmsiWaterMask water = null, OmsiWaterLevels levels = null)
+        {
+            return SampleHeights(geo, tileX, tileY, tileSize, smoothing,
+                HeightMosaic(geo, tileX, tileY, tileSize, zoom, smoothing, source, tile, cancel), water, levels);
+        }
+
+        public static OmsiMosaic HeightMosaic(OmsiGeoreference geo, int tileX, int tileY, double tileSize, int zoom, double smoothing,
+            OmsiImagerySource source, Func<int, int, int, OmsiFloatTile> tile, CancellationToken cancel)
+        {
+            if (source == null || !source.IsElevation)
+                throw new ArgumentException("An elevation source is required.", nameof(source));
+            TileBox(geo, tileX, tileY, tileSize, Math.Max(0.0, smoothing) + tileSize / (OmsiTerrain.Resolution - 1), out var low, out var high);
+            var around = OmsiMosaic.HeightReachPixels / ((double)(1L << zoom) * source.TilePixels);
+            return OmsiMosaic.FetchHeights(zoom, new OmsiMapPoint(low.X - around, low.Y - around),
+                new OmsiMapPoint(high.X + around, high.Y + around), source.TilePixels, tile, cancel);
         }
 
         /// <summary>
@@ -738,10 +887,18 @@ namespace OmsiMapEditor.OMSI
                 return at(x, y);
             var weights = new[] { 1.0, 2.0, 1.0 };
             var sum = 0.0;
+            var weight = 0.0;
             for (var j = 0; j < 3; j++)
                 for (var i = 0; i < 3; i++)
-                    sum += at(x + (i - 1) * reach * 0.5, y + (j - 1) * reach * 0.5) * weights[i] * weights[j];
-            return sum / 16.0;
+                {
+                    var value = at(x + (i - 1) * reach * 0.5, y + (j - 1) * reach * 0.5);
+                    if (double.IsNaN(value) || double.IsInfinity(value))
+                        continue;
+                    var part = weights[i] * weights[j];
+                    sum += value * part;
+                    weight += part;
+                }
+            return weight > 0.0 ? sum / weight : double.NaN;
         }
     }
 
@@ -797,6 +954,11 @@ namespace OmsiMapEditor.OMSI
 
         /// <summary>The sources to choose the sharpest from, or one to take; empty for no imagery.</summary>
         public List<OmsiImagerySource> ImagerySources { get; } = new List<OmsiImagerySource>();
+
+        /// <summary>Elevation candidates in preference order; empty retains the legacy AWS default.</summary>
+        public List<OmsiImagerySource> ElevationSources { get; } = new List<OmsiImagerySource>();
+
+        public OmsiImagerySource ChosenElevationSource { get; private set; }
 
         /// <summary>Terrain heights too, with these options; null for none.</summary>
         public OmsiGeoHeightOptions Heights { get; set; }
@@ -895,18 +1057,80 @@ namespace OmsiMapEditor.OMSI
             OmsiWaterLevels levels = null;
             if (Heights != null)
             {
-                heightZoom = OmsiAerial.HeightZoom(middle.Latitude, TileSize / (OmsiTerrain.Resolution - 1), OmsiImagerySource.Terrain.MaxZoom);
+                var rawCandidates = ElevationSources.Count > 0 ? ElevationSources : new List<OmsiImagerySource> { OmsiImagerySource.Terrain };
+                var candidates = rawCandidates;
+                if (rawCandidates.Count > 1)
+                {
+                    candidates = new List<OmsiImagerySource>(rawCandidates.Count);
+                    foreach (var item in rawCandidates)
+                        if (!item.IsOwn && item.Bounds != null)
+                            candidates.Add(item);
+                    foreach (var item in rawCandidates)
+                        if (item.IsOwn)
+                            candidates.Add(item);
+                    foreach (var item in rawCandidates)
+                        if (!item.IsOwn && item.Bounds == null)
+                            candidates.Add(item);
+                }
+                foreach (var candidate in candidates)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    if (!candidate.IsElevation || !candidate.Covers(middle.Latitude, middle.Longitude))
+                        continue;
+                    try
+                    {
+                        var wanted = OmsiAerial.HeightZoom(middle.Latitude, TileSize / (OmsiTerrain.Resolution - 1), candidate.MaxZoom, candidate.TilePixels);
+                        var mercator = OmsiGeoreference.MercatorOf(middle.Latitude, middle.Longitude);
+                        for (var probeZoom = wanted; probeZoom >= Math.Min(10, wanted); probeZoom--)
+                        {
+                            var count = 1L << probeZoom;
+                            var bytes = Fetcher.Tile(candidate, probeZoom, (int)(mercator.X * count), (int)(mercator.Y * count), cancel);
+                            if (bytes == null)
+                                continue;
+                            var probe = OmsiAerial.DecodeElevationTile(candidate, bytes);
+                            var valid = false;
+                            foreach (var value in probe.Metres)
+                                if (!float.IsNaN(value) && !float.IsInfinity(value))
+                                {
+                                    valid = true;
+                                    break;
+                                }
+                            if (!valid)
+                                continue;
+                            ChosenElevationSource = candidate;
+                            heightZoom = probeZoom;
+                            break;
+                        }
+                        if (ChosenElevationSource != null)
+                            break;
+                        PassedOver.Add(candidate.Name + ": no elevation here.");
+                    }
+                    catch (Exception exception) when (exception is IOException || exception is InvalidDataException || exception is HttpRequestException ||
+                        exception is TaskCanceledException && !cancel.IsCancellationRequested)
+                    {
+                        PassedOver.Add(candidate.Name + ": " + exception.Message);
+                    }
+                }
+                if (ChosenElevationSource == null)
+                    throw new InvalidOperationException("No source has elevation here. " + string.Join(" ", PassedOver));
                 if (Heights.LevelWater)
                     PrepareWater(heightZoom, cancel, out water, out levels);
                 if (Heights.Relative && Heights.Base.HasValue)
                     Base = Heights.Base;
                 else if (Heights.Relative)
                 {
-                    var raw = OmsiAerial.SampleHeights(Geo, middleTile.X, middleTile.Y, TileSize, heightZoom, 0.0, TerrainTile(cancel), cancel, water, levels);
+                    var raw = OmsiAerial.SampleHeights(Geo, middleTile.X, middleTile.Y, TileSize, heightZoom, 0.0, ChosenElevationSource, TerrainTile(cancel), cancel, water, levels);
                     var sum = 0.0;
+                    var valid = 0;
                     foreach (var height in raw)
-                        sum += height;
-                    Base = Math.Round(sum / raw.Length * 100.0) / 100.0;
+                        if (!float.IsNaN(height) && !float.IsInfinity(height))
+                        {
+                            sum += height;
+                            valid++;
+                        }
+                    if (valid == 0)
+                        throw new InvalidDataException("No valid elevation samples cover the reference tile.");
+                    Base = Math.Round(sum / valid * 100.0) / 100.0;
                 }
             }
 
@@ -933,7 +1157,7 @@ namespace OmsiMapEditor.OMSI
                         }
                         if (Heights != null)
                         {
-                            var raw = OmsiAerial.SampleHeights(Geo, tile.X, tile.Y, TileSize, heightZoom, Heights.Smoothing, TerrainTile(cancel), cancel, water, levels);
+                            var raw = OmsiAerial.SampleHeights(Geo, tile.X, tile.Y, TileSize, heightZoom, Heights.Smoothing, ChosenElevationSource, TerrainTile(cancel), cancel, water, levels);
                             for (var index = 0; index < raw.Length; index++)
                                 raw[index] = (float)(raw[index] - (Base ?? 0.0) + Heights.Offset);
                             HeightsReady?.Invoke(tile, raw);
@@ -1002,7 +1226,7 @@ namespace OmsiMapEditor.OMSI
                         continue;
                     try
                     {
-                        var mosaic = OmsiAerial.HeightMosaic(Geo, tile.X, tile.Y, TileSize, heightZoom, Heights.Smoothing, terrain, cancel);
+                        var mosaic = OmsiAerial.HeightMosaic(Geo, tile.X, tile.Y, TileSize, heightZoom, Heights.Smoothing, ChosenElevationSource, terrain, cancel);
                         survey.Add(low, high, mosaic.Height);
                     }
                     catch (Exception exception) when (!(exception is OperationCanceledException))
@@ -1051,12 +1275,12 @@ namespace OmsiMapEditor.OMSI
             ImageReady?.Invoke(tile, picture, new OmsiImageryMeta { Source = source.Name, Zoom = zoom, Stamp = Geo.Stamp, Coarser = mosaic.Coarser });
         }
 
-        private Func<int, int, int, OmsiRgbImage> TerrainTile(CancellationToken cancel)
+        private Func<int, int, int, OmsiFloatTile> TerrainTile(CancellationToken cancel)
         {
             return (z, x, y) =>
             {
-                var bytes = Fetcher.Tile(OmsiImagerySource.Terrain, z, x, y, cancel);
-                return bytes != null ? OmsiPng.DecodeRgb(bytes) : null;
+                var bytes = Fetcher.Tile(ChosenElevationSource, z, x, y, cancel);
+                return bytes != null ? OmsiAerial.DecodeElevationTile(ChosenElevationSource, bytes) : null;
             };
         }
     }

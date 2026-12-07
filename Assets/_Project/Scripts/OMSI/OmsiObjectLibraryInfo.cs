@@ -46,37 +46,29 @@ namespace OmsiMapEditor.OMSI
                     if (normal != null)
                         catalog.ExcludedFolders.Add(normal);
                 }
-            var folder = Path.Combine(installationRoot, OmsiContentFolders.SceneryObjectsFolder);
-            if (Directory.Exists(folder))
+            foreach (var path in OmsiContentFolders.EnumerateFiles(installationRoot, OmsiContentFolders.SceneryObjectsFolder, "*.sco", catalog.ExcludedFolders))
             {
-                foreach (var path in OmsiContentFolders.EnumerateFiles(installationRoot, OmsiContentFolders.SceneryObjectsFolder, "*.sco", catalog.ExcludedFolders))
+                var relative = path.Substring(installationRoot.Length).TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                catalog.Objects.Add(relative);
+                try
                 {
-                    var relative = path.Substring(installationRoot.Length).TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                    catalog.Objects.Add(relative);
-                    try
-                    {
-                        var bytes = File.ReadAllBytes(path);
-                        var groups = OmsiSceneryObjectGroups.Read(bytes);
-                        if (groups.Count > 0)
-                            catalog.Groups[relative] = groups;
-                        OmsiObjectCategories.ReadMarks(OmsiTextFile.Decode(bytes), out var isTree, out var hasSplineHelper);
-                        catalog.Categories[relative] = OmsiObjectCategories.Of(relative, groups, isTree, hasSplineHelper);
-                    }
-                    catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
-                    {
-                        // The object stays in the library without groups, in the tab its folder suggests.
-                        catalog.Categories[relative] = OmsiObjectCategories.Of(relative, null, false, false);
-                    }
+                    var bytes = File.ReadAllBytes(path);
+                    var groups = OmsiSceneryObjectGroups.Read(bytes);
+                    if (groups.Count > 0)
+                        catalog.Groups[relative] = groups;
+                    OmsiObjectCategories.ReadMarks(OmsiTextFile.Decode(bytes), out var isTree, out var hasSplineHelper);
+                    catalog.Categories[relative] = OmsiObjectCategories.Of(relative, groups, isTree, hasSplineHelper);
                 }
-                catalog.Objects.Sort(StringComparer.OrdinalIgnoreCase);
+                catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+                {
+                    // The object stays in the library without groups, in the tab its folder suggests.
+                    catalog.Categories[relative] = OmsiObjectCategories.Of(relative, null, false, false);
+                }
             }
-            var splines = Path.Combine(installationRoot, OmsiContentFolders.SplinesFolder);
-            if (Directory.Exists(splines))
-            {
-                foreach (var path in OmsiContentFolders.EnumerateFiles(installationRoot, OmsiContentFolders.SplinesFolder, "*.sli", catalog.ExcludedFolders))
-                    catalog.SplineProfiles.Add(path.Substring(installationRoot.Length).TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-                catalog.SplineProfiles.Sort(StringComparer.OrdinalIgnoreCase);
-            }
+            catalog.Objects.Sort(StringComparer.OrdinalIgnoreCase);
+            foreach (var path in OmsiContentFolders.EnumerateFiles(installationRoot, OmsiContentFolders.SplinesFolder, "*.sli", catalog.ExcludedFolders))
+                catalog.SplineProfiles.Add(path.Substring(installationRoot.Length).TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            catalog.SplineProfiles.Sort(StringComparer.OrdinalIgnoreCase);
             catalog.Origins = OmsiContentOrigins.ForInstallation(installationRoot, steamRoots);
             return catalog;
         }

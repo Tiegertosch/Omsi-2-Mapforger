@@ -484,7 +484,7 @@ namespace OmsiMapEditor.UI
         private string PlainRoadTexture()
         {
             var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath);
-            return File.Exists(Path.Combine(root, PlainAsphalt)) ? PlainAsphalt : null;
+            return OmsiRelativePath.ResolveExistingAssetPath(root, PlainAsphalt);
         }
 
         /// <summary>A point of an object's frame (x right, y forward) in world metres; pitch and bank are left out, as junctions keep them at 0.</summary>

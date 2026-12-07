@@ -87,5 +87,15 @@
   "terrain.all.fitted": "Terén opět osazen na {count, plural, one {# tile} few {# tiles} many {# tiles} other {# tiles}}.",
   "status.ready": "Připraveno",
   "status.hint.more": "ještě +{count}",
-  "status.no_map": "Není načtena žádná mapa"
+  "status.no_map": "Není načtena žádná mapa",
+  "terrain.spline.failed": "Nepodařilo se přizpůsobit terén splinu #{id}: {reason}",
+  "terrain.spline.unchanged": "Terén již odpovídá splinu #{id}.",
+  "terrain.spline.step": "Terén ke splinu #{id}",
+  "terrain.spline.done": "Terén přizpůsoben splinu #{id} ({tiles, plural, one {# dlaždice} few {# dlaždice} many {# dlaždic} other {# dlaždic}}). Ctrl+Z vrátí změnu zpět.",
+  "terrain.spline.unhooked": "Splina #{id} odpojena od terénu (aktuální výška terénu zachována).",
+  "terrain.spline.not_hooked": "Splina #{id} není připojena k terénu.",
+  "terrain.spline.unhook_failed": "Splinu #{id} se nepodařilo odpojit od terénu: {reason}",
+  "spline.heights.changed_many": "Výšky aktualizovány pro {count} splin.",
+  "terrain.spline.done_many": "Terén upraven podle {count} splin ({tiles} dlaždic).",
+  "terrain.spline.unhooked_many": "Odpojeno {count} splin od terénu (aktuální výška terénu zachována)."
 }

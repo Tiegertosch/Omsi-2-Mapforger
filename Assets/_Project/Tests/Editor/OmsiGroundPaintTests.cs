@@ -278,5 +278,32 @@ namespace OmsiMapEditor.Tests
             session.Undo(summary, change);
             Assert.AreEqual(3, session.ReadGroundTextures().Count);
         }
+
+        [Test]
+        public void DeferredPaintStrokeSkipsDiskWritesUntilEndPaintStroke()
+        {
+            var session = Open(out var summary);
+            var writesBefore = session.Workspace.WriteCount;
+            var stroke = session.BeginPaintStroke();
+            var touched = session.ApplyGroundPaint(summary, stroke, 1, OmsiPaintMode.Paint, Dab(100, 100, 10), writeNow: false);
+            Assert.AreEqual(1, touched.Count);
+            Assert.AreEqual(writesBefore, session.Workspace.WriteCount, "Deferred paint must not write to disk during the stroke.");
+            Assert.IsFalse(session.Workspace.FileExists(@"texture\map\tile_0_0.map.1.dds"));
+            var liveMasks = stroke.GetTileMasks(touched[0]);
+            Assert.AreEqual(1, liveMasks.Count);
+            Assert.AreEqual(1, liveMasks[0].Key);
+            Assert.AreEqual(255, liveMasks[0].Value.Alpha[(int)(200 / 300.0 * 64) * 64 + (int)(100 / 300.0 * 64)]);
+
+            var change = session.EndPaintStroke(stroke);
+            Assert.IsNotNull(change);
+            Assert.IsTrue(session.Workspace.FileExists(@"texture\map\tile_0_0.map.1.dds"));
+            var written = OmsiGroundMask.TryParse(session.Workspace.ReadAllBytes(@"texture\map\tile_0_0.map.1.dds"));
+            Assert.AreEqual(255, written.Alpha[(int)(200 / 300.0 * 64) * 64 + (int)(100 / 300.0 * 64)]);
+
+            session.Undo(summary, change);
+            Assert.IsFalse(session.Workspace.FileExists(@"texture\map\tile_0_0.map.1.dds"));
+            session.Redo(summary, change);
+            Assert.IsTrue(session.Workspace.FileExists(@"texture\map\tile_0_0.map.1.dds"));
+        }
     }
 }

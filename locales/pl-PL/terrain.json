@@ -30,7 +30,7 @@
   "terrain.export": "Eksportuj...",
   "terrain.export.tooltip": "Zapisuje ziemię wszystkich tiles jako 16-bitowy szary plik PNG, piksel na punkt terenu, z najniższą i najwyższą wysokością w pliku .txt obok niego",
   "terrain.import": "Importuj...",
-  "terrain.import.tooltip": "Nakłada szary obraz (PNG składający się z 8 lub 16 bitów, czyli TIFF; TIFF przedstawiający rzeczywistą wysokość przedstawia metry) na wszystkich tiles, rozciągnięty do zewnętrznych krawędzi mapy",
+  "terrain.import.tooltip": "Importuje PNG, TIFF lub ASCII DEM (.asc); modele z georeferencją można umieścić według współrzędnych albo rozciągnąć na wszystkie kafle",
   "terrain.black.tooltip": "Wysokość czarna oznacza",
   "terrain.white.tooltip": "Wysokość biała oznacza",
   "terrain.smoothing.tooltip": "Przebiegi uśredniania każdego piksela z sąsiadami, co ukrywa kroki obrazu 8-bitowego",
@@ -46,5 +46,12 @@
   "terrain.black_adds": "Czarny dodaje (m)",
   "terrain.black_is": "Czarny to (m)",
   "terrain.white_adds": "Biały dodaje (m)",
-  "terrain.white_is": "Biały to (m)"
+  "terrain.white_is": "Biały to (m)",
+  "terrain.import.georef": "Umieść według współrzędnych mapy",
+  "terrain.import.georef.tooltip": "Próbkuje model wysokości w położeniu geograficznym każdego kafla zamiast rozciągać go na całą mapę",
+  "terrain.import.crs": "Układ współrzędnych",
+  "terrain.import.crs.tooltip": "Odwzorowanie pliku DEM (wykrywane ze znaczników GeoTIFF lub towarzyszącego pliku .prj)",
+  "terrain.import.vertical_offset": "Przesunięcie pionowe (m)",
+  "terrain.import.vertical_offset.tooltip": "Dodawane do każdej wysokości DEM (np. -1,30 m przy przeliczaniu Hong Kong Principal Datum na średni poziom morza)",
+  "terrain.import.no_overlap": "Model wysokości nie pokrywa się ze współrzędnymi tej mapy."
 }

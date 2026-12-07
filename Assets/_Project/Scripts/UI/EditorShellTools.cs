@@ -140,7 +140,7 @@ namespace OmsiMapEditor.UI
         /// </summary>
         private bool TryGetToolOfShortcut(KeyCode key, out EditorTool tool)
         {
-            if (!EditorToolRules.TryGetToolOfKey(key, out tool))
+            if (!keybinds.TryGetToolOfKey(key, out tool))
                 return false;
             return !EditorToolRules.KeyTogglesWithDrag(tool) || mapCanvas != null && !mapCanvas.IsPlacing;
         }

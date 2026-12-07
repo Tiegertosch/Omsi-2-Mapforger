@@ -155,6 +155,8 @@ namespace OmsiMapEditor.OMSI
                 if (!differs)
                     continue;
                 change.SplineIds.Add(cross.Spline.Id);
+                if (ShapesTerrain(cross.Spline))
+                    change.AffectsTerrain = true;
                 if (!change.Tiles.Contains(cross.Tile))
                     change.Tiles.Add(cross.Tile);
             }
@@ -166,7 +168,8 @@ namespace OmsiMapEditor.OMSI
             {
                 RefreshSplines(summary, change);
                 // The ground follows a road's cant, so the roads built here fit it again.
-                ReshapeTerrain(summary, change);
+                if (change.AffectsTerrain)
+                    ReshapeTerrain(summary, change);
             });
             return change;
         }

@@ -399,6 +399,9 @@ namespace OmsiMapEditor.OMSI
         /// <summary>The imagery source chosen by name, or null for the sharpest at the map's middle.</summary>
         public string Source { get; set; }
 
+        /// <summary>The elevation source chosen by name, or null for automatic selection.</summary>
+        public string ElevationSource { get; set; }
+
         /// <summary>Loads take the terrain heights too.</summary>
         public bool WithTerrain { get; set; }
 
@@ -488,6 +491,8 @@ namespace OmsiMapEditor.OMSI
             settings.ShowImagery = !values.TryGetValue("show", out var show) || show != "0";
             if (values.TryGetValue("source", out var source) && source.Length > 0)
                 settings.Source = source;
+            if (values.TryGetValue("elevationsource", out var elevationSource) && elevationSource.Length > 0)
+                settings.ElevationSource = elevationSource;
             settings.WithTerrain = values.TryGetValue("terrain", out var terrain) && terrain == "1";
             settings.AutoNewTiles = values.TryGetValue("autonew", out var autoNew) && autoNew == "1";
             foreach (var line in text.Split('\n'))
@@ -550,6 +555,8 @@ namespace OmsiMapEditor.OMSI
                     .Append(pair.Value.ToString("R", CultureInfo.InvariantCulture)).Append('\n');
             if (!string.IsNullOrEmpty(Source))
                 text.Append("source ").Append(Source).Append('\n');
+            if (!string.IsNullOrEmpty(ElevationSource))
+                text.Append("elevationsource ").Append(ElevationSource).Append('\n');
             return text.ToString();
         }
     }
@@ -563,6 +570,7 @@ namespace OmsiMapEditor.OMSI
     {
         public Dictionary<string, string> Keys { get; } = new Dictionary<string, string>(StringComparer.Ordinal);
         public List<OmsiImagerySource> Sources { get; } = new List<OmsiImagerySource>();
+        public List<OmsiImagerySource> ElevationSources { get; } = new List<OmsiImagerySource>();
 
         /// <summary>Where they are kept unless said otherwise: the user's local application data.</summary>
         public static string DefaultPath =>
@@ -571,13 +579,25 @@ namespace OmsiMapEditor.OMSI
         /// <summary>The key entered for a source, or null.</summary>
         public string Key(string sourceName)
         {
-            return sourceName != null && Keys.TryGetValue(sourceName, out var key) && !string.IsNullOrWhiteSpace(key) ? key.Trim() : null;
+            if (sourceName == null)
+                return null;
+            if (Keys.TryGetValue(sourceName, out var key) && !string.IsNullOrWhiteSpace(key))
+                return key.Trim();
+            foreach (var source in OmsiImagerySource.Elevation)
+                if (source.Name == sourceName && source.KeyAlias != null && Keys.TryGetValue(source.KeyAlias, out key) && !string.IsNullOrWhiteSpace(key))
+                    return key.Trim();
+            return null;
+        }
+
+        public string Key(OmsiImagerySource source)
+        {
+            return source == null ? null : Key(source.Name) ?? Key(source.KeyAlias);
         }
 
         /// <summary>Whether a source can be asked: it has its key if it needs one.</summary>
         public bool Usable(OmsiImagerySource source)
         {
-            return source != null && (!source.NeedsKey || Key(source.Name) != null);
+            return source != null && (!source.NeedsKey || Key(source) != null);
         }
 
         /// <summary>The editor's sources, then the user's own that do not share a name with one of them.</summary>
@@ -585,6 +605,15 @@ namespace OmsiMapEditor.OMSI
         {
             var all = new List<OmsiImagerySource>(OmsiImagerySource.Imagery);
             foreach (var source in Sources)
+                if (!all.Exists(item => item.Name == source.Name))
+                    all.Add(source);
+            return all;
+        }
+
+        public List<OmsiImagerySource> AllElevation()
+        {
+            var all = new List<OmsiImagerySource>(OmsiImagerySource.Elevation);
+            foreach (var source in ElevationSources)
                 if (!all.Exists(item => item.Name == source.Name))
                     all.Add(source);
             return all;
@@ -602,7 +631,18 @@ namespace OmsiMapEditor.OMSI
                 {
                     try
                     {
-                        preferences.Sources.Add(OmsiImagerySource.Own(parts[1], parts[4], parts[5], zoom, parts[2] == "wms"));
+                        OmsiImageryKind kind;
+                        switch (parts[2])
+                        {
+                            case "xyz": kind = OmsiImageryKind.Imagery; break;
+                            case "wms": kind = OmsiImageryKind.Wms; break;
+                            case "terrarium": kind = OmsiImageryKind.Terrarium; break;
+                            case "terrainrgb": kind = OmsiImageryKind.TerrainRgb; break;
+                            case "demtiff": kind = OmsiImageryKind.FloatTiffDem; break;
+                            default: continue;
+                        }
+                        var source = OmsiImagerySource.Own(parts[1], parts[4], parts[5], zoom, kind);
+                        (source.IsElevation ? preferences.ElevationSources : preferences.Sources).Add(source);
                     }
                     catch (ArgumentException)
                     {
@@ -623,9 +663,15 @@ namespace OmsiMapEditor.OMSI
             foreach (var pair in Keys)
                 if (!string.IsNullOrWhiteSpace(pair.Value))
                     text.Append("key\t").Append(Clean(pair.Key)).Append('\t').Append(Clean(pair.Value.Trim())).Append('\n');
-            foreach (var source in Sources)
-                text.Append("source\t").Append(Clean(source.Name)).Append('\t').Append(source.Kind == OmsiImageryKind.Wms ? "wms" : "xyz").Append('\t')
+            var sources = new List<OmsiImagerySource>(Sources);
+            sources.AddRange(ElevationSources);
+            foreach (var source in sources)
+            {
+                var kind = source.Kind == OmsiImageryKind.Wms ? "wms" : source.Kind == OmsiImageryKind.Terrarium ? "terrarium" :
+                    source.Kind == OmsiImageryKind.TerrainRgb ? "terrainrgb" : source.Kind == OmsiImageryKind.FloatTiffDem ? "demtiff" : "xyz";
+                text.Append("source\t").Append(Clean(source.Name)).Append('\t').Append(kind).Append('\t')
                     .Append(source.MaxZoom.ToString(CultureInfo.InvariantCulture)).Append('\t').Append(Clean(source.Url)).Append('\t').Append(Clean(source.Attribution)).Append('\n');
+            }
             return text.ToString();
         }
     }
@@ -643,7 +689,13 @@ namespace OmsiMapEditor.OMSI
         Terrarium,
 
         /// <summary>The map drawn from OpenStreetMap's data (<see cref="OmsiOsmMap"/>), not fetched as tiles.</summary>
-        OsmMap
+        OsmMap,
+
+        /// <summary>Heights encoded as -10000 + RGB24 * 0.1 metres.</summary>
+        TerrainRgb,
+
+        /// <summary>Raw metre samples in a TIFF raster.</summary>
+        FloatTiffDem
     }
 
     /// <summary>
@@ -680,18 +732,30 @@ namespace OmsiMapEditor.OMSI
         /// <summary>Works only with the user's own key, filled in for {key}.</summary>
         public bool NeedsKey { get; private set; }
 
+        public string KeyAlias { get; private set; }
+
+        public bool IsElevation => Kind == OmsiImageryKind.Terrarium || Kind == OmsiImageryKind.TerrainRgb || Kind == OmsiImageryKind.FloatTiffDem;
+
         /// <summary>Added by the user, not part of the editor.</summary>
         public bool IsOwn { get; private set; }
 
         /// <summary>A tile server of the user's: XYZ or WMTS tiles at {z}/{x}/{y}, or a WMS asked by {bbox}.</summary>
         public static OmsiImagerySource Own(string name, string url, string attribution, int maxZoom, bool wms)
         {
+            return Own(name, url, attribution, maxZoom, wms ? OmsiImageryKind.Wms : OmsiImageryKind.Imagery);
+        }
+
+        public static OmsiImagerySource Own(string name, string url, string attribution, int maxZoom, OmsiImageryKind kind)
+        {
+            if (kind != OmsiImageryKind.Imagery && kind != OmsiImageryKind.Wms && kind != OmsiImageryKind.Terrarium &&
+                kind != OmsiImageryKind.TerrainRgb && kind != OmsiImageryKind.FloatTiffDem)
+                throw new ArgumentException("Unsupported tile server type.", nameof(kind));
             if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(url))
                 throw new ArgumentException("A tile server needs a name and a URL.");
             return new OmsiImagerySource
             {
                 Name = name.Trim(), Url = url.Trim(), Attribution = string.IsNullOrWhiteSpace(attribution) ? name.Trim() : attribution.Trim(), Terms = string.Empty,
-                MaxZoom = Math.Max(1, Math.Min(22, maxZoom)), Kind = wms ? OmsiImageryKind.Wms : OmsiImageryKind.Imagery, TilePixels = wms ? 512 : 256, IsOwn = true,
+                MaxZoom = Math.Max(1, Math.Min(22, maxZoom)), Kind = kind, TilePixels = kind == OmsiImageryKind.Wms ? 512 : 256, IsOwn = true,
                 NeedsKey = url.Contains("{key}")
             };
         }
@@ -709,12 +773,12 @@ namespace OmsiMapEditor.OMSI
             return baseUrl + "?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=" + layer + "&STYLES=&SRS=EPSG:3857&BBOX={bbox}&WIDTH={width}&HEIGHT={height}&FORMAT=image/jpeg";
         }
 
-        private static OmsiImagerySource Ortho(string name, string url, string attribution, string terms, double[] bounds, double resolution, bool wms)
+        private static OmsiImagerySource Ortho(string name, string url, string attribution, string terms, double[] bounds, double resolution, bool wms, int maxZoom = 0)
         {
             return new OmsiImagerySource
             {
                 Name = name, Url = url, Attribution = attribution, Terms = terms, Bounds = bounds, Resolution = resolution, IsOrthophoto = true,
-                Kind = wms ? OmsiImageryKind.Wms : OmsiImageryKind.Imagery, TilePixels = wms ? 512 : 256, MaxZoom = wms ? 20 : 21
+                Kind = wms ? OmsiImageryKind.Wms : OmsiImageryKind.Imagery, TilePixels = wms ? 512 : 256, MaxZoom = maxZoom > 0 ? maxZoom : (wms ? 20 : 21)
             };
         }
 
@@ -752,7 +816,20 @@ namespace OmsiMapEditor.OMSI
                 "© IGN, Licence Ouverte Etalab 2.0", "https://www.etalab.gouv.fr/licence-ouverte-open-licence/", new[] { -5.2, 41.3, 9.6, 51.1 }, 0.2, false),
             Ortho("New York State Orthos",
                 "https://orthos.its.ny.gov/arcgis/rest/services/wms/Latest/MapServer/export?bbox={bbox}&bboxSR=3857&imageSR=3857&size={width},{height}&format=jpg&f=image",
-                "NYS ITS Geospatial Services", "https://gis.ny.gov/orthoimagery", new[] { -79.77, 40.49, -71.85, 45.02 }, 0.15, true)
+                "NYS ITS Geospatial Services", "https://gis.ny.gov/orthoimagery", new[] { -79.77, 40.49, -71.85, 45.02 }, 0.15, true),
+            Ortho("Hong Kong LandsD Imagery",
+                "https://mapapi.hkmapservice.gov.hk/gs/api/v1.0.0/xyz/imagery/WGS84/{z}/{x}/{y}.png",
+                "Aerial Photograph from Lands Department, HKSAR", "https://api.portal.hkmapservice.gov.hk/disclaimer",
+                new[] { 113.83, 22.15, 114.45, 22.57 }, 0.15, false, 20),
+            new OmsiImagerySource
+            {
+                Name = "Hong Kong LandsD Basemap", Url = "https://mapapi.hkmapservice.gov.hk/gs/api/v1.0.0/xyz/basemap/WGS84/{z}/{x}/{y}.png",
+                Attribution = "Map from Lands Department, HKSAR", Terms = "https://api.portal.hkmapservice.gov.hk/disclaimer",
+                Bounds = new[] { 113.83, 22.15, 114.45, 22.57 }, Resolution = 0.3, MaxZoom = 20
+            },
+            Ortho("GSI Aerial Photo (Japan)", "https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/{z}/{x}/{y}.jpg",
+                "Geospatial Information Authority of Japan (GSI)", "https://maps.gsi.go.jp/development/ichiran.html",
+                new[] { 122.9, 24.0, 154.0, 45.6 }, 0.4, false, 18)
         };
 
         /// <summary>Terrain heights for the whole world, from the AWS Open Data terrain tiles.</summary>
@@ -761,6 +838,37 @@ namespace OmsiMapEditor.OMSI
             Name = TerrainName, Url = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png", Kind = OmsiImageryKind.Terrarium, MaxZoom = 15,
             Attribution = "Terrain: Mapzen Terrain Tiles on AWS Open Data (SRTM, USGS 3DEP, GMTED2010, ETOPO1, Copernicus EU-DEM and others)",
             Terms = "https://github.com/tilezen/joerd/blob/master/docs/attribution.md"
+        };
+
+        /// <summary>Elevation sources in automatic preference order, with the legacy AWS instance retained.</summary>
+        public static IReadOnlyList<OmsiImagerySource> Elevation { get; } = new[]
+        {
+            new OmsiImagerySource
+            {
+                Name = "USGS 3DEP Bare Earth",
+                Url = "https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage?bbox={bbox}&bboxSR=3857&imageSR=3857&size={width},{height}&format=tiff&pixelType=F32&interpolation=RSP_BilinearInterpolation&f=image",
+                Kind = OmsiImageryKind.FloatTiffDem, MaxZoom = 15, Bounds = new[] { -179.9, 17.5, -64.5, 71.5 }, Resolution = 1.0,
+                Attribution = "Terrain: USGS 3D Elevation Program (3DEP)", Terms = "https://www.usgs.gov/3d-elevation-program"
+            },
+            new OmsiImagerySource
+            {
+                Name = "Mapterhorn", Url = "https://tiles.mapterhorn.com/{z}/{x}/{y}.webp", Kind = OmsiImageryKind.Terrarium,
+                TilePixels = 512, MaxZoom = 17, Resolution = 1.0,
+                Attribution = "Terrain: © Mapterhorn (Copernicus DEM GLO-30 and regional open elevation data)", Terms = "https://mapterhorn.com/attribution"
+            },
+            Terrain,
+            new OmsiImagerySource
+            {
+                Name = "Mapbox Terrain-RGB", Url = "https://api.mapbox.com/v4/mapbox.terrain-rgb/{z}/{x}/{y}.pngraw?access_token={key}",
+                Kind = OmsiImageryKind.TerrainRgb, MaxZoom = 15, NeedsKey = true, KeyAlias = "Mapbox Satellite",
+                Attribution = "Terrain: © Mapbox © OpenStreetMap contributors", Terms = "https://docs.mapbox.com/data/tilesets/reference/mapbox-terrain-rgb-v1/"
+            },
+            new OmsiImagerySource
+            {
+                Name = "MapTiler Terrain-RGB", Url = "https://api.maptiler.com/tiles/terrain-rgb-v2/{z}/{x}/{y}.webp?key={key}",
+                Kind = OmsiImageryKind.TerrainRgb, TilePixels = 512, MaxZoom = 14, NeedsKey = true, KeyAlias = "MapTiler Satellite",
+                Attribution = "Terrain: © MapTiler © OpenStreetMap contributors", Terms = "https://www.maptiler.com/copyright/"
+            }
         };
 
         /// <summary>The map as OpenStreetMap draws it, drawn here from its data at zoom 19 detail.</summary>
@@ -840,6 +948,11 @@ namespace OmsiMapEditor.OMSI
                 return byDetail != 0 ? byDetail : Preference(a.Key).CompareTo(Preference(b.Key));
             });
             return list;
+        }
+
+        public static float TerrainRgbHeight(byte red, byte green, byte blue)
+        {
+            return (float)(-10000.0 + (red * 65536 + green * 256 + blue) * 0.1);
         }
 
         /// <summary>A Terrarium pixel's height in metres.</summary>

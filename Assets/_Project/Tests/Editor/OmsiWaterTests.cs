@@ -239,5 +239,39 @@ namespace OmsiMapEditor.Tests
             settings.Heights.LevelWater = true;
             Assert.IsTrue(OmsiGeoSettings.Parse(settings.ToString()).Heights.LevelWater);
         }
+
+        [Test]
+        public void NonFiniteElevationSamplesAreIgnoredWhenDecidingWaterLevels()
+        {
+            var mask = Mask(Lake(Square(-100, -100, 100, 100)));
+            OmsiMapPoint Low(double e, double n)
+            {
+                return OmsiGeoreference.MercatorOf(At(e, n).Latitude, At(e, n).Longitude);
+            }
+            var low = Low(-300, 300);
+            var high = Low(300, -300);
+
+            var callCount = 0;
+            double MixHeight(OmsiMapPoint point)
+            {
+                var c = callCount++;
+                if (c % 4 == 0) return double.NaN;
+                if (c % 4 == 1) return double.PositiveInfinity;
+                if (c % 4 == 2) return double.NegativeInfinity;
+                return 5.0;
+            }
+
+            var levelsMixed = new OmsiWaterLevels(mask);
+            levelsMixed.Add(low, high, MixHeight);
+            levelsMixed.Finish();
+            Assert.AreEqual(5.0, levelsMixed.Surface(0).Value, 1e-3);
+            Assert.AreEqual(5.0 - OmsiWaterLevels.BedDepth, levelsMixed.Bed(0).Value, 1e-3);
+
+            var levelsNan = new OmsiWaterLevels(mask);
+            levelsNan.Add(low, high, point => double.NaN);
+            levelsNan.Finish();
+            Assert.IsNull(levelsNan.Surface(0));
+            Assert.IsNull(levelsNan.Bed(0));
+        }
     }
 }

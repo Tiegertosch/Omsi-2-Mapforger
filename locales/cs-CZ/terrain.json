@@ -30,7 +30,7 @@
   "terrain.export": "Exportovat...",
   "terrain.export.tooltip": "Zapíše základ všech tiles jako 16bitový šedý PNG, pixel na bod terénu, s nejnižší a nejvyšší výškou v .txt vedle něj.",
   "terrain.import": "Importovat...",
-  "terrain.import.tooltip": "Položí šedý obrázek (PNG 8 nebo 16 bitů nebo TIFF; TIFF skutečných výšek přináší své metry) přes všechny tiles, roztažené k vnějším okrajům mapy",
+  "terrain.import.tooltip": "Importuje PNG, TIFF nebo ASCII DEM (.asc); georeferencovaný model lze umístit podle souřadnic nebo roztáhnout přes všechny dlaždice",
   "terrain.black.tooltip": "Výška znamená černou",
   "terrain.white.tooltip": "Výška znamená bílou",
   "terrain.smoothing.tooltip": "Prochází průměrováním každého pixelu s jeho sousedy, čímž se skryjí kroky 8bitového obrázku",
@@ -46,5 +46,12 @@
   "terrain.black_adds": "Černá přidává (m)",
   "terrain.black_is": "Černá je (m)",
   "terrain.white_adds": "Bílá přidává (m)",
-  "terrain.white_is": "Bílá je (m)"
+  "terrain.white_is": "Bílá je (m)",
+  "terrain.import.georef": "Umístit podle souřadnic mapy",
+  "terrain.import.georef.tooltip": "Vzorkuje výškový model v zeměpisné poloze každé dlaždice místo roztažení přes celou mapu",
+  "terrain.import.crs": "Souřadnicový systém",
+  "terrain.import.crs.tooltip": "Projekce souboru DEM (zjištěná ze značek GeoTIFF nebo přiloženého souboru .prj)",
+  "terrain.import.vertical_offset": "Výškový posun (m)",
+  "terrain.import.vertical_offset.tooltip": "Přičte se ke každé výšce DEM (např. -1,30 m pro převod Hong Kong Principal Datum na střední hladinu moře)",
+  "terrain.import.no_overlap": "Výškový model se nepřekrývá se souřadnicemi této mapy."
 }

@@ -22,12 +22,26 @@ namespace OmsiMapEditor.OMSI
         internal sealed class MaskState
         {
             public OmsiTileSummary Tile;
+            public int LayerIndex;
             public string Path;
             public OmsiGroundMask Mask;
             public byte[] Before;
+            public bool Written;
         }
 
         internal Dictionary<string, MaskState> Masks { get; } = new Dictionary<string, MaskState>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Returns the in-memory masks currently held by this stroke for a tile, keyed by ground texture index.</summary>
+        public List<KeyValuePair<int, OmsiGroundMask>> GetTileMasks(OmsiTileSummary tile)
+        {
+            var result = new List<KeyValuePair<int, OmsiGroundMask>>();
+            if (tile == null)
+                return result;
+            foreach (var state in Masks.Values)
+                if (ReferenceEquals(state.Tile, tile))
+                    result.Add(new KeyValuePair<int, OmsiGroundMask>(state.LayerIndex, state.Mask));
+            return result;
+        }
     }
 
     public sealed partial class OmsiMapSession
@@ -49,7 +63,8 @@ namespace OmsiMapEditor.OMSI
         /// drawn later), painting the first texture takes all others away, erasing takes the texture itself away, softening blurs its edge.
         /// Masks that do not exist yet are made at the size [groundtex] names. Returns the tiles touched.
         /// </summary>
-        public List<OmsiTileSummary> ApplyGroundPaint(OmsiMapSummary summary, OmsiPaintStroke stroke, int layerIndex, OmsiPaintMode mode, OmsiPaintDab dab)
+        public List<OmsiTileSummary> ApplyGroundPaint(OmsiMapSummary summary, OmsiPaintStroke stroke, int layerIndex, OmsiPaintMode mode, OmsiPaintDab dab,
+            bool writeNow = true)
         {
             if (summary == null)
                 throw new ArgumentNullException(nameof(summary));
@@ -103,7 +118,13 @@ namespace OmsiMapEditor.OMSI
                 foreach (var state in changed)
                 {
                     stroke.Masks[state.Path] = state;
-                    workspace.Save(state.Path, state.Mask.ToBytes());
+                    if (writeNow)
+                    {
+                        workspace.Save(state.Path, state.Mask.ToBytes());
+                        state.Written = true;
+                    }
+                    else
+                        state.Written = false;
                 }
                 touched.Add(tile);
             }
@@ -111,19 +132,26 @@ namespace OmsiMapEditor.OMSI
         }
 
         /// <summary>
-        /// The masks of the stroke kept as one step, or null when nothing changed. The files were written while the stroke went on, so
-        /// undoing writes the bytes from before (and removes a mask the stroke made).
+        /// The masks of the stroke kept as one step, or null when nothing changed. Any masks kept in memory while the
+        /// stroke went on are written to the workspace once here, so undoing writes the bytes from before (and removes a
+        /// mask the stroke made).
         /// </summary>
         public OmsiTerrainChange EndPaintStroke(OmsiPaintStroke stroke)
         {
             if (stroke == null)
                 throw new ArgumentNullException(nameof(stroke));
+            var workspace = RequireWorkspace();
             var change = new OmsiTerrainChange { Painted = true };
             foreach (var state in stroke.Masks.Values)
             {
                 var after = state.Mask.ToBytes();
                 if (state.Before != null && SameBytes(state.Before, after))
                     continue;
+                if (!state.Written)
+                {
+                    workspace.Save(state.Path, after);
+                    state.Written = true;
+                }
                 change.Files.Add(new OmsiObjectChange.FileState { RelativePath = state.Path, Before = state.Before, After = after });
                 if (!change.Tiles.Contains(state.Tile))
                     change.Tiles.Add(state.Tile);
@@ -159,6 +187,7 @@ namespace OmsiMapEditor.OMSI
                     continue;
                 stroke.Masks[state.Path] = state;
                 workspace.Save(state.Path, state.Mask.ToBytes());
+                state.Written = true;
             }
             return EndPaintStroke(stroke);
         }
@@ -198,12 +227,12 @@ namespace OmsiMapEditor.OMSI
             if (workspace.FileExists(path))
             {
                 var bytes = workspace.ReadAllBytes(path);
-                return new OmsiPaintStroke.MaskState { Tile = tile, Path = path, Mask = OmsiGroundMask.Parse(bytes, path), Before = bytes };
+                return new OmsiPaintStroke.MaskState { Tile = tile, LayerIndex = texture.Index, Path = path, Mask = OmsiGroundMask.Parse(bytes, path), Before = bytes };
             }
             if (!create)
                 return null;
             var size = 1 << Math.Max(1, Math.Min(12, texture.MaskSizeExponent));
-            return new OmsiPaintStroke.MaskState { Tile = tile, Path = path, Mask = new OmsiGroundMask(size), Before = null };
+            return new OmsiPaintStroke.MaskState { Tile = tile, LayerIndex = texture.Index, Path = path, Mask = new OmsiGroundMask(size), Before = null };
         }
     }
 }

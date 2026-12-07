@@ -12,6 +12,18 @@ namespace OmsiMapEditor.OMSI
     /// samples, as GDAL and the geoportals write digital elevation models) brings its range in metres along; GDAL's
     /// no-data value is left out of it.
     /// </summary>
+    public sealed class OmsiGeoTiffMetadata
+    {
+        public double OriginX { get; internal set; }
+        public double OriginY { get; internal set; }
+        public double PixelScaleX { get; internal set; }
+        public double PixelScaleY { get; internal set; }
+        public int EpsgCode { get; internal set; }
+        public bool HasTransform { get; internal set; }
+        public bool PixelIsPoint { get; internal set; }
+        public bool IsRealHeights { get; internal set; }
+    }
+
     public static class OmsiTiff
     {
         public static bool IsTiff(byte[] bytes)
@@ -22,9 +34,9 @@ namespace OmsiMapEditor.OMSI
 
         /// <summary>The picture as grey values from 0 to 1; <paramref name="heights"/> the range of real heights in metres, or null for a picture of brightness.</summary>
         /// <exception cref="InvalidDataException">Not a TIFF this reader can read.</exception>
-        public static OmsiGreyPicture Decode(byte[] bytes, out OmsiHeightRange? heights)
+        private static double[] ReadRawGrid(byte[] bytes, out int width, out int height, out bool real, out int bits,
+            out int photometric, out bool hasPalette, out double? noData, out OmsiGeoTiffMetadata geo)
         {
-            heights = null;
             if (!IsTiff(bytes))
                 throw new InvalidDataException(bytes != null && bytes.Length >= 4 && bytes[2] == 43 ? "BigTIFF pictures cannot be read; save it as a normal TIFF." : "The file is not a TIFF picture.");
             var reader = new Reader(bytes, bytes[0] == 'I');
@@ -33,19 +45,21 @@ namespace OmsiMapEditor.OMSI
             {
                 return tags.TryGetValue(tag, out var values) && values.Length > 0 ? (int)values[0] : fallback;
             }
-            var width = Single(256, 0);
-            var height = Single(257, 0);
+            width = Single(256, 0);
+            height = Single(257, 0);
             if (width < 1 || height < 1)
                 throw new InvalidDataException("The TIFF picture has no size.");
             var samples = Single(277, 1);
-            var bits = tags.TryGetValue(258, out var bitList) && bitList.Length > 0 ? (int)bitList[0] : 1;
+            bits = tags.TryGetValue(258, out var bitList) && bitList.Length > 0 ? (int)bitList[0] : 1;
             var compression = Single(259, 1);
-            var photometric = Single(262, 1);
+            photometric = Single(262, 1);
             var planar = Single(284, 1);
             var predictor = Single(317, 1);
             var format = Single(339, 1);
             if (bits != 8 && bits != 16 && bits != 32 && !(bits == 64 && format == 3))
                 throw new InvalidDataException("TIFF pictures of " + bits + " bits a sample cannot be read.");
+            if (samples < 1 || samples > 64 || planar < 1 || planar > 2)
+                throw new InvalidDataException("The TIFF sample layout cannot be read.");
             var bytesPerSample = bits / 8;
             // Planar pictures keep each sample in its own plane: the first is enough for a height map.
             var stored = planar == 2 ? 1 : samples;
@@ -54,7 +68,9 @@ namespace OmsiMapEditor.OMSI
             bool tiled = tags.ContainsKey(322);
             int blockWidth = tiled ? Single(322, width) : width;
             int blockHeight = tiled ? Single(323, height) : Single(278, height);
-            blockHeight = Math.Max(1, Math.Min(blockHeight, tiled ? blockHeight : height));
+            if (blockWidth < 1 || blockHeight < 1 || (long)blockWidth * blockHeight * pixelBytes > 1L << 30)
+                throw new InvalidDataException("The TIFF block size is invalid.");
+            blockHeight = Math.Min(blockHeight, tiled ? blockHeight : height);
             if (!tags.TryGetValue(tiled ? 324 : 273, out var offsets) || !tags.TryGetValue(tiled ? 325 : 279, out var counts))
                 throw new InvalidDataException("The TIFF picture has no data.");
             var across = tiled ? (width + blockWidth - 1) / blockWidth : 1;
@@ -62,13 +78,15 @@ namespace OmsiMapEditor.OMSI
 
             if ((long)width * height * pixelBytes > 1L << 30)
                 throw new InvalidDataException("The TIFF picture is too large.");
+            if ((long)across * down > offsets.Length || (long)across * down > counts.Length)
+                throw new InvalidDataException("The TIFF picture is missing data blocks.");
             var raw = new byte[width * height * pixelBytes];
             for (var block = 0; block < Math.Min(offsets.Length, across * down); block++)
             {
                 var offset = (int)offsets[block];
                 var count = (int)Math.Min(counts[block], bytes.Length - offset);
-                if (offset < 0 || count <= 0)
-                    continue;
+                if (offset < 0 || count <= 0 || counts[block] > bytes.Length - (long)offset)
+                    throw new InvalidDataException("The TIFF data block is cut short.");
                 var data = new byte[count];
                 Array.Copy(bytes, offset, data, 0, count);
                 var rowBytes = blockWidth * pixelBytes;
@@ -82,7 +100,7 @@ namespace OmsiMapEditor.OMSI
                     var columns = Math.Min(blockWidth, width - left);
                     var from = row * rowBytes;
                     if (from + columns * pixelBytes > plain.Length)
-                        break;
+                        throw new InvalidDataException("The TIFF samples are cut short.");
                     Array.Copy(plain, from, raw, ((top + row) * width + left) * pixelBytes, columns * pixelBytes);
                 }
             }
@@ -92,12 +110,13 @@ namespace OmsiMapEditor.OMSI
             if (photometric == 3 && tags.TryGetValue(320, out var map))
                 palette = map;
             var values = new double[width * height];
+            var sampleBits = bits;
             for (var pixel = 0; pixel < values.Length; pixel++)
             {
                 var at = pixel * pixelBytes;
                 double Sample(int index)
                 {
-                    return reader.Number(raw, at + index * bytesPerSample, bits, format);
+                    return reader.Number(raw, at + index * bytesPerSample, sampleBits, format);
                 }
                 double value;
                 if (palette != null)
@@ -113,11 +132,40 @@ namespace OmsiMapEditor.OMSI
                 values[pixel] = value;
             }
 
-            var real = format == 2 || format == 3;
-            double? noData = null;
+            real = format == 2 || format == 3;
+            noData = null;
             if (reader.Text(42113) is string said &&
                 double.TryParse(said.Trim('\0', ' '), NumberStyles.Float, CultureInfo.InvariantCulture, out var given))
                 noData = given;
+            hasPalette = palette != null;
+            geo = reader.Georeferencing(tags);
+            geo.IsRealHeights = real;
+            return values;
+        }
+
+        public static float[] DecodeFloatGrid(byte[] bytes, out int width, out int height)
+        {
+            return DecodeFloatGrid(bytes, out width, out height, out _);
+        }
+
+        public static float[] DecodeFloatGrid(byte[] bytes, out int width, out int height, out OmsiGeoTiffMetadata geo)
+        {
+            var values = ReadRawGrid(bytes, out width, out height, out _, out _, out _, out _, out var noData, out geo);
+            var metres = new float[values.Length];
+            for (var index = 0; index < values.Length; index++)
+            {
+                var value = values[index];
+                metres[index] = double.IsNaN(value) || Math.Abs(value) >= 1e7 || noData.HasValue && Math.Abs(value - noData.Value) < 1e-6
+                    ? float.NaN : (float)value;
+            }
+            return metres;
+        }
+
+        public static OmsiGreyPicture Decode(byte[] bytes, out OmsiHeightRange? heights)
+        {
+            var values = ReadRawGrid(bytes, out var width, out var height, out var real, out var bits,
+                out var photometric, out var hasPalette, out var noData, out _);
+            heights = null;
             double low = double.MaxValue, high = double.MinValue;
             foreach (var value in values)
                 if (!double.IsNaN(value) && !(noData.HasValue && Math.Abs(value - noData.Value) < 1e-6) && Math.Abs(value) < 1e7)
@@ -138,7 +186,7 @@ namespace OmsiMapEditor.OMSI
             else
             {
                 scaleLow = 0.0;
-                scaleHigh = palette != null ? 1.0 : Math.Pow(2.0, bits) - 1.0;
+                scaleHigh = hasPalette ? 1.0 : Math.Pow(2.0, bits) - 1.0;
             }
             var grey = new float[values.Length];
             for (var pixel = 0; pixel < values.Length; pixel++)
@@ -328,6 +376,55 @@ namespace OmsiMapEditor.OMSI
         {
             private readonly byte[] bytes;
             private readonly Dictionary<int, string> texts = new Dictionary<int, string>();
+            private readonly Dictionary<int, double[]> doubles = new Dictionary<int, double[]>();
+
+            public OmsiGeoTiffMetadata Georeferencing(Dictionary<int, uint[]> tags)
+            {
+                var geo = new OmsiGeoTiffMetadata();
+                if (tags.TryGetValue(34735, out var keys) && keys.Length >= 4)
+                {
+                    if (keys[3] > (keys.Length - 4) / 4)
+                        throw new InvalidDataException("The GeoTIFF key directory is cut short.");
+                    int geographic = 0, projected = 0;
+                    for (var index = 0; index < keys[3]; index++)
+                    {
+                        var at = 4 + index * 4;
+                        if (keys[at + 1] != 0 || keys[at + 2] != 1)
+                            continue;
+                        if (keys[at] == 3072) projected = (int)keys[at + 3];
+                        if (keys[at] == 2048) geographic = (int)keys[at + 3];
+                        if (keys[at] == 1025) geo.PixelIsPoint = keys[at + 3] == 2;
+                    }
+                    geo.EpsgCode = projected != 0 ? projected : geographic;
+                }
+                if (doubles.TryGetValue(34264, out var matrix))
+                {
+                    if (matrix.Length != 16 || matrix[1] != 0 || matrix[2] != 0 || matrix[4] != 0 || matrix[6] != 0 ||
+                        matrix[12] != 0 || matrix[13] != 0 || matrix[14] != 0 || matrix[15] != 1)
+                        throw new InvalidDataException("Rotated or non-affine GeoTIFF transforms cannot be read; reproject to a north-up raster.");
+                    geo.OriginX = matrix[3];
+                    geo.OriginY = matrix[7];
+                    geo.PixelScaleX = matrix[0];
+                    geo.PixelScaleY = -matrix[5];
+                    geo.HasTransform = true;
+                }
+                else if (doubles.TryGetValue(33550, out var scale) && doubles.TryGetValue(33922, out var tie))
+                {
+                    if (scale.Length < 2 || tie.Length < 6)
+                        throw new InvalidDataException("The GeoTIFF scale or tiepoint is incomplete.");
+                    geo.PixelScaleX = scale[0];
+                    geo.PixelScaleY = scale[1];
+                    geo.OriginX = tie[3] - tie[0] * scale[0];
+                    geo.OriginY = tie[4] + tie[1] * scale[1];
+                    geo.HasTransform = true;
+                }
+                if (geo.HasTransform && (!(geo.PixelScaleX > 0) || !(geo.PixelScaleY > 0) ||
+                    !IsFinite(geo.PixelScaleX) || !IsFinite(geo.PixelScaleY) || !IsFinite(geo.OriginX) || !IsFinite(geo.OriginY)))
+                    throw new InvalidDataException("The GeoTIFF transform must have finite coordinates and positive north-up pixel spacing.");
+                return geo;
+            }
+
+            private static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
 
             public Reader(byte[] bytes, bool little)
             {
@@ -373,8 +470,19 @@ namespace OmsiMapEditor.OMSI
                     var tag = U16(entry);
                     var type = U16(entry + 2);
                     var number = (int)U32(entry + 4);
-                    var size = type == 3 || type == 8 ? 2 : type == 4 || type == 9 ? 4 : type == 16 ? 8 : 1;
-                    var place = number * size <= 4 ? entry + 8 : U32(entry + 8);
+                    if (number < 0 || number > 1 << 24)
+                        throw new InvalidDataException("The TIFF tag is too large.");
+                    var size = type == 3 || type == 8 ? 2 : type == 4 || type == 9 ? 4 : type == 12 || type == 16 ? 8 : 1;
+                    var place = (long)number * size <= 4 ? entry + 8 : U32(entry + 8);
+                    Check(place, checked(number * size));
+                    if (type == 12)
+                    {
+                        var numbers = new double[number];
+                        for (var value = 0; value < number; value++)
+                            numbers[value] = Number(bytes, checked((int)(place + value * 8L)), 64, 3);
+                        doubles[tag] = numbers;
+                        continue;
+                    }
                     if (type == 2)
                     {
                         Check(place, number);

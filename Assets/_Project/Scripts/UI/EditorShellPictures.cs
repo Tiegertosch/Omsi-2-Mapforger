@@ -24,6 +24,7 @@ namespace OmsiMapEditor.UI
         private string selectedPictureId;
         private float pictureChangedAt = -1f;
         private int pictureCutGeneration;
+        private int ownPictureLoadCount;
 
         /// <summary>The project's own pictures after a map was opened: read, decoded and cut onto their tiles.</summary>
         private void LoadOwnPictures()
@@ -67,55 +68,103 @@ namespace OmsiMapEditor.UI
                 SetStatusT("pictures.formats");
                 return;
             }
-            OmsiImage image;
-            byte[] bytes;
-            try
-            {
-                bytes = File.ReadAllBytes(path);
-                image = DecodeOwnPicture(bytes);
-            }
-            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException)
-            {
-                Debug.LogException(exception);
-                SetStatusT("pictures.unreadable", ("reason", exception.Message));
-                return;
-            }
-            if (image == null)
-            {
-                SetStatusT("pictures.unreadable", ("reason", Path.GetFileName(path)));
-                return;
-            }
+            var activeSession = session;
+            var summary = currentSummary;
+            var minWest = Math.Min(west, east);
+            var minSouth = Math.Min(south, north);
             var picture = new OmsiOwnPicture
             {
-                Id = OmsiOwnPictures.NewId(ownPictures, Math.Min(west, east), Math.Min(south, north)), West = Math.Min(west, east), South = Math.Min(south, north),
+                Id = OmsiOwnPictures.NewId(ownPictures, minWest, minSouth), West = minWest, South = minSouth,
                 East = Math.Max(west, east), North = Math.Max(south, north)
             };
             picture.File = picture.Id + "." + extension;
-            var touched = new List<KeyValuePair<int, int>>(picture.Tiles());
-            try
+            ownPictureLoadCount++;
+            Task.Run(() =>
             {
-                session.SaveOwnPictureFile(picture.File, bytes);
-                // A tile shows one picture: one the new picture covers entirely goes.
-                foreach (var old in ownPictures.FindAll(item => AllCovered(item, picture)))
+                byte[] bytes = null;
+                OmsiImage image = null;
+                Exception readError = null;
+                Exception saveError = null;
+                var saved = false;
+                try
                 {
-                    session.DeleteOwnPictureFile(old.File);
-                    ownPictureImages.Remove(old.Id);
-                    ownPictures.Remove(old);
+                    bytes = File.ReadAllBytes(path);
+                    image = DecodeOwnPictureOffThread(bytes);
                 }
-                ownPictures.Add(picture);
-                session.SaveOwnPictures(ownPictures);
-            }
-            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+                catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is InvalidDataException)
+                {
+                    readError = exception;
+                }
+                if (readError == null && image != null)
+                {
+                    try
+                    {
+                        activeSession.SaveOwnPictureFile(picture.File, bytes);
+                        saved = true;
+                    }
+                    catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+                    {
+                        saveError = exception;
+                    }
+                }
+                return (bytes, image, saved, readError, saveError);
+            }).ContinueWith(task => aerialMainThread.Enqueue(() =>
             {
-                Debug.LogException(exception);
-                SetStatusT("pictures.not_kept", ("reason", exception.Message));
-                return;
-            }
-            ownPictureImages[picture.Id] = image;
-            selectedPictureId = picture.Id;
-            ShowOwnPictures();
-            CutOwnPictures(true, touched);
-            SetStatusT("pictures.added", ("file", Path.GetFileName(path)), ("count", touched.Count));
+                ownPictureLoadCount = Math.Max(0, ownPictureLoadCount - 1);
+                if (task.IsFaulted)
+                {
+                    Debug.LogException(task.Exception);
+                    SetStatusT("pictures.unreadable", ("reason", task.Exception?.GetBaseException().Message ?? string.Empty));
+                    return;
+                }
+                if (session != activeSession || currentSummary != summary || session?.Workspace == null)
+                    return;
+                var result = task.Result;
+                if (result.readError != null)
+                {
+                    Debug.LogException(result.readError);
+                    SetStatusT("pictures.unreadable", ("reason", result.readError.Message));
+                    return;
+                }
+                if (result.saveError != null)
+                {
+                    Debug.LogException(result.saveError);
+                    SetStatusT("pictures.not_kept", ("reason", result.saveError.Message));
+                    return;
+                }
+                var image = result.image ?? DecodeOwnPictureWithUnity(result.bytes);
+                if (image == null)
+                {
+                    SetStatusT("pictures.unreadable", ("reason", Path.GetFileName(path)));
+                    return;
+                }
+                var touched = new List<KeyValuePair<int, int>>(picture.Tiles());
+                try
+                {
+                    if (!result.saved)
+                        session.SaveOwnPictureFile(picture.File, result.bytes);
+                    // A tile shows one picture: one the new picture covers entirely goes.
+                    foreach (var old in ownPictures.FindAll(item => AllCovered(item, picture)))
+                    {
+                        session.DeleteOwnPictureFile(old.File);
+                        ownPictureImages.Remove(old.Id);
+                        ownPictures.Remove(old);
+                    }
+                    ownPictures.Add(picture);
+                    session.SaveOwnPictures(ownPictures);
+                }
+                catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+                {
+                    Debug.LogException(exception);
+                    SetStatusT("pictures.not_kept", ("reason", exception.Message));
+                    return;
+                }
+                ownPictureImages[picture.Id] = image;
+                selectedPictureId = picture.Id;
+                ShowOwnPictures();
+                CutOwnPictures(true, touched);
+                SetStatusT("pictures.added", ("file", Path.GetFileName(path)), ("count", touched.Count));
+            }));
         }
 
         private static bool AllCovered(OmsiOwnPicture old, OmsiOwnPicture by)
@@ -126,11 +175,35 @@ namespace OmsiMapEditor.UI
             return true;
         }
 
-        /// <summary>A picture file as RGBA rows from the top: JPEG and PNG through Unity, BMP and TGA by the editor's reader.</summary>
+        /// <summary>A picture file as RGBA rows from the top: BMP and TGA by the editor's reader, JPEG and PNG by StbImageSharp, falling back to Unity.</summary>
         private static OmsiImage DecodeOwnPicture(byte[] bytes)
+        {
+            return DecodeOwnPictureOffThread(bytes) ?? DecodeOwnPictureWithUnity(bytes);
+        }
+
+        /// <summary>Pure-C# picture decoding safe to run on background threads.</summary>
+        private static OmsiImage DecodeOwnPictureOffThread(byte[] bytes)
         {
             if (OmsiImageReader.TryDecode(bytes, out var image))
                 return Rgba(image).Reduce(OwnPictureSize);
+            if (bytes == null || bytes.Length < 8)
+                return null;
+            try
+            {
+                var decoded = StbImageSharp.ImageResult.FromMemory(bytes, StbImageSharp.ColorComponents.RedGreenBlueAlpha);
+                if (decoded == null || decoded.Width <= 0 || decoded.Height <= 0 || decoded.Data == null || decoded.Data.Length != decoded.Width * decoded.Height * 4)
+                    return null;
+                return new OmsiImage(decoded.Width, decoded.Height, 4, decoded.Data).Reduce(OwnPictureSize);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException || exception is IOException || exception is ArgumentException)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>Main-thread Unity fallback for picture formats not handled by <see cref="DecodeOwnPictureOffThread"/>.</summary>
+        private static OmsiImage DecodeOwnPictureWithUnity(byte[] bytes)
+        {
             var texture = new Texture2D(2, 2, TextureFormat.RGBA32, false);
             try
             {

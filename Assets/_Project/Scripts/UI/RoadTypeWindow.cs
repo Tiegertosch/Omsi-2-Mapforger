@@ -34,6 +34,7 @@ namespace OmsiMapEditor.UI
         private string projectName = string.Empty;
         private Func<bool> canEdit = () => true;
         private bool saving;
+        private bool asyncSaving;
 
         private readonly TextField nameField;
         private readonly Button undoButton;
@@ -272,6 +273,8 @@ namespace OmsiMapEditor.UI
         /// <summary>A new road type from the template "2 lanes"; the history starts anew. Opening the window does not call it (the draft stays).</summary>
         public void Reset()
         {
+            asyncSaving = false;
+            saving = false;
             nameTyped = false;
             uses = 0;
             savedMissing = false;
@@ -299,6 +302,8 @@ namespace OmsiMapEditor.UI
         /// <summary>Opens a saved road type: its draft starts clean, its name is its file name and cannot be changed (decision 4).</summary>
         public void Edit(string assetPath, OmsiRoadType road, int uses)
         {
+            asyncSaving = false;
+            saving = false;
             this.uses = uses;
             nameTyped = false;
             savedMissing = false;
@@ -310,9 +315,51 @@ namespace OmsiMapEditor.UI
             Changed?.Invoke();
         }
 
+        /// <summary>Locks the window while a road type replacement runs on a background thread.</summary>
+        public void BeginAsyncSave()
+        {
+            asyncSaving = true;
+            saving = true;
+            DropNotice();
+            Render();
+        }
+
+        /// <summary>Finishes a background road type replacement on the main thread, rebasing the draft on success or showing the error on failure.</summary>
+        public void FinishAsyncSave(string assetPath, string error)
+        {
+            asyncSaving = false;
+            saving = false;
+            if (!string.IsNullOrEmpty(error) || assetPath == null)
+            {
+                ShowFailure(error ?? Loc.T("roadbuilder.window.error.invalid", ("reason", string.Empty)), UpdateAll);
+                return;
+            }
+            Saved(assetPath);
+        }
+
+        /// <summary>Unlocks the window when a background road type replacement was superseded (for example by switching maps).</summary>
+        public void CancelAsyncSave()
+        {
+            if (!asyncSaving)
+                return;
+            asyncSaving = false;
+            saving = false;
+            Render();
+        }
+
         /// <summary>The draft was saved under a path: it is the new saved state and the window stays open on it.</summary>
         public void Saved(string assetPath)
         {
+            if (assetPath == null && asyncSaving)
+            {
+                // RunSave clears saving in its finally block before calling Saved; keep the window locked until FinishAsyncSave runs.
+                saving = true;
+                DropNotice();
+                Render();
+                return;
+            }
+            asyncSaving = false;
+            saving = false;
             draft.Rebase(assetPath);
             savedMissing = false;
             uses = UsageProvider?.Invoke()?.Pieces ?? 0;
@@ -405,7 +452,7 @@ namespace OmsiMapEditor.UI
         /// <summary>Goes back to the saved road type (one step, so undo brings the changes back).</summary>
         public void DiscardChanges()
         {
-            if (!draft.IsDirty)
+            if (asyncSaving || !draft.IsDirty)
                 return;
             draft.Discard();
             draft.EndGesture();
@@ -429,6 +476,11 @@ namespace OmsiMapEditor.UI
         /// </summary>
         public bool HandleKey(KeyDownEvent evt)
         {
+            if (asyncSaving)
+            {
+                evt.StopPropagation();
+                return true;
+            }
             switch (RoadTypeWindowRules.KeyAction(evt.keyCode, evt.ctrlKey || evt.commandKey, evt.shiftKey))
             {
                 case RoadWindowKeyAction.Undo:
@@ -449,7 +501,7 @@ namespace OmsiMapEditor.UI
         /// <summary>Undoes the last step of the draft's history (Ctrl+Z, the button).</summary>
         public void UndoDraft()
         {
-            if (!draft.Undo())
+            if (asyncSaving || !draft.Undo())
                 return;
             Render();
             Changed?.Invoke();
@@ -458,7 +510,7 @@ namespace OmsiMapEditor.UI
         /// <summary>Redoes the step undone last (Ctrl+Y, the button).</summary>
         public void RedoDraft()
         {
-            if (!draft.Redo())
+            if (asyncSaving || !draft.Redo())
                 return;
             Render();
             Changed?.Invoke();
@@ -662,14 +714,17 @@ namespace OmsiMapEditor.UI
             var edit = !draft.IsNew;
             SetDetailText(edit ? Loc.T("roadbuilder.window.title.edit", ("name", RoadName)) : Loc.T("roadbuilder.window.title.new"));
             nameField.isReadOnly = edit;
+            nameField.SetEnabled(!asyncSaving);
             nameField.EnableInClassList("road-window-name-locked", edit);
             if (edit)
                 nameField.SetValueWithoutNotify(RoadName);
             else if (!nameTyped)
                 nameField.SetValueWithoutNotify(draft.ToRoadType().SuggestName());
             LocBindings.Tooltip(nameField, edit ? "roadbuilder.window.name.tooltip_edit" : "roadbuilder.panel.name.tooltip_new"); // i18n:keys
-            undoButton.SetEnabled(draft.CanUndo);
-            redoButton.SetEnabled(draft.CanRedo);
+            undoButton.SetEnabled(draft.CanUndo && !asyncSaving);
+            redoButton.SetEnabled(draft.CanRedo && !asyncSaving);
+            templatesButton.SetEnabled(!asyncSaving);
+            workView.SetEnabled(!asyncSaving);
             // The surface picker belongs to a selected element.
             if (page == RoadWindowPage.Surfaces && draft.SelectionKind != OmsiRoadDraftSelectionKind.Element)
                 ShowPage(RoadWindowPage.Work);
@@ -746,7 +801,7 @@ namespace OmsiMapEditor.UI
             StatusLabel.tooltip = state == RoadFooterState.Invalid ? LocBindings.CardTooltip(text, string.Join("\n", problems.ConvertAll(ProblemText))) : text;
             StatusLabel.EnableInClassList("signal-footer-dirty", state == RoadFooterState.Changed || state == RoadFooterState.NewUnsaved);
             StatusLabel.EnableInClassList("signal-footer-warning", state == RoadFooterState.Invalid || state == RoadFooterState.Stale);
-            DiscardButton.SetEnabled(draft.IsDirty);
+            DiscardButton.SetEnabled(draft.IsDirty && !asyncSaving);
             RenderSaveButtons();
         }
 

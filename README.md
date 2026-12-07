@@ -1,6 +1,6 @@
 # OMSI MapWorks
 
-**A Windows desktop editor for exploring, checking and editing OMSI 2 maps.**
+**A desktop editor for exploring, checking and editing OMSI 2 maps, with Windows x64 and native Linux x64 build targets.**
 
 OMSI MapWorks is developed under the working name Mapforge. It reads maps and game assets from your local OMSI 2 installation. Inspect a map from above or in 3D, build roads and junctions, arrange scenery, and export your work as a separate map for OMSI. The project is under active development.
 
@@ -37,13 +37,29 @@ Change the timetable of the map's lines: departures, tours with the days they ru
 Paint the ground textures of a map with the terrain brush: choose one of the map's textures (or add one from the OMSI Texture folder), paint, erase or soften it with a hard or soft edge, and cover or clear a whole tile. The masks are written the way OMSI's own maps have them.
 - **Work with map tiles:** Create a map from an installed map template, then add or remove tiles as the layout grows.
 - **Report bugs:** Choose **Help > Report a bug...**, describe the problem, and your browser opens a new GitHub issue filled in with your text, your system and the end of the log; the whole log lies ready in a folder to drag into the issue. After a crash, or after MapWorks hung and had to be ended, the form opens by itself at the next start with the log of that session. Paths in your user folder and keys of picture sources are left out, and nothing is sent before you submit it on GitHub.
-- **Install with a setup:** Each release comes with `OMSI-MapWorks-<version>-Setup.exe` in the editor's own look. It installs MapWorks for you alone, without administrator rights, adds Start menu and desktop shortcuts and an entry in Windows' list of apps to remove it again.
-- **Stay up to date:** MapWorks looks for a new release on GitHub when it starts, once a day at most, and under **Help > Check for updates...**. Install and restart downloads it, checks it, replaces the program files and opens your project again; if anything goes wrong, the old version stays. Skip a version or turn the check off in the same window.
+- **Windows setup.** Windows releases include `OMSI-MapWorks-<version>-Setup.exe` in the editor's own look. It installs MapWorks for you alone, without administrator rights, adds Start menu and desktop shortcuts and an entry in Windows' list of apps to remove it again.
+- **Stay up to date.** MapWorks looks for a new release on GitHub at startup and under **Help > Check for updates...**. On Windows, **Install and restart** downloads and checks the update, replaces the program files and opens your project again. If installation fails, MapWorks keeps the previous version. You can skip a version or turn the automatic check off in the same window. On Linux, install updates manually from the GitHub release page.
 - **Export safely:** Save edits in a `.omproj` project and export them into a separate OMSI map folder. The original map remains unchanged. Maps you made with MapWorks are your own: they open ready to edit and export back into their own folder.
 
 - **Translations:** The interface is multilingual, with a language choice in Settings: English and German are written by hand; Czech, French, Italian, Polish, Portuguese and Spanish are machine translations that native speakers are welcome to correct. The map check report is translated too; error messages from the OMSI file layer are still English. The texts and the list of languages live in plain JSON files under [locales](locales/README.md), so anyone can add or improve a language with a pull request, without changing code; a built-in check validates every file.
 
 ## Current status
+
+- **Hong Kong and Japan imagery:** Satellite and terrain includes keyless Hong Kong LandsD aerial imagery and basemap tiles from `mapapi.hkmapservice.gov.hk`, plus GSI aerial photos for Japan. The regional aerial sources take part in automatic imagery selection; the Hong Kong basemap can be selected manually.
+- **Choose elevation data:** The Terrain tab offers **Best here**, Mapterhorn (512 px lossless WebP Terrarium), USGS 3DEP Float32 TIFF, the existing AWS Terrain Tiles, and Mapbox or MapTiler Terrain-RGB. Best here tries available sources in order and falls back when a source has no usable data. Attribution follows the source used. Mapbox and MapTiler reuse their satellite API keys; the More tab accepts custom Terrarium, Terrain-RGB and GeoTIFF elevation servers.
+- **Import terrain by coordinates:** Load a local GeoTIFF or ArcInfo ASCII Grid (`.asc`, with an optional `.prj` beside it), then use **Place by map coordinates** on a geographically placed map. Supported systems are HK1980 (EPSG:2326), WGS84, Web Mercator and WGS84 UTM zones 1–60 north or south. The vertical offset defaults to −1.30 m for HK1980/HKPD data and can be changed. Import supports smoothing, relative heights, replace/add and undo/redo; terrain without a valid DEM sample or outside coverage keeps its existing height. Unknown projections need manual confirmation or selection of a supported CRS; an HK1980 suggestion based on the coordinate range can be overridden. GeoTIFFs must be north-up; rotated transforms are rejected. The new readers and coordinate math use pure C# without Unity dependencies or new external runtime dependencies. Live-service and visual player checks remain pending; validation details belong in the [development setup](Documentation/DevelopmentSetup.md).
+
+- **FPS and Orbit camera modes:** Choose **Use FPS free-look in 3D** in **Settings > General**, or click the **FPS/Orbit** button in the 3D view to switch modes. Right-drag looks around from the camera's current position in FPS mode and rotates around the target in Orbit mode.
+
+- **Custom keybinds:** Open **Settings > Keybinds** to change 3D camera controls and every tool shortcut, or reset them to defaults. Changes are saved immediately. Assigning a key clears its previous action within the same group. Camera movement and speed keys take priority in 3D, while tool shortcuts work normally in the top-down view. Escape cancels key capture without closing Settings.
+- **3D camera flight:** Use **WASD** by default to fly forward/back along the camera direction and strafe horizontally; hold either **Shift** for 2.5× speed. The camera can look upward and pass freely through terrain at any height. Text fields, modal dialogs, the road builder and Ctrl/Cmd/Alt combinations pause flight.
+
+- **Performance:** Multi-spline deletion refreshes the views once per batch. During map loading, eligible PNG/JPEG object textures are decoded by the existing background workers; Unity still uploads and compresses textures on the main thread.
+- **Performance profiler:** Press **F8** and copy a report to see model, texture and spline-delete timings, object-loading progress at export, and which scopes and garbage collections coincided with the slowest frames.
+
+- **Tile visibility:** In **Settings > General**, choose how many tiles the 3D view draws around its focus: 3, 5, 7 (the default), 10, 15, or Unlimited. The top-down view stays unlimited unless you turn on **Limit tiles in top-down view**. The settings take effect immediately and don’t change the map.
+
+- **Native Linux x64:** The file picker matches supported file types regardless of case, and map imports can resolve differently cased tile, model, spline and texture paths. Linux and Windows builds and smoke tests for this patch are pending because Unity is unavailable in the local test environment. No Linux release artifact has been published for this patch.
 
 - **Interface rework complete:** The interface rework is finished, with unified dialogs and cleaner bars and menus.
 - **Readable at any size:** The interface follows the Windows display scale and has an **Interface size** setting (90 to 200 %) in Settings. Dialogs, menus and toolbars keep to the window at 100, 150 and 200 %.
@@ -67,10 +83,14 @@ Mapforge is still in development. Timetable data can be inspected but not edited
 
 Maps are written to work in [openOMSI](https://github.com/openOMSI-org/openOMSI); where it and OMSI 2 differ, openOMSI decides. OMSI 2 and its content are not included. Mapforge reads the files from an installation you provide; the game and its assets must be obtained separately.
 
+On case-sensitive Linux filesystems, the importer prefers exact paths and does not guess when several differently cased files match. Other tools, such as the road type editor when copying texture companion files, may still need references to match the spelling on disk.
+
 ## Requirements
 
-- Windows 64-bit
+- Windows x64 or Linux x64
 - Unity Hub and Unity Editor **6000.6.6f1**
+- **Linux Build Support (Mono)** for Linux builds
+- On Linux, `zenity` on `PATH` for file dialogs and `xdg-open` for report folders
 - An OMSI 2 installation to open and render maps
 - Git 2.x
 - Visual Studio with the Unity workload or JetBrains Rider (recommended)
@@ -85,6 +105,16 @@ The project pins Universal Render Pipeline **17.6.0** in `Packages/manifest.json
 4. Open `Assets/_Project/Scenes/EditorStartup.unity` and press **Play**.
 
 To build a standalone Windows player, open **File > Build Profiles**, select Windows, make sure the startup scene is included, and build.
+
+For Linux x64, install **Linux Build Support (Mono)** in Unity Hub, then make Linux the active build target in **File > Build Profiles**. Use **OMSI MapWorks > Build > Linux Player**, or run this from the project root with the editor closed:
+
+```bash
+"/path/to/Unity" -batchmode -nographics -quit -projectPath "$PWD" \
+  -buildTarget Linux64 -executeMethod OmsiMapEditor.Editor.LinuxPlayerBuild.Build \
+  -logFile /tmp/mapworks-linux-build.log
+```
+
+The player is `Builds/Linux/OMSIMapWorks.x86_64`. To package a release on a Linux host, run `bash Tools/BuildLinuxRelease.sh /path/to/Unity`. The wrapper builds in a separate output directory and produces `Builds/OMSI-MapWorks-<version>-linux-x64.tar.gz`. The archive contains a top-level `OMSI MapWorks` folder and excludes Unity's do-not-ship directories. After validation, attach it manually to the GitHub release alongside the unchanged Windows setup and ZIP. The same build guardrails apply on both platforms; see the [development setup](Documentation/DevelopmentSetup.md#kommandozeile).
 
 ## Open and export a map
 

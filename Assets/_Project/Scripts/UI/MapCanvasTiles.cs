@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using OmsiMapEditor.Core;
 using UnityEngine;
 using UnityEngine.UIElements;
 
@@ -25,21 +26,38 @@ namespace OmsiMapEditor.UI
         private bool ShowsTileAdders => AllowEditing && (tool == EditorTool.Drag || tool == EditorTool.Move || tool == EditorTool.Rotate) && placementAsset == null && !roadMode && summary != null;
 
         /// <summary>The free places of the grid beside a tile, left, right, below or above it.</summary>
+        private static readonly Vector2Int[] TileSteps = { Vector2Int.left, Vector2Int.right, Vector2Int.down, Vector2Int.up };
+        private readonly List<Vector2Int> freeTilePlaces = new List<Vector2Int>();
+        private readonly Dictionary<Vector2Int, Vector2Int> nearestTileNeighbours = new Dictionary<Vector2Int, Vector2Int>();
+
         private List<Vector2Int> FreeTilePlaces()
         {
-            var taken = new HashSet<Vector2Int>();
-            foreach (var tile in summary.Tiles)
-                taken.Add(new Vector2Int(tile.X, tile.Y));
-            var free = new List<Vector2Int>();
+            return freeTilePlaces;
+        }
+
+        private void BuildTilePlaces()
+        {
+            freeTilePlaces.Clear();
+            nearestTileNeighbours.Clear();
+            if (summary == null)
+                return;
             var seen = new HashSet<Vector2Int>();
             foreach (var tile in summary.Tiles)
-                foreach (var step in new[] { Vector2Int.left, Vector2Int.right, Vector2Int.down, Vector2Int.up })
+                foreach (var step in TileSteps)
                 {
                     var place = new Vector2Int(tile.X, tile.Y) + step;
-                    if (!taken.Contains(place) && seen.Add(place))
-                        free.Add(place);
+                    if (tileByPosition.ContainsKey((place.x, place.y)) || !seen.Add(place))
+                        continue;
+                    freeTilePlaces.Add(place);
+                    foreach (var neighbourStep in TileSteps)
+                    {
+                        var neighbour = place + neighbourStep;
+                        if (!tileByPosition.ContainsKey((neighbour.x, neighbour.y)))
+                            continue;
+                        nearestTileNeighbours[place] = neighbour;
+                        break;
+                    }
                 }
-            return free;
         }
 
         private Rect PlaceRect(Vector2Int place)
@@ -79,11 +97,8 @@ namespace OmsiMapEditor.UI
         /// <summary>A point of a neighbouring tile next to a free place, for the height of the ground there.</summary>
         private Vector2 NearestTilePoint(Vector2Int place, Vector2 fallback)
         {
-            foreach (var step in new[] { Vector2Int.left, Vector2Int.right, Vector2Int.down, Vector2Int.up })
+            if (nearestTileNeighbours.TryGetValue(place, out var neighbour))
             {
-                var neighbour = place + step;
-                if (!summary.Tiles.Exists(tile => tile.X == neighbour.x && tile.Y == neighbour.y))
-                    continue;
                 var rect = PlaceRect(neighbour);
                 return new Vector2(Mathf.Clamp(fallback.x, rect.xMin + 1f, rect.xMax - 1f), Mathf.Clamp(fallback.y, rect.yMin + 1f, rect.yMax - 1f));
             }
@@ -140,32 +155,35 @@ namespace OmsiMapEditor.UI
         /// <summary>Faint round pluses on the free places beside the tiles; the one under the pointer solid, ringed in the accent.</summary>
         private void DrawTileAdders(Painter2D painter)
         {
-            if (!ShowsTileAdders || !hasView)
-                return;
-            foreach (var place in FreeTilePlaces())
+            using (PerformanceProfiler.Active.Scope(ProfilerScopeId.CanvasTileAdders))
             {
-                if (!AdderOnScreen(place, out var centre, out var radius))
-                    continue;
-                var hovered = place == hoveredAdder;
-                var background = new Color(0.07f, 0.09f, 0.12f, hovered ? 0.92f : 0.35f);
-                var foreground = hovered ? placementColor : new Color(1f, 1f, 1f, 0.55f);
-                painter.fillColor = background;
-                painter.BeginPath();
-                painter.Arc(centre, radius, Angle.Degrees(0f), Angle.Degrees(360f));
-                painter.Fill();
-                painter.strokeColor = foreground;
-                painter.lineWidth = hovered ? 2f : 1.5f;
-                painter.lineCap = LineCap.Round;
-                painter.BeginPath();
-                painter.Arc(centre, radius - 1f, Angle.Degrees(0f), Angle.Degrees(360f));
-                painter.Stroke();
-                var arm = radius * 0.5f;
-                painter.BeginPath();
-                painter.MoveTo(centre + new Vector2(-arm, 0f));
-                painter.LineTo(centre + new Vector2(arm, 0f));
-                painter.MoveTo(centre + new Vector2(0f, -arm));
-                painter.LineTo(centre + new Vector2(0f, arm));
-                painter.Stroke();
+                if (!ShowsTileAdders || !hasView)
+                    return;
+                foreach (var place in FreeTilePlaces())
+                {
+                    if (!AdderOnScreen(place, out var centre, out var radius))
+                        continue;
+                    var hovered = place == hoveredAdder;
+                    var background = new Color(0.07f, 0.09f, 0.12f, hovered ? 0.92f : 0.35f);
+                    var foreground = hovered ? placementColor : new Color(1f, 1f, 1f, 0.55f);
+                    painter.fillColor = background;
+                    painter.BeginPath();
+                    painter.Arc(centre, radius, Angle.Degrees(0f), Angle.Degrees(360f));
+                    painter.Fill();
+                    painter.strokeColor = foreground;
+                    painter.lineWidth = hovered ? 2f : 1.5f;
+                    painter.lineCap = LineCap.Round;
+                    painter.BeginPath();
+                    painter.Arc(centre, radius - 1f, Angle.Degrees(0f), Angle.Degrees(360f));
+                    painter.Stroke();
+                    var arm = radius * 0.5f;
+                    painter.BeginPath();
+                    painter.MoveTo(centre + new Vector2(-arm, 0f));
+                    painter.LineTo(centre + new Vector2(arm, 0f));
+                    painter.MoveTo(centre + new Vector2(0f, -arm));
+                    painter.LineTo(centre + new Vector2(0f, arm));
+                    painter.Stroke();
+                }
             }
         }
     }

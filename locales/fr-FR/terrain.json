@@ -30,7 +30,7 @@
   "terrain.export": "Exporter...",
   "terrain.export.tooltip": "Écrit le sol de tous les tiles sous forme de PNG gris 16 bits, un pixel par point de terrain, avec sa hauteur la plus basse et la plus haute dans un .txt à côté.",
   "terrain.import": "Importer...",
-  "terrain.import.tooltip": "Pose une image grise (PNG de 8 ou 16 bits, ou TIFF ; un TIFF de hauteurs réelles apporte ses mètres) sur tout tiles, étirée jusqu'aux bords extérieurs de la carte",
+  "terrain.import.tooltip": "Importe PNG, TIFF ou MNT ASCII (.asc) ; les MNT géoréférencés peuvent être placés par coordonnées ou étirés sur toutes les tuiles",
   "terrain.black.tooltip": "La hauteur que le noir représente",
   "terrain.white.tooltip": "La hauteur que représente le blanc",
   "terrain.smoothing.tooltip": "Passes de moyenne de chaque pixel avec ses voisins, ce qui masque les étapes d'une image 8 bits",
@@ -46,5 +46,12 @@
   "terrain.black_adds": "Le noir ajoute (m)",
   "terrain.black_is": "Le noir est (m)",
   "terrain.white_adds": "Les blancs ajoutent (m)",
-  "terrain.white_is": "Le blanc est (m)"
+  "terrain.white_is": "Le blanc est (m)",
+  "terrain.import.georef": "Placer selon les coordonnées de la carte",
+  "terrain.import.georef.tooltip": "Échantillonne le MNT à la position géographique de chaque tuile au lieu de l’étirer sur la carte",
+  "terrain.import.crs": "Système de coordonnées",
+  "terrain.import.crs.tooltip": "Projection du fichier MNT (détectée dans les balises GeoTIFF ou le fichier .prj associé, s’il existe)",
+  "terrain.import.vertical_offset": "Décalage vertical (m)",
+  "terrain.import.vertical_offset.tooltip": "Ajouté à chaque altitude du MNT (par ex. -1,30 m pour convertir le Hong Kong Principal Datum au niveau moyen de la mer)",
+  "terrain.import.no_overlap": "Le MNT ne recouvre pas les coordonnées de cette carte."
 }

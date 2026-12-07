@@ -102,21 +102,24 @@ namespace OmsiMapEditor.OMSI
                     // The project's own data, such as the ground shaped by hand, is no part of the map.
                     if (relative.Replace('/', '\\').StartsWith(ProjectDataFolder + "\\", StringComparison.OrdinalIgnoreCase))
                         continue;
-                    var destination = Path.Combine(temporary, relative);
+                    var destination = OmsiRelativePath.ResolveExistingFile(temporary, relative);
                     if (workspace.IsDeleted(relative))
                     {
                         // A file of the original map that the project took away is not in the exported map.
-                        if (File.Exists(destination))
+                        if (destination != null)
                             File.Delete(destination);
                         report.EditedFiles.Add(relative);
                         continue;
                     }
+                    destination = destination ?? OmsiRelativePath.ResolveNewFile(temporary, relative);
                     Directory.CreateDirectory(Path.GetDirectoryName(destination));
                     File.WriteAllBytes(destination, workspace.ReadAllBytes(relative));
                     report.EditedFiles.Add(relative);
                 }
 
-                SetFriendlyName(Path.Combine(temporary, "global.cfg"), friendlyName.Trim());
+                var config = OmsiRelativePath.ResolveExistingFile(temporary, "global.cfg")
+                    ?? throw new FileNotFoundException("The exported map's global.cfg is missing or ambiguous.", Path.Combine(temporary, "global.cfg"));
+                SetFriendlyName(config, friendlyName.Trim());
                 if (inPlace)
                 {
                     ReplaceOwnFolder(target, temporary);

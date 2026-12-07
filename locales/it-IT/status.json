@@ -87,5 +87,15 @@
   "terrain.all.fitted": "Terreno rimontato su {count, plural, one {# tile} other {# tiles}}.",
   "status.ready": "Pronto",
   "status.hint.more": "+{count} altri",
-  "status.no_map": "Nessuna mappa caricata"
+  "status.no_map": "Nessuna mappa caricata",
+  "terrain.spline.failed": "Impossibile adattare il terreno allo spline #{id}: {reason}",
+  "terrain.spline.unchanged": "Il terreno corrisponde già allo spline #{id}.",
+  "terrain.spline.step": "Terreno su spline #{id}",
+  "terrain.spline.done": "Terreno adattato allo spline #{id} ({tiles, plural, one {# riquadro} other {# riquadri}}). Ctrl+Z annulla.",
+  "terrain.spline.unhooked": "Spline #{id} scollegata dal terreno (altezza attuale mantenuta).",
+  "terrain.spline.not_hooked": "La spline #{id} non è collegata al terreno.",
+  "terrain.spline.unhook_failed": "Impossibile scollegare la spline #{id} dal terreno: {reason}",
+  "spline.heights.changed_many": "Altezze aggiornate per {count} spline.",
+  "terrain.spline.done_many": "Terreno adattato a {count} spline ({tiles} tile).",
+  "terrain.spline.unhooked_many": "{count} spline scollegate dal terreno (altezza attuale mantenuta)."
 }

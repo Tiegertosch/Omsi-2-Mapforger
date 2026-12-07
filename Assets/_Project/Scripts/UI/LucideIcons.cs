@@ -247,6 +247,8 @@ namespace OmsiMapEditor.UI
             // The vehicle switches of the traffic rules and the sliders of the new map dialog (ADR 098, M4 completion), from lucide-static 0.454.0.
             ["car"] = new[] { "M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2", "M5 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0", "M9 17h6", "M15 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0" },
             ["truck"] = new[] { "M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2", "M15 18H9", "M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14", "M15 18a2 2 0 1 0 4 0a2 2 0 1 0-4 0", "M5 18a2 2 0 1 0 4 0a2 2 0 1 0-4 0" },
+            // The folder sidebar toggle of the catalog (ADR 098).
+            ["panel-left"] = new[] { "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z", "M9 3v18" },
         };
     }
 }

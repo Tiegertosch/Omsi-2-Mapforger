@@ -25,13 +25,26 @@ Das Projekt verwendet Unity **6.6, 6000.6.6f1**, entsprechend der installierten 
 1. Unity Hub starten und das Projekt ueber **Add > Add project from disk** hinzufuegen.
 2. `Assets/_Project/Scenes/EditorStartup.unity` oeffnen und Play druecken.
 3. Fuer einen Windows-Build **File > Build Profiles** oeffnen, Windows auswaehlen, die Startszene einschliessen und den Build starten. Der CLI-Build-Helfer befindet sich in `Assets/_Project/Scripts/UI/Editor/WindowsPlayerBuild.cs`.
+4. Für Linux x64 beim Editor `6000.6.6f1` in Unity Hub **Linux Build Support (Mono)** installieren, unter **File > Build Profiles** Linux als aktives Build-Ziel auswählen und **OMSI MapWorks > Build > Linux Player** ausführen. Für Dateidialoge im Linux-Player muss `zenity` im `PATH` liegen; Berichtsordner öffnet der Player über `xdg-open`.
 
 Beim ersten Import erzeugt Unity unter anderem `ProjectSettings/ProjectSettings.asset` und `Packages/packages-lock.json`. Der aufgeloeste Lockfile ist versioniert.
+
+## 3D-Kameramodi
+
+Unter **Settings > General** wählt **Use FPS free-look in 3D** den FPS-Modus; der **FPS/Orbit**-Knopf in der 3D-Ansicht schaltet zwischen beiden Modi um. Ziehen mit der rechten Maustaste ändert im FPS-Modus die Blickrichtung bei fester Kameraposition und dreht im Orbit-Modus die Kamera um den Zielpunkt.
 
 ## Validierungsstand
 
 | Pruefung | Status |
 |---|---|
+| Hongkong- und Mehrregionen-Geodaten (ADR 108), 5. Dezember 2026 | Reines C# mit .NET SDK 9.0.316 und dem vorhandenen NUnit: **281 bestanden, 11 fehlgeschlagen, 0 übersprungen, 0 unentschieden** (292 Fälle, einschließlich benötigter Workspace-Hilfstests). Alle **55 neuen Fälle** bestanden: `OmsiGeospatialIntegrationTests` 10, `OmsiGeoDemTests` 22, `OmsiWebpTests` 23. Die verlangten sieben Klassen allein: **191 bestanden, 9 fehlgeschlagen** (200 Fälle). Unveränderte Originalversionen der fünf geänderten OMSI-Bestandsdateien reproduzierten dieselben elf alten Fehler: 226/237 bestanden; kein zusätzlicher Fehler durch die Integration. `LocaleCheck --strict`: 8 Sprachen, 3.153 Schlüssel, 0 Fehler, 0 Warnungen. Gesamte UI gegen installierte Unity-6.6-Managed-DLLs, URP und vorhandenes StbImageSharp kompiliert: 0 Fehler, 0 Warnungen. Weitere Decoder-Prüfung: 198 bytegleiche Vergleiche mit unabhängigen libwebp/Pillow-Dateien bestanden. Alle sechs neuen C#-Assets mit eindeutiger 32-Hex-GUID und `.meta`, LF/Leerzeichen geprüft; Feature-Diff ohne Whitespace-Fehler. Temporäre Harnesses außerhalb des Repos entfernt. Kein Unity-EditMode-/Player-Lauf, kein visueller Handtest und keine Live-Dienst-Prüfung; Details der Plattformfehler unten. |
+| FPS-/Orbit-Kameramodus | UI- und Test-Assembly mit Unitys gebündeltem Roslyn-Compiler kompiliert: 0 Fehler (vorhandene UI-Warnungen). Unity `6000.6.6f1` in separater Projektkopie mit lokalen UPM-/Cache-Verzeichnissen: alle 18 `MapCanvasPathsTests` bestanden, einschließlich Rechtsziehen mit Moduswechsel und drei Fällen für Standardwert, gespeicherte Wahl und synchronisierte Steuerelemente. `LocaleCheck --strict`: 8 Sprachen, 3.137 Schlüssel, 0 Fehler und 0 Warnungen. `git diff --check` für die Feature-Dateien sauber. Sichtprüfung und Handtest stehen aus. |
+| Anpassbare Tastenbelegungen und 3D-Eingabeschutz | UI- und Test-Assembly mit Unitys gebündeltem Roslyn-Compiler erfolgreich kompiliert (0 Fehler; vorhandene Warnungen außerhalb der neuen Logik). Separater .NET-Lauf gegen Unity-Referenzen: 46 neue Keybind-Fälle und alle 26 unveränderten `ShortcutMapTests` bestanden. `LocaleCheck --strict`: 8 Sprachen, 3.132 Schlüssel, 0 Fehler und 0 Warnungen. `git diff --check` für alle Feature-Dateien sauber; vorhandenes nachgestelltes Leerzeichen in `CLAUDE.md` unverändert. Unity `6000.6.6f1` in separater Projektkopie: 133 von 134 gezielten Prüfungen bestanden (Keybinds, Panel-Ereignisrouting, unveränderte Standardkürzel, Lokalisierungsverwendung und Layout); die verbleibende Coroutine-Prüfung wurde durch den Fehler beim Anlegen des globalen GI-Caches unterbrochen. Versuche mit eigenem GI-Cache endeten beim Start mit Exit 137, ohne neue Testergebnisse. Die zusätzliche Stilprüfung `DialogCodeRulesTests.InlineSizesInScriptsUiDoNotGrow` meldet zwei unveränderte Zuweisungen in `ToolCatalog.cs` (beide in `HEAD` belegt). Sichtprüfung und Handtest der Tastatur stehen aus. |
+| Freier 3D-Kameraflug (WASD) | UI- und Test-Assembly mit Unitys Roslyn-Compiler gegen die vorhandenen Unity-Referenzen erfolgreich kompiliert. Sieben neue EditMode-Fälle in `MapCanvasPathsTests` decken negative Neigung, freie Höhe/Bewegung, CameraStamp, Kameraposition und Geländehöhe bei Zielsprüngen ab. Ausführung mit Unity `6000.6.6f1` versucht, vor Kompilierung und Tests wegen fehlender Editor-Lizenz abgebrochen (Exit 198). EditMode-Ausführung, Handtest der Tastatur und Sichtprüfung stehen aus. |
+| Löschen mehrerer Splines und Textur-Dekodierung | Unity `6000.6.6f1` kompilierte beide Änderungen unter Linux. Beide gezielten Spline-Löschtests, alle elf Signalroutentests und alle acht Profilertests bestanden. Die neun übrigen Fehlschläge in `OmsiRoadTests` stimmen mit dem gespeicherten Linux-Ausgangsstand überein. Nach Korrektur der defekten PNG-Testdatei und Ergänzung eines JPEG-Tests bestanden alle zwölf Decoder- und Profilertests im separaten .NET-Testlauf. Noch offen: Player-Messvergleich auf Kwun Tsuen City. |
+| Detaillierter Live-Profiler | Unity `6000.6.6f1` unter Linux hat die Skripte in einer separaten Projektkopie kompiliert. Alle acht gezielten EditMode-Tests bestanden, darunter der Test zur Zuordnung von Scopes und GC-Läufen zu langsamen Bildern. |
+| Kachelsichtweite (ADR 107) | Unity `6000.6.6f1`, EditMode unter Linux in separaten Projektkopien: 1.572 von 1.628 Tests bestanden, darunter alle 33 neuen Tests. Dieselben 56 Fälle scheiterten bereits im unveränderten Stand (1.539 von 1.595 bestanden). `LocaleCheck --strict`: 8 Sprachen, 3.053 Schlüssel, 0 Fehler und 0 Warnungen. Linux-Player mit derselben Unity-Version gebaut; Prüfung mit einer KTKW-Projektkopie (684 Kacheln). Bei 1.280 × 800 mit Mesa llvmpipe und Radius 7 sank die mittlere Bildzeit im 3D-Umlauf bei 300 m von 89,6 auf 81,6 ms und bei 1.500 m von 313,9 auf 270,1 ms (je 120 Bilder). Jeweils 8 von 25 3D-Auswahlstrahlen trafen ein Objekt. Lade- und frühe 2D-Messwerte des neuen Laufs sind wegen eines Fokuswechsels nicht vergleichbar. Ein separater Diagnose-Player prüfte die Änderungen über die Einstellungsfelder live mit 3, 7 und „Unbegrenzt“ in beiden Ansichten. Das unbegrenzte 3D-Bild war bytegleich mit dem Ausgangsstand; in 2D entsprach die ausgeschaltete Begrenzung der Wahl „Unbegrenzt“. Der unveränderte Player zeigte nach Neustart den gespeicherten Radius 3 und die aktivierte 2D-Begrenzung. |
+| Nativer Linux-x64-Player (ADR 106) | `bash Tools/TestBuildLinuxRelease.sh` mit simuliertem Unity bestanden: Fehlerabbruch, Archivstruktur, Ausführungsrecht, Ausschlüsse und Aufräumen. Unter .NET 8 bestanden 100 von 102 gezielten NUnit-Tests, darunter Dateidialoge, Kartenimport, Arbeitskopie und Export mit gemischter Schreibweise. Zwei Rückgängig-Tests schlagen unter Linux auch auf `HEAD` fehl: Eine geöffnete Datei lässt sich dort löschen. Die Dateifilter wurden mit GTK 3 und 4 geprüft. LocaleCheck: 0 Fehler, 0 Warnungen. Linux-Release-Build und Startprüfung bestanden mit Unity `6000.6.11f1` in einer separaten Projektkopie. Dort wurde ausschließlich der von Unity migrierte URP-Einstellungsstand nach Sichtung neu freigegeben; die im Repo festgelegte Editor-Version und Freigabeliste blieben unverändert. Das entpackte Archiv startete auf diesem Rechner mit `LIBGL_ALWAYS_SOFTWARE=1 __GLX_VENDOR_LIBRARY_NAME=mesa` und `-force-glcore`; im Standardlauf scheiterte das Anlegen des GLX-Kontexts. Der Screenshot zeigt die Startseite. Offen: Build mit `6000.6.6f1`, Linux-Handtest mit OMSI-Karten, erneuter Windows-Build. Das Linux-Archiv wurde lokal erzeugt, aber nicht veröffentlicht. |
 | Release 1.2.1 (Tag `v1.2.1` auf `a9cdb28`), 27. November 2026 | **Release-Build 1.2.1 geprüft:** EditMode 1587 von 1587 grün, LocaleCheck 0 von 0, Freigabeliste der Player-Dateien unverändert (36 Dateien), `BuildRelease` ok; Zip und Setup stichprobenhaft geprüft (Grundorf, Berlin-Spandau, stille Installation und Deinstallation, Anzeigeversion 1.2.1). Veröffentlicht mit Setup und Zip, Wiki überarbeitet. |
 | Handtest Signalrouten M5 (ADR 105, Nachträge M5-Logik und M5-Oberfläche), 27. November 2026, Zweig `feature/signal-routes`, nicht committet | Vom Projektinhaber von Hand getestet: 13 Prüfpunkte bestanden (3D, Heben einer Weiche, Rückgängig und Wiederholen, Routen, Kartenprüfung in Spandau und Grundorf, deutsche Oberfläche; openOMSI optional). Unity EditMode 1587 von 1587 grün, LocaleCheck 0 Fehler und 0 Warnungen, Player-Build ok. Nachbesserungen nach dem Handtest: 3D-Zweige am Objektrahmen statt auf dem Gelände, Stellungsschilder an getrennter Stelle. |
 | Signalrouten M5-Logik (ADR 105, Nachtrag M5-Logik), 27. November 2026, Zweig `feature/signal-routes`, nicht committet | Schneller Logiktest (csc-Runner, Editor.Core und Editor.OMSI ohne `OMSI/Editor`, plus `OmsiRailCheckTests`) 1003 grün; drei bekannte Fälle scheitern nur dort an `TestContext` (Runner-Eigenheit, nicht im Unity-Lauf). Review-Korrekturen: unlesbare Stellungszahl als eigener Fehler, P2 nur für offene Enden in den Kacheln. Probe an den Originalkarten (nur lesend, Scratchpad): Berlin-Spandau P1 2 Warnungen, P2 2 Warnungen, P6 0, P7 1 Warnung; P3 und P4 0 (alle 18 Weichen-`.sco` mit 2 Stellungen). Grundorf 0 Befunde. Zeiten: Prüfungen unter 50 ms, Pfadaufbau mit Dateien der Installation 42 ms (Prüfung) bzw. 450 ms (warmer Lauf der Pfade). Kein Player-Lauf, Oberfläche offen |
@@ -277,7 +290,7 @@ Beim ersten Import erzeugt Unity unter anderem `ProjectSettings/ProjectSettings.
 
 ## Kommandozeile
 
-Alle Befehle laufen in Git Bash vom Projektordner aus. Unity braucht dafür einen geschlossenen Editor, sonst ist das Projekt gesperrt.
+Die folgenden Windows-Befehle laufen in Git Bash vom Projektordner aus. Für Batch-Aufrufe unter Windows und Linux muss der Unity-Editor geschlossen sein, sonst ist das Projekt gesperrt.
 
 ```bash
 UNITY="/d/Unity Hub/Unity 6.6/6000.6.6f1/Editor/Unity.exe"
@@ -298,6 +311,18 @@ UNITY="/d/Unity Hub/Unity 6.6/6000.6.6f1/Editor/Unity.exe"
 OMSI_MAP_CONFIG="D:/SteamLibrary/steamapps/common/OMSI 2/maps/Grundorf/global.cfg" \
   "$UNITY" -batchmode -nographics -projectPath "$PWD" -executeMethod OmsiMapEditor.OMSI.Editor.OmsiMapCli.VerifyRoundTripFromEnvironment -logFile /tmp/roundtrip.log
 ```
+
+**Linux-x64-Player bauen (ADR 106)**
+
+Den Befehl vom Projektordner aus mit Unity `6000.6.6f1` und Linux Build Support (Mono) ausführen. `-buildTarget Linux64` wählt das aktive Ziel schon beim Start von Unity. Die Ausgabe ist `Builds/Linux/OMSIMapWorks.x86_64`.
+
+```bash
+"/path/to/Unity" -batchmode -nographics -quit -projectPath "$PWD" \
+  -buildTarget Linux64 -executeMethod OmsiMapEditor.Editor.LinuxPlayerBuild.Build \
+  -logFile /tmp/mapworks-linux-build.log
+```
+
+Beide Builds verlangen die aktivierte Startszene und die englischen Referenztexte. Sie prüfen, dass die OMSI-Editorwerkzeuge vom Player ausgeschlossen sind, und brechen ab, wenn ein Player-Asset mit einer Datei aus der bekannten OMSI-Installation bytegleich ist. Neue oder geänderte Player-Dateien ohne Freigabe (ADR 005) erzeugen im normalen Build eine Warnung und stoppen den Release-Build. Fehler in den Sprachdateien stoppen den Release-Build. Versteckte Ordner in den `StreamingAssets` der Ausgabe stoppen jeden Build. OMSI-Spielinhalte bleiben in der externen Installation.
 
 **Bei offenem Editor:** Ordner `Assets`, `Packages`, `ProjectSettings` und `Library` in ein temporäres Verzeichnis kopieren, etwa 1,1 GB, und die Befehle dort mit `-projectPath` auf die Kopie ausführen. Die reine Logik in `Editor.Core` und `Editor.OMSI` lässt sich zusätzlich ohne Unity prüfen. Dazu kompiliert man sie mit dem Roslyn-Compiler der Visual Studio Build Tools und NUnit aus `Library/PackageCache/com.unity.ext.nunit@*/net472/unity-custom/`. Die dafür benutzten Hilfsskripte lagen nur im Arbeitsverzeichnis der Sitzung und sind nicht Teil des Repositorys.
 
@@ -328,11 +353,58 @@ OMSI_MAP_CONFIG="D:/SteamLibrary/steamapps/common/OMSI 2/maps/Grundorf/global.cf
 5. **Auf GitHub:** *Releases > Draft a new release*; unter *Choose a tag* `v<Version>` eintippen und *Create new tag on publish* wählen (oder vorher per Git taggen und pushen), *Target* `main`; Titel `OMSI MapWorks <Version>`; Release-Notizen einfügen (Vorlage: Notizen von `v1.0`; sie erscheinen auch im Update-Fenster als schlichter Text, also Überschriften und Aufzählungen statt Tabellen); Setup und Zip anhängen; weder Entwurf noch *pre-release*, sonst findet `/releases/latest` es nicht; *Publish release*.
 6. **Prüfen:** `curl -s https://api.github.com/repos/Tiegertosch/Omsi-2-Mapforger/releases/latest` zeigt Tag, beide Dateien und ihre `digest`-Prüfsummen; ein installiertes älteres MapWorks bietet das Release unter *Help > Check for updates...* an.
 
-**Updates prüfen:** `-updateSource <Adresse>` (statt GitHubs API, HTTP nur auf 127.0.0.1/localhost), `-checkUpdates` fragt sofort, `-updateInstall` installiert ein neueres Release; „Update:“ im Player-Log, das Installationsprotokoll steht in `update.log` neben dem Player-Log. Einen Durchlauf gegen einen lokalen Server mit einer falschen Version 9.9.9 gibt es als Skript im Scratchpad (`update_e2e.py`, `release_e2e.py`, nicht im Repo); Pythons `http.server` liefert große Dateien teils abgeschnitten, deshalb einen eigenen kleinen Server nehmen (`fileserver.py`).
+**Linux-Archiv erstellen und anhängen (ADR 106)**
+
+Auf einem Linux-Host mit Unity `6000.6.6f1` und Linux Build Support (Mono) aus dem Projektordner aufrufen:
+
+```bash
+bash Tools/BuildLinuxRelease.sh /path/to/Unity
+```
+
+Der Wrapper baut in einem separaten Ausgabeverzeichnis. Das Archiv `Builds/OMSI-MapWorks-<version>-linux-x64.tar.gz` enthält den obersten Ordner `OMSI MapWorks` und schließt Unitys Verzeichnisse `*_DoNotShip` und `*_ButDontShipItWithYourGame` aus. Nach der Prüfung das Archiv von Hand an dasselbe GitHub-Release wie die bisherigen Windows-Assets `OMSI-MapWorks-<Version>-Setup.exe` und `OMSI-MapWorks-<Version>-win64.zip` anhängen.
+
+Für den Linux-Smoke-Test das Archiv entpacken und `OMSIMapWorks.x86_64` im Ordner `OMSI MapWorks` starten. Eine extern installierte Karte öffnen, einen Zenity-Dateidialog und das Öffnen eines Berichtsordners mit `xdg-open` prüfen. Die Updateprüfung soll die GitHub-Release-Seite anbieten. Installation und Neustart aus dem Player sind unter Windows zu prüfen. Auf Linux-Dateisystemen mit Groß-/Kleinschreibung können Mod-Assets fehlen, wenn die referenzierten Pfade anders geschrieben sind als die Dateien auf der Platte.
+
+**Windows-Updates prüfen:** `-updateSource <Adresse>` (statt GitHubs API, HTTP nur auf 127.0.0.1/localhost), `-checkUpdates` fragt sofort, `-updateInstall` installiert ein neueres Release; „Update:“ im Player-Log, das Installationsprotokoll steht in `update.log` neben dem Player-Log. Einen Durchlauf gegen einen lokalen Server mit einer falschen Version 9.9.9 gibt es als Skript im Scratchpad (`update_e2e.py`, `release_e2e.py`, nicht im Repo); Pythons `http.server` liefert große Dateien teils abgeschnitten, deshalb einen eigenen kleinen Server nehmen (`fileserver.py`).
 
 **Setup prüfen:** `OMSI-MapWorks-<Version>-Setup.exe --screenshot bild.png --page choose|working|done|failed|message` speichert das Fenster als Bild, `--silent --dir <Ordner> [--no-startmenu] [--no-desktop] --log <Datei>` installiert ohne Fenster; der Deinstaller kennt dieselben Schalter. Prüfläufe schreiben echte Verknüpfungen und den Eintrag unter `HKCU`, also danach deinstallieren. Durchlauf-Skripte im Scratchpad: `setup_e2e.py`, `release_e2e.py` (nicht im Repo).
 
 **Player-Log:** Der gebaute Player schreibt nach `%USERPROFILE%\AppData\LocalLow\OMSI MapWorks\OMSI MapWorks\Player.log`. Die Kartenansicht meldet dort Neuzeichnungen über 50 ms.
+
+## Geodaten-Prüflauf vom 5. Dezember 2026 (ADR 108)
+
+Befehl aus dem Repository: `dotnet run --project /tmp/mapforge-geo-tests/Check.csproj`. Der temporäre Runner nutzte NUnit selbst (`NUnitTestAssemblyRunner`), alle Core-/OMSI-Laufzeitdateien ohne Unity sowie die verlangten Testklassen und ihre bestehenden Hilfsdateien. Ergebnis: Exit 1, 281/292 bestanden. Der Vergleichslauf mit den ursprünglichen fünf OMSI-Dateien aus `HEAD` ergab Exit 1, 226/237 bestanden; exakt dieselben elf Bestandsfehler. Die temporären Projekte wurden anschließend entfernt. Kein Fall wurde übersprungen oder seine Erwartung für diese Umgebung abgeschwächt.
+
+| Testklasse | Bestanden | Fehlgeschlagen |
+|---|---:|---:|
+| OmsiGeospatialIntegrationTests | 10 | 0 |
+| OmsiHeightDespikeTests | 6 | 0 |
+| OmsiWaterTests | 11 | 0 |
+| OmsiGeoPlacementTests | 25 | 0 |
+| OmsiRoadTests | 104 | 8 |
+| LocalizationKeyUsageTests | 7 | 0 |
+| LocalizationTests | 28 | 1 |
+| OmsiGeoDemTests (zusätzlich) | 22 | 0 |
+| OmsiWebpTests (zusätzlich) | 23 | 0 |
+| OmsiMapWorkspaceTests (eingebundene Hilfsklasse) | 45 | 2 |
+
+Die elf reproduzierten Bestandsfehler:
+
+- `LocalizationTests.NumbersAndDatesAreWrittenInTheCultureOfTheLanguage`: ICU unter .NET 9 schreibt vor `PM` U+202F statt des erwarteten U+0020.
+- `OmsiRoadTests.TheMapCheckSumsUpTheConnectionPointsOfJunctions`: Windows-Rückstriche bleiben unter Linux Teil des Dateinamens im Anzeigetext.
+- `OmsiRoadTests.TurningAnArmOfAMadeJunctionMakesItAgainAndLeadsEveryJoinedRoadToItsPoint`: der Einfügeplan ist bereits im Ausgangsstand null; Ursache nicht abschließend isoliert.
+- `OmsiRoadTests.ADraggedTerrainStrokeWhoseGroundCanNeitherBeFittedNorPutBackReportsTheFailedRollBackOnce`
+- `OmsiRoadTests.AnUndoOfARoadWhoseRollBackFailsReportsBothFailuresTheStepsFirst`
+- `OmsiRoadTests.AnUndoOfARoadWhoseWriteFailsHalfWayPutsTheFilesBackAndCanBeDoneLater`
+- `OmsiRoadTests.APasteWhoseRollBackFailsInsideTheUndoOfAnObjectReportsTheFailedRollBackOnce`
+- `OmsiRoadTests.APasteWhoseRollBackFailsReportsBothFailuresThePastesFirst`
+- `OmsiRoadTests.ARoadWhoseTerrainCannotBeFittedNorPutBackReportsTheFailedRollBackOnce`
+- `OmsiMapWorkspaceTests.ARedoOfARevertWhoseRollBackFailsReportsBothFailuresTheStepsFirst`
+- `OmsiMapWorkspaceTests.ARedoOfARevertWhoseWriteFailsHalfWayPutsTheFilesBackAndCanBeDoneLater`
+
+Die letzten acht Fälle erwarten Windows-Dateisperren beziehungsweise bestimmte Schreib-/Rollback-Fehler. Unter Linux verhindert `FileShare.Read` das Entfernen einer geöffneten Datei nicht; ein Verzeichnishindernis am temporären Dateipfad liefert in einem Fall `UnauthorizedAccessException` statt der erwarteten Rollback-Ausnahme. Alle acht Ergebnisse sind gegen den Ausgangsstand belegt. Ein vollständig grüner Gesamtlauf bleibt damit offen; diese Änderung hat keinen zusätzlichen fehlgeschlagenen Fall.
+
+`dotnet run --project Tools/LocaleCheck -- locales --strict` lieferte Exit 0: `8 language(s), 3153 key(s) in the reference, 0 error(s), 0 warning(s).` Der separate UI-Compilecheck mit Unity `6000.6.6f1`-Managed-Referenzen lieferte 0 Fehler und 0 Warnungen. Live-Dienste, Unity EditMode/Player, die sichtbaren neuen Steuerelemente und ein Handtest mit realen HK-Datensätzen sind noch zu prüfen.
 
 ## Naechste Schritte
 

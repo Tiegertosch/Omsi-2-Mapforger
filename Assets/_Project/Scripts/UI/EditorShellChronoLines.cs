@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using OmsiMapEditor.Core.Localization;
 using OmsiMapEditor.OMSI;
 using UnityEngine;
@@ -19,18 +20,15 @@ namespace OmsiMapEditor.UI
     {
         private List<string> lineCandidates;
         private string lineCandidatesFor;
+        private int lineCandidatesGeneration;
 
         /// <summary>The line names the edited variant could switch off: those of the timetable as the variants before it leave it.</summary>
-        private List<string> LineCandidates()
+        private static List<string> ReadLineCandidates(IOmsiFileSource source, List<OmsiChronoVariant> before, List<string> deactivatedLines)
         {
-            if (lineCandidates != null && string.Equals(lineCandidatesFor, editedVariant.Name, StringComparison.OrdinalIgnoreCase))
-                return lineCandidates;
             var names = new List<string>();
             try
             {
-                var editIndex = chronoVariants.FindIndex(variant => string.Equals(variant.Name, editedVariant.Name, StringComparison.OrdinalIgnoreCase));
-                var before = chronoVariants.FindAll(variant => chronoVariants.IndexOf(variant) < editIndex && variant.IsActiveOn(chronoDate.Value));
-                foreach (var line in OmsiTimetable.ReadForVariants(session.Source, before).Lines)
+                foreach (var line in OmsiTimetable.ReadForVariants(source, before).Lines)
                     names.Add(line.Name);
             }
             catch (Exception exception) when (exception is IOException || exception is InvalidOperationException)
@@ -38,32 +36,20 @@ namespace OmsiMapEditor.UI
                 Debug.LogException(exception);
             }
             // A line this variant switches off is not in that list any more only when an earlier variant already did.
-            foreach (var name in editedVariant.DeactivatedLines)
+            foreach (var name in deactivatedLines)
                 if (!names.Exists(known => string.Equals(known, name, StringComparison.OrdinalIgnoreCase)))
                     names.Add(name);
             names.Sort(StringComparer.OrdinalIgnoreCase);
-            lineCandidates = names;
-            lineCandidatesFor = editedVariant.Name;
             return names;
         }
 
-        /// <summary>The project browser's checkboxes for the lines the edited variant switches off.</summary>
-        private VisualElement VariantLinesEditor()
+        private void PopulateVariantLinesFoldout(Foldout foldout, List<string> candidates)
         {
-            var foldout = new Foldout { text = Loc.T("chronolines.foldout", ("count", editedVariant.DeactivatedLines.Count)), value = variantLinesOpen };
-            foldout.AddToClassList("browser-lines");
-            foldout.RegisterValueChangedCallback(evt =>
-            {
-                if (evt.target == foldout)
-                    variantLinesOpen = evt.newValue;
-            });
-            if (!variantLinesOpen)
-                return foldout;
-            var candidates = LineCandidates();
+            foldout.Clear();
             if (candidates.Count == 0)
             {
                 foldout.Add(new Label(Loc.T("chronolines.none")));
-                return foldout;
+                return;
             }
             var list = new ScrollView(ScrollViewMode.Vertical);
             list.AddToClassList("browser-line-list");
@@ -79,6 +65,77 @@ namespace OmsiMapEditor.UI
                 list.Add(toggle);
             }
             foldout.Add(list);
+        }
+
+        private void StartLineCandidatesLoad(Foldout foldout)
+        {
+            if (editedVariant == null || session == null || chronoDate == null)
+                return;
+            var variantName = editedVariant.Name;
+            var source = session.Source;
+            var summary = currentSummary;
+            var editIndex = chronoVariants.FindIndex(variant => string.Equals(variant.Name, variantName, StringComparison.OrdinalIgnoreCase));
+            var before = chronoVariants.FindAll(variant => chronoVariants.IndexOf(variant) < editIndex && variant.IsActiveOn(chronoDate.Value));
+            var deactivated = new List<string>(editedVariant.DeactivatedLines);
+            if (rootElement == null)
+            {
+                lineCandidates = ReadLineCandidates(source, before, deactivated);
+                lineCandidatesFor = variantName;
+                PopulateVariantLinesFoldout(foldout, lineCandidates);
+                return;
+            }
+            var generation = ++lineCandidatesGeneration;
+            var task = Task.Run(() => ReadLineCandidates(source, before, deactivated));
+            IVisualElementScheduledItem poll = null;
+            poll = rootElement.schedule.Execute(() =>
+            {
+                if (!task.IsCompleted)
+                    return;
+                poll.Pause();
+                if (generation != lineCandidatesGeneration)
+                    return;
+                if (task.IsFaulted)
+                {
+                    Debug.LogException(task.Exception?.GetBaseException() ?? task.Exception);
+                    return;
+                }
+                if (!EditingVariant || currentSummary != summary || !string.Equals(editedVariant.Name, variantName, StringComparison.OrdinalIgnoreCase))
+                    return;
+                lineCandidates = task.Result;
+                lineCandidatesFor = variantName;
+                if (variantLinesOpen && foldout.panel != null)
+                    PopulateVariantLinesFoldout(foldout, lineCandidates);
+            }).Every(50);
+        }
+
+        /// <summary>The project browser's checkboxes for the lines the edited variant switches off.</summary>
+        private VisualElement VariantLinesEditor()
+        {
+            var foldout = new Foldout { text = Loc.T("chronolines.foldout", ("count", editedVariant.DeactivatedLines.Count)), value = variantLinesOpen };
+            foldout.AddToClassList("browser-lines");
+            foldout.RegisterValueChangedCallback(evt =>
+            {
+                if (evt.target != foldout)
+                    return;
+                variantLinesOpen = evt.newValue;
+                if (!variantLinesOpen)
+                    return;
+                if (lineCandidates != null && string.Equals(lineCandidatesFor, editedVariant.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (foldout.childCount == 0)
+                        PopulateVariantLinesFoldout(foldout, lineCandidates);
+                }
+                else
+                {
+                    StartLineCandidatesLoad(foldout);
+                }
+            });
+            if (!variantLinesOpen)
+                return foldout;
+            if (lineCandidates != null && string.Equals(lineCandidatesFor, editedVariant.Name, StringComparison.OrdinalIgnoreCase))
+                PopulateVariantLinesFoldout(foldout, lineCandidates);
+            else
+                StartLineCandidatesLoad(foldout);
             return foldout;
         }
 

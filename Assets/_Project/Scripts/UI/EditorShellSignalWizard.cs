@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using OmsiMapEditor.Core.Localization;
 using OmsiMapEditor.OMSI;
 using UnityEngine;
@@ -43,6 +44,13 @@ namespace OmsiMapEditor.UI
         private TextField signalWizardHeadHeight;
         private DropdownField signalWizardMastType;
         private TextField signalWizardMastSearch;
+        private VisualElement signalWizardLoadingRow;
+
+        private int signalScanGeneration;
+        private Task<SignalScanResult> signalScanTask;
+        private OmsiMapSummary signalScanSummary;
+        private string signalScanRootKey;
+        private IVisualElementScheduledItem signalScanPoll;
 
         /// <summary>The mast files behind the entries of the mast field; null for no mast.</summary>
         private List<string> signalMastChoices = new List<string>();
@@ -58,7 +66,7 @@ namespace OmsiMapEditor.UI
         /// How a map uses signal heads: how often each head type stands in it, and the masts under them. A new map has none,
         /// so the assistant learns from the smallest other map of the installation that has heads (OMSI's Grundorf in most).
         /// </summary>
-        private sealed class SignalUsage
+        internal sealed class SignalUsage
         {
             public Dictionary<string, int> Heads = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             public List<SignalMastType> Masts = new List<SignalMastType>();
@@ -72,12 +80,37 @@ namespace OmsiMapEditor.UI
         /// A mast type found under heads of the map: how often, and how it stands to its head there (median height below
         /// the head, turn against the head), so a new one stands the same way.
         /// </summary>
-        private sealed class SignalMastType
+        internal sealed class SignalMastType
         {
             public string AssetPath;
             public int Count;
             public double Drop;
             public double Turn;
+        }
+
+        private sealed class SignalScanInput
+        {
+            public string Root;
+            public string RootKey;
+            public string OpenMapPath;
+            public List<string> CachedHeadTypes;
+            public bool HasCachedReference;
+            public SignalUsage CachedReference;
+            public List<List<(string Path, double X, double Y, double Z, double Heading)>> TileObjects;
+            public List<string> AttachedAssetPaths;
+        }
+
+        private sealed class SignalScanResult
+        {
+            public string RootKey;
+            public List<string> HeadTypes;
+            public bool ComputedHeadTypes;
+            public Dictionary<string, string> HeadTexts;
+            public List<string> Warnings;
+            public List<string> InfoMessages;
+            public SignalUsage Usage;
+            public SignalUsage ReferenceUsage;
+            public bool HasNewReferenceUsage;
         }
         private Button signalWizardUseButton;
 
@@ -134,6 +167,17 @@ namespace OmsiMapEditor.UI
             signalWizardCheck.AddToClassList("signal-issues");
             colB.Add(signalWizardCheck);
 
+            signalWizardLoadingRow = new VisualElement();
+            signalWizardLoadingRow.AddToClassList("signal-loading-row");
+            var loadingSpinner = new SpinnerElement();
+            loadingSpinner.AddToClassList("signal-loading-spinner");
+            signalWizardLoadingRow.Add(loadingSpinner);
+            var loadingLabel = new Label("Scanning signal heads...");
+            loadingLabel.AddToClassList("panel-info");
+            signalWizardLoadingRow.Add(loadingLabel);
+            signalWizardLoadingRow.style.display = DisplayStyle.None;
+            colA.Add(signalWizardLoadingRow);
+
             signalWizardHeadType = SignalHeadTypeField("signals.heads.type");
             colA.Add(signalWizardHeadType);
             signalWizardLeftHeadType = SignalHeadTypeField("signals.heads.left_type");
@@ -152,7 +196,11 @@ namespace OmsiMapEditor.UI
             LocBindings.Tooltip(signalWizardMastSearch, "signals.heads.mast_search.tooltip");
             signalWizardMastSearch.AddToClassList("picker-field");
             signalWizardMastSearch.AddToClassList("signal-labelled-field");
-            signalWizardMastSearch.RegisterValueChangedCallback(_ => FillSignalMastTypes(true));
+            signalWizardMastSearch.RegisterValueChangedCallback(_ =>
+            {
+                if (IsSignalAssetsReady())
+                    FillSignalMastTypes(true);
+            });
             colA.Add(signalWizardMastSearch);
 
             signalWizardPage.style.display = DisplayStyle.None;
@@ -301,16 +349,31 @@ namespace OmsiMapEditor.UI
                 lines.Add(Loc.T("signals.wizard.heads_kept", ("count", heads.Count)));
             signalWizardCheck.text = string.Join("\n", lines);
 
-            FillSignalHeadTypes(signalWizardHeadType, false);
-            FillSignalHeadTypes(signalWizardLeftHeadType, true);
-            var placing = signalWizardHeadsToggle.value && signalHeadTypes.Count > 0;
-            signalWizardHeadsToggle.SetEnabled(signalHeadTypes.Count > 0);
-            signalWizardHeadType.style.display = placing ? DisplayStyle.Flex : DisplayStyle.None;
-            signalWizardLeftHeadType.style.display = placing && proposal.Groups.Any(group => group.LeftTurns) ? DisplayStyle.Flex : DisplayStyle.None;
-            signalWizardHeadHeight.style.display = placing ? DisplayStyle.Flex : DisplayStyle.None;
-            FillSignalMastTypes(false);
-            signalWizardMastType.style.display = placing ? DisplayStyle.Flex : DisplayStyle.None;
-            signalWizardMastSearch.style.display = placing ? DisplayStyle.Flex : DisplayStyle.None;
+            var assetsReady = EnsureSignalAssetsReady();
+            if (signalWizardLoadingRow != null)
+                signalWizardLoadingRow.style.display = assetsReady ? DisplayStyle.None : DisplayStyle.Flex;
+            if (assetsReady)
+            {
+                FillSignalHeadTypes(signalWizardHeadType, false);
+                FillSignalHeadTypes(signalWizardLeftHeadType, true);
+                var placing = signalWizardHeadsToggle.value && signalHeadTypes.Count > 0;
+                signalWizardHeadsToggle.SetEnabled(signalHeadTypes.Count > 0);
+                signalWizardHeadType.style.display = placing ? DisplayStyle.Flex : DisplayStyle.None;
+                signalWizardLeftHeadType.style.display = placing && proposal.Groups.Any(group => group.LeftTurns) ? DisplayStyle.Flex : DisplayStyle.None;
+                signalWizardHeadHeight.style.display = placing ? DisplayStyle.Flex : DisplayStyle.None;
+                FillSignalMastTypes(false);
+                signalWizardMastType.style.display = placing ? DisplayStyle.Flex : DisplayStyle.None;
+                signalWizardMastSearch.style.display = placing ? DisplayStyle.Flex : DisplayStyle.None;
+            }
+            else
+            {
+                signalWizardHeadsToggle.SetEnabled(false);
+                signalWizardHeadType.style.display = DisplayStyle.None;
+                signalWizardLeftHeadType.style.display = DisplayStyle.None;
+                signalWizardHeadHeight.style.display = DisplayStyle.None;
+                signalWizardMastType.style.display = DisplayStyle.None;
+                signalWizardMastSearch.style.display = DisplayStyle.None;
+            }
 
             // The button is an icon: the second click that replaces groups shows red and says so in the tooltip and in the status bar.
             signalWizardUseButton.tooltip = LocBindings.CardTooltip(Loc.T("signals.wizard.use"), Loc.T(signalWizardConfirm ? "signals.wizard.confirm" : "signals.wizard.use.tooltip", // i18n:keys
@@ -549,6 +612,7 @@ namespace OmsiMapEditor.UI
                 if (green >= 0 && green + 1 < args.Length && TrySignalSeconds(args[green + 1], out var seconds) && seconds > 0)
                     signalWizardOptions.GreenSeconds = seconds;
                 signalWizardLeftToggle?.SetValueWithoutNotify(signalWizardOptions.SeparateLeftTurns);
+                EnsureSignalAssetsLoadedSync();
                 OpenSignalWizard();
                 if (Array.IndexOf(args, "-signalWizardNoHeads") >= 0)
                     signalWizardHeadsToggle.value = false;
@@ -575,6 +639,7 @@ namespace OmsiMapEditor.UI
             }
             if (Array.IndexOf(args, "-signalHeadsPlace") >= 0 && signalCrossing != null)
             {
+                EnsureSignalAssetsLoadedSync();
                 var program = SignalsEditable && signalDraft != null ? signalDraft : signalProgram;
                 var heads = SignalHeadsOfCrossing();
                 PlaceMissingSignalHeads(Enumerable.Range(0, program.Lights.Count).Where(light => heads.All(head => (head.LightIndex ?? 0) != light)).ToList());
@@ -656,12 +721,235 @@ namespace OmsiMapEditor.UI
                    new SignalMastType { AssetPath = path };
         }
 
+        private bool IsSignalAssetsReady()
+        {
+            if (currentSummary == null)
+                return false;
+            var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath);
+            var rootKey = root ?? string.Empty;
+            return HeadTypesByRoot.ContainsKey(rootKey) && signalUsage != null && ReferenceEquals(signalUsageOf, currentSummary);
+        }
+
+        /// <summary>
+        /// Returns true when the installation's signal head types and the open map's usage are cached and ready;
+        /// otherwise starts a background scan and polls on the main thread until it completes.
+        /// </summary>
+        private bool EnsureSignalAssetsReady()
+        {
+            if (currentSummary == null)
+                return false;
+            var summary = currentSummary;
+            var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(summary.RootPath);
+            var rootKey = root ?? string.Empty;
+            if (HeadTypesByRoot.ContainsKey(rootKey) && signalUsage != null && ReferenceEquals(signalUsageOf, summary))
+                return true;
+            if (root == null)
+            {
+                HeadTypesByRoot[rootKey] = new List<string>();
+                signalUsage = new SignalUsage();
+                signalUsageOf = summary;
+                return true;
+            }
+            if (signalScanTask != null && !signalScanTask.IsCompleted && ReferenceEquals(signalScanSummary, summary) &&
+                string.Equals(signalScanRootKey, rootKey, StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (rootElement == null)
+            {
+                EnsureSignalAssetsLoadedSync();
+                return true;
+            }
+            signalScanPoll?.Pause();
+            signalScanPoll = null;
+            signalHeadTypes = new List<string>();
+            var generation = ++signalScanGeneration;
+            var input = BuildSignalScanInput(summary);
+            var task = Task.Run(() => RunSignalScan(input));
+            signalScanTask = task;
+            signalScanSummary = summary;
+            signalScanRootKey = rootKey;
+            IVisualElementScheduledItem poll = null;
+            poll = rootElement.schedule.Execute(() =>
+            {
+                if (!task.IsCompleted)
+                    return;
+                poll.Pause();
+                if (ReferenceEquals(signalScanPoll, poll))
+                    signalScanPoll = null;
+                if (ReferenceEquals(signalScanTask, task))
+                    signalScanTask = null;
+                if (task.IsFaulted)
+                {
+                    Debug.LogException(task.Exception);
+                    RefreshSignalUiAfterScan(summary, generation);
+                    return;
+                }
+                ApplySignalScanResult(task.Result, summary, generation);
+                RefreshSignalUiAfterScan(summary, generation);
+            }).Every(50);
+            signalScanPoll = poll;
+            return false;
+        }
+
+        private void EnsureSignalAssetsLoadedSync()
+        {
+            if (currentSummary == null)
+                return;
+            var summary = currentSummary;
+            var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(summary.RootPath);
+            var rootKey = root ?? string.Empty;
+            if (HeadTypesByRoot.ContainsKey(rootKey) && signalUsage != null && ReferenceEquals(signalUsageOf, summary))
+                return;
+            if (signalScanTask != null && ReferenceEquals(signalScanSummary, summary) &&
+                string.Equals(signalScanRootKey, rootKey, StringComparison.OrdinalIgnoreCase))
+            {
+                var task = signalScanTask;
+                var generation = signalScanGeneration;
+                signalScanPoll?.Pause();
+                signalScanPoll = null;
+                signalScanTask = null;
+                var result = task.GetAwaiter().GetResult();
+                ApplySignalScanResult(result, summary, generation);
+                return;
+            }
+            signalScanPoll?.Pause();
+            signalScanPoll = null;
+            var nextGeneration = ++signalScanGeneration;
+            var input = BuildSignalScanInput(summary);
+            var syncResult = RunSignalScan(input);
+            ApplySignalScanResult(syncResult, summary, nextGeneration);
+        }
+
+        private SignalScanInput BuildSignalScanInput(OmsiMapSummary summary)
+        {
+            var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(summary.RootPath);
+            var rootKey = root ?? string.Empty;
+            var hasHeadTypes = HeadTypesByRoot.TryGetValue(rootKey, out var cachedHeads);
+            SignalUsage cachedReference = null;
+            var hasCachedReference = root != null && ReferenceUsageByRoot.TryGetValue(root, out cachedReference);
+            var tileObjects = summary.Tiles.Select(tile => tile.Objects.Where(item => item.AssetPath != null)
+                .Select(item => (item.AssetPath, item.LocalX, item.LocalY, item.Height, item.HeadingDegrees)).ToList()).ToList();
+            var attached = new List<string>();
+            foreach (var tile in summary.Tiles)
+                foreach (var item in tile.AttachedObjects)
+                    if (item.AssetPath != null)
+                        attached.Add(item.AssetPath);
+            return new SignalScanInput
+            {
+                Root = root,
+                RootKey = rootKey,
+                OpenMapPath = summary.RootPath,
+                CachedHeadTypes = hasHeadTypes ? new List<string>(cachedHeads) : null,
+                HasCachedReference = hasCachedReference,
+                CachedReference = cachedReference,
+                TileObjects = tileObjects,
+                AttachedAssetPaths = attached
+            };
+        }
+
+        private static SignalScanResult RunSignalScan(SignalScanInput input)
+        {
+            var warnings = new List<string>();
+            var infoMessages = new List<string>();
+            var headTexts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            List<string> headTypes;
+            var computedHeadTypes = false;
+            if (input.CachedHeadTypes != null)
+            {
+                headTypes = input.CachedHeadTypes;
+            }
+            else
+            {
+                headTypes = FindSignalHeadTypes(input.Root, warnings, headTexts);
+                computedHeadTypes = true;
+            }
+            var isHead = new HashSet<string>(headTypes, StringComparer.OrdinalIgnoreCase);
+            var usage = UsageOf(input.TileObjects, isHead);
+            foreach (var path in input.AttachedAssetPaths)
+                if (isHead.Contains(path))
+                    usage.Heads[path] = usage.Heads.TryGetValue(path, out var count) ? count + 1 : 1;
+            SignalUsage newReference = null;
+            var hasNewReference = false;
+            if (usage.Heads.Count == 0 && input.Root != null)
+            {
+                SignalUsage reference;
+                if (input.HasCachedReference)
+                {
+                    reference = input.CachedReference;
+                }
+                else
+                {
+                    reference = ReferenceUsage(input.Root, input.OpenMapPath, isHead, out var referenceInfo);
+                    if (referenceInfo != null)
+                        infoMessages.Add(referenceInfo);
+                    newReference = reference;
+                    hasNewReference = true;
+                }
+                if (reference != null)
+                    usage = reference;
+            }
+            return new SignalScanResult
+            {
+                RootKey = input.RootKey,
+                HeadTypes = headTypes,
+                ComputedHeadTypes = computedHeadTypes,
+                HeadTexts = headTexts,
+                Warnings = warnings,
+                InfoMessages = infoMessages,
+                Usage = usage,
+                ReferenceUsage = newReference,
+                HasNewReferenceUsage = hasNewReference
+            };
+        }
+
+        private void ApplySignalScanResult(SignalScanResult result, OmsiMapSummary summary, int generation)
+        {
+            if (result == null)
+                return;
+            if (result.Warnings != null)
+                foreach (var warning in result.Warnings)
+                    Debug.LogWarning(warning);
+            if (result.InfoMessages != null)
+                foreach (var info in result.InfoMessages)
+                    Debug.Log(info);
+            if (result.ComputedHeadTypes && result.HeadTypes != null)
+                HeadTypesByRoot[result.RootKey] = result.HeadTypes;
+            if (result.HeadTexts != null)
+                foreach (var pair in result.HeadTexts)
+                    HeadTexts[pair.Key] = pair.Value;
+            if (result.HasNewReferenceUsage && !string.IsNullOrEmpty(result.RootKey))
+                ReferenceUsageByRoot[result.RootKey] = result.ReferenceUsage;
+            if (generation == signalScanGeneration && ReferenceEquals(summary, currentSummary))
+            {
+                signalUsage = result.Usage;
+                signalUsageOf = summary;
+            }
+        }
+
+        private void RefreshSignalUiAfterScan(OmsiMapSummary summary, int generation)
+        {
+            if (generation != signalScanGeneration || !ReferenceEquals(summary, currentSummary) || signalCrossing == null)
+                return;
+            if (signalWindow != null && signalWindow.style.display == DisplayStyle.None)
+                return;
+            if (signalTab == SignalTab.Wizard && SignalsEditable)
+                RenderSignalWizard();
+            else if (signalTab == SignalTab.Movements)
+                RenderSignalHeads();
+        }
+
         private List<string> SignalHeadTypesOfInstallation(string root)
         {
-            if (!HeadTypesByRoot.TryGetValue(root ?? string.Empty, out var heads))
+            var key = root ?? string.Empty;
+            if (!HeadTypesByRoot.TryGetValue(key, out var heads))
             {
-                heads = FindSignalHeadTypes(root);
-                HeadTypesByRoot[root ?? string.Empty] = heads;
+                var warnings = new List<string>();
+                var headTexts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                heads = FindSignalHeadTypes(root, warnings, headTexts);
+                foreach (var warning in warnings)
+                    Debug.LogWarning(warning);
+                foreach (var pair in headTexts)
+                    HeadTexts[pair.Key] = pair.Value;
+                HeadTypesByRoot[key] = heads;
             }
             return heads;
         }
@@ -671,28 +959,8 @@ namespace OmsiMapEditor.UI
         {
             if (signalUsage != null && ReferenceEquals(signalUsageOf, currentSummary))
                 return signalUsage;
-            var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath);
-            var isHead = new HashSet<string>(SignalHeadTypesOfInstallation(root), StringComparer.OrdinalIgnoreCase);
-            var tiles = currentSummary.Tiles.Select(tile => tile.Objects.Where(item => item.AssetPath != null)
-                .Select(item => (item.AssetPath, item.LocalX, item.LocalY, item.Height, item.HeadingDegrees)).ToList());
-            var usage = UsageOf(tiles, isHead);
-            foreach (var tile in currentSummary.Tiles)
-                foreach (var item in tile.AttachedObjects)
-                    if (item.AssetPath != null && isHead.Contains(item.AssetPath))
-                        usage.Heads[item.AssetPath] = usage.Heads.TryGetValue(item.AssetPath, out var count) ? count + 1 : 1;
-            if (usage.Heads.Count == 0 && root != null)
-            {
-                if (!ReferenceUsageByRoot.TryGetValue(root, out var reference))
-                {
-                    reference = ReferenceUsage(root, currentSummary.RootPath, isHead);
-                    ReferenceUsageByRoot[root] = reference;
-                }
-                if (reference != null)
-                    usage = reference;
-            }
-            signalUsage = usage;
-            signalUsageOf = currentSummary;
-            return usage;
+            EnsureSignalAssetsLoadedSync();
+            return signalUsage ?? new SignalUsage();
         }
 
         /// <summary>
@@ -751,8 +1019,11 @@ namespace OmsiMapEditor.UI
         /// The usage of the smallest other map of the installation with heads, read straight from its tile files; null when
         /// none has any. Only the object records are read: path, position, height and heading.
         /// </summary>
-        private static SignalUsage ReferenceUsage(string root, string openMap, HashSet<string> isHead)
+        internal static SignalUsage ReferenceUsage(string root, string openMap, HashSet<string> isHead, out string infoMessage)
         {
+            infoMessage = null;
+            if (root == null)
+                return null;
             var maps = Path.Combine(root, "maps");
             if (!Directory.Exists(maps))
                 return null;
@@ -793,7 +1064,7 @@ namespace OmsiMapEditor.UI
                 if (usage.Heads.Count > 0)
                 {
                     usage.MapName = Path.GetFileName(map.Folder);
-                    Debug.Log("Signals: heads and masts learnt from map " + usage.MapName + " (" + usage.Heads.Values.Sum() + " heads)");
+                    infoMessage = "Signals: heads and masts learnt from map " + usage.MapName + " (" + usage.Heads.Values.Sum() + " heads)";
                     return usage;
                 }
             }
@@ -812,11 +1083,7 @@ namespace OmsiMapEditor.UI
         private void FillSignalHeadTypes(DropdownField field, bool forLeft)
         {
             var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath);
-            if (!HeadTypesByRoot.TryGetValue(root ?? string.Empty, out var all))
-            {
-                all = FindSignalHeadTypes(root);
-                HeadTypesByRoot[root ?? string.Empty] = all;
-            }
+            var all = SignalHeadTypesOfInstallation(root);
             // Ranked by use in this map, or in the map the assistant learns from when this one has no heads.
             var used = SignalUsageOfMap().Heads;
             signalHeadTypes = all.OrderByDescending(path => used.TryGetValue(path, out var count) ? count : 0).ThenBy(path => path, StringComparer.OrdinalIgnoreCase).ToList();
@@ -874,11 +1141,7 @@ namespace OmsiMapEditor.UI
         private string PedestrianHeadType()
         {
             var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath);
-            if (!HeadTypesByRoot.TryGetValue(root ?? string.Empty, out var all))
-            {
-                all = FindSignalHeadTypes(root);
-                HeadTypesByRoot[root ?? string.Empty] = all;
-            }
+            var all = SignalHeadTypesOfInstallation(root);
             var used = SignalUsageOfMap().Heads;
             return all.Where(path => PedestrianHeadScript(root, path))
                 .OrderByDescending(path => used.TryGetValue(path, out var count) ? count : 0).ThenBy(path => path, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
@@ -887,7 +1150,7 @@ namespace OmsiMapEditor.UI
         /// <summary>Pedestrian heads stand lower than car heads, at about eye height of a walker looking up.</summary>
         private const double PedestrianHeadHeight = 2.3;
 
-        private static List<string> FindSignalHeadTypes(string root)
+        internal static List<string> FindSignalHeadTypes(string root, List<string> warnings = null, Dictionary<string, string> headTexts = null)
         {
             var found = new List<string>();
             if (root == null)
@@ -913,11 +1176,15 @@ namespace OmsiMapEditor.UI
                 try
                 {
                     if (OmsiSceneryObject.Parse(bytes).IsTrafficLight)
+                    {
                         found.Add(relative);
+                        if (headTexts != null)
+                            headTexts[relative] = OmsiTextFile.Decode(bytes);
+                    }
                 }
                 catch (Exception exception) when (exception is FormatException || exception is ArgumentException)
                 {
-                    Debug.LogWarning("Signals: " + relative + " could not be read as a head: " + exception.Message);
+                    warnings?.Add("Signals: " + relative + " could not be read as a head: " + exception.Message);
                 }
             }
             return found;
@@ -984,19 +1251,34 @@ namespace OmsiMapEditor.UI
                     signalCrossing.Movements.Any(movement => movement.Light == light && movement.Approach >= 0)).ToList();
                 if (missing.Count > 0)
                 {
-                    var placeGroup = OptionControls.Group(signalHeadsBox);
-                    OptionControls.Choice(placeGroup, "traffic-light", "signals.heads.place", "signals.heads.place.tooltip", () => PlaceMissingSignalHeads(missing));
-                    // What the button places with: the head, mast and height last set in the assistant.
-                    FillSignalHeadTypes(signalWizardHeadType, false);
-                    FillSignalMastTypes(false);
-                    var head = signalWizardHeadType.index >= 0 && signalWizardHeadType.index < signalHeadTypes.Count
-                        ? Path.GetFileNameWithoutExtension(signalHeadTypes[signalWizardHeadType.index]) : "-";
-                    var mast = ChosenSignalMast();
-                    signalHeadsPlaceWith = new Label(Loc.T("signals.heads.place_with", ("head", head),
-                        ("mast", mast != null ? Path.GetFileNameWithoutExtension(mast.AssetPath) : Loc.T("signals.heads.mast_none")),
-                        ("height", signalWizardHeadHeight.value)));
-                    signalHeadsPlaceWith.AddToClassList("panel-info");
-                    signalHeadsBox.Add(signalHeadsPlaceWith);
+                    if (!EnsureSignalAssetsReady())
+                    {
+                        var loadingRow = new VisualElement();
+                        loadingRow.AddToClassList("signal-loading-row");
+                        var spinner = new SpinnerElement();
+                        spinner.AddToClassList("signal-loading-spinner");
+                        loadingRow.Add(spinner);
+                        var label = new Label("Scanning signal heads...");
+                        label.AddToClassList("panel-info");
+                        loadingRow.Add(label);
+                        signalHeadsBox.Add(loadingRow);
+                    }
+                    else
+                    {
+                        var placeGroup = OptionControls.Group(signalHeadsBox);
+                        OptionControls.Choice(placeGroup, "traffic-light", "signals.heads.place", "signals.heads.place.tooltip", () => PlaceMissingSignalHeads(missing));
+                        // What the button places with: the head, mast and height last set in the assistant.
+                        FillSignalHeadTypes(signalWizardHeadType, false);
+                        FillSignalMastTypes(false);
+                        var head = signalWizardHeadType.index >= 0 && signalWizardHeadType.index < signalHeadTypes.Count
+                            ? Path.GetFileNameWithoutExtension(signalHeadTypes[signalWizardHeadType.index]) : "-";
+                        var mast = ChosenSignalMast();
+                        signalHeadsPlaceWith = new Label(Loc.T("signals.heads.place_with", ("head", head),
+                            ("mast", mast != null ? Path.GetFileNameWithoutExtension(mast.AssetPath) : Loc.T("signals.heads.mast_none")),
+                            ("height", signalWizardHeadHeight.value)));
+                        signalHeadsPlaceWith.AddToClassList("panel-info");
+                        signalHeadsBox.Add(signalHeadsPlaceWith);
+                    }
                 }
             }
         }

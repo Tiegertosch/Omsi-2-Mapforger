@@ -34,6 +34,7 @@
   "updates.check_failed": "Não foi possível solicitar uma nova versão do GitHub: {reason}",
   "@updates.check_failed": "{reason} is the message of the system error, in English",
   "updates.problem.editor": "As atualizações são instaladas apenas num MapWorks integrado, não no editor Unity.",
+  "updates.problem.manual_install": "Nesta plataforma, as atualizações têm de ser instaladas manualmente.",
   "updates.problem.no_asset": "A versão não tem {asset} para instalar.",
   "@updates.problem.no_asset": "{asset} is a file name suffix, shown unchanged",
   "updates.problem.not_writable": "MapWorks não pode escrever na sua pasta {folder}.",

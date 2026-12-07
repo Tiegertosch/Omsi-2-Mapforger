@@ -52,6 +52,8 @@ namespace OmsiMapEditor.UI
             ("road-builder-menu-item", "tooltip", "roadtool.new_type.tooltip"),
             ("check-map-menu-item", "text", "menu.view.check"),
             ("check-map-menu-item", "tooltip", "menu.tools.tooltip"),
+            ("profiler-menu-item", "text", "menu.view.profiler"),
+            ("profiler-menu-item", "tooltip", "menu.view.profiler.tooltip"),
             ("check-updates-menu-item", "text", "menu.help.check_updates"),
             ("check-updates-menu-item", "tooltip", "menu.help.check_updates.tooltip"),
             ("report-bug-menu-item", "text", "menu.help.report_bug"),
@@ -96,6 +98,8 @@ namespace OmsiMapEditor.UI
         private void OnLanguageChanged()
         {
             LocBindings.Refresh(rootElement);
+            RefreshKeybindButtons();
+            RefreshVisibilityRadiusChoices();
             RefreshStatusText();
             if (currentSummary == null && mapStateLabel != null)
                 mapStateLabel.text = Loc.T("status.no_map");
@@ -128,6 +132,7 @@ namespace OmsiMapEditor.UI
             if (currentSummary != null && checkDialog != null && checkDialog.IsShown)
                 ValidateLoadedMap();
             satelliteWindow?.RefreshTexts();
+            profilerWindow?.RefreshTexts();
             if (currentSummary != null)
             {
                 RenderBarPopup();

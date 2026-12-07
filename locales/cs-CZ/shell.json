@@ -34,6 +34,8 @@
   "menu.view.satellite.tooltip": "Umístěte mapu na Zemi a načtěte obrázky ze vzdušných a terénních výšek pro její tiles, bez jakéhokoli klíče, jako to dělá openMapper.",
   "menu.view.road_builder": "Stavitel silnic...",
   "menu.view.check": "Zkontrolovat mapu...",
+  "menu.view.profiler": "Profiler výkonu...",
+  "menu.view.profiler.tooltip": "Otevřít okno živého profileru výkonu (F8).",
   "menu.help.check_updates": "Vyhledat aktualizace...",
   "menu.help.check_updates.tooltip": "Podívejte se na GitHub pro novější verzi MapWorks a nainstalujte ji",
   "menu.help.report_bug": "Nahlásit chybu...",

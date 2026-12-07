@@ -34,6 +34,7 @@
   "updates.check_failed": "GitHub nelze požádat o novou verzi: {reason}",
   "@updates.check_failed": "{reason} is the message of the system error, in English",
   "updates.problem.editor": "Aktualizace se instalují pouze do vestavěného MapWorks, nikoli do editoru Unity.",
+  "updates.problem.manual_install": "Na této platformě je nutné aktualizace instalovat ručně.",
   "updates.problem.no_asset": "Vydání nemá žádné {asset} k instalaci.",
   "@updates.problem.no_asset": "{asset} is a file name suffix, shown unchanged",
   "updates.problem.not_writable": "MapWorks nemusí zapisovat do své složky {folder}.",

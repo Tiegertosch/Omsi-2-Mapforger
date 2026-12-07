@@ -117,7 +117,7 @@ namespace OmsiMapEditor.OMSI
         private IReadOnlyList<OmsiReference> CutOut(OmsiMapSummary summary, OmsiSplineChain chain, double from, double to, List<object> steps)
         {
             var affected = chain.Segments.FindAll(segment => segment.End > from && segment.Start < to);
-            var references = BuildReferenceIndex();
+            var references = GetReferenceIndex();
             var blockers = new List<OmsiReference>();
             foreach (var segment in affected)
             {
@@ -143,11 +143,12 @@ namespace OmsiMapEditor.OMSI
                 if (local <= OmsiRoadPlanner.MinimumLength || local >= segment.Spline.LengthMeters - OmsiRoadPlanner.MinimumLength)
                     continue;
                 var current = Find(summary, segment.Spline.Id, out var tile);
-                var split = SplitSpline(summary, tile, current, local);
+                var split = SplitSpline(summary, tile, current, local, references ?? (references = GetReferenceIndex()));
                 if (!split.Succeeded)
                     return split.Blockers;
                 steps.Add(split.Change);
                 candidates.Add(split.Change.SplineIds[1]);
+                references = null;
             }
 
             // Every piece whose middle lies between the cuts goes.
@@ -161,7 +162,7 @@ namespace OmsiMapEditor.OMSI
                 var along = chain.Project(world.X, world.Y);
                 if (along <= from || along >= to)
                     continue;
-                var deleted = DeleteSpline(summary, tile, current);
+                var deleted = DeleteSpline(summary, tile, current, references ?? (references = GetReferenceIndex()));
                 if (!deleted.Succeeded)
                     return deleted.Blockers;
                 steps.Add(deleted.Change);

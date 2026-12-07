@@ -130,5 +130,241 @@ namespace OmsiMapEditor.Tests
             Assert.AreEqual(OmsiJunctionPortState.Connected, met[2].State, met[2].Message);
             Assert.IsNull(OmsiJunctionCatalog.FindFree(summary, all, 110.2, 100, 1.0));
         }
+
+        [Test]
+        public void UpdateChecksForTilesMatchesFullCheckAfterSplineEdit()
+        {
+            var mapFolder = CreateTwoTileJunctionMap();
+            try
+            {
+                var source = new OmsiFolderSource(mapFolder);
+                var summary = OmsiMapReader.Read(source, "global.cfg");
+                var catalog = new OmsiJunctionCatalog(Path.GetDirectoryName(Path.GetDirectoryName(mapFolder)));
+                var ports = catalog.AllPorts(summary);
+                var initial = OmsiJunctionCatalog.Check(summary, ports);
+
+                // Remove spline on tile (0,0) in summary and compare incremental update against full check.
+                summary.Tiles[0].Splines.Clear();
+                var updated = OmsiJunctionCatalog.UpdateChecksForTiles(summary, ports, initial, new[] { summary.Tiles[0] });
+                var full = OmsiJunctionCatalog.Check(summary, ports);
+
+                Assert.AreEqual(full.Count, updated.Count);
+                for (var i = 0; i < full.Count; i++)
+                {
+                    Assert.AreSame(full[i].Port, updated[i].Port);
+                    Assert.AreEqual(full[i].State, updated[i].State);
+                    Assert.AreEqual(full[i].Message, updated[i].Message);
+                }
+
+                // Null or mismatched existingChecks falls back to full check.
+                var fromNull = OmsiJunctionCatalog.UpdateChecksForTiles(summary, ports, null, new[] { summary.Tiles[0] });
+                Assert.AreEqual(full.Count, fromNull.Count);
+                for (var i = 0; i < full.Count; i++)
+                    Assert.AreEqual(full[i].State, fromNull[i].State);
+            }
+            finally
+            {
+                if (Directory.Exists(mapFolder))
+                    Directory.Delete(mapFolder, true);
+            }
+        }
+
+        [Test]
+        public void CheckHandlesCrossTilePartnersAndNegativeTileCoordinates()
+        {
+            var catalog = new OmsiJunctionCatalog(installation);
+            var summary = new OmsiMapSummary();
+            var west = new OmsiTileSummary { X = -1, Y = -1, IsAvailable = true };
+            var east = new OmsiTileSummary { X = 0, Y = -1, IsAvailable = true };
+            var far = new OmsiTileSummary { X = 3, Y = 0, IsAvailable = true };
+            summary.Tiles.Add(west);
+            summary.Tiles.Add(east);
+            summary.Tiles.Add(far);
+
+            // Port 0 of west junction is at world (-0.01, -200), facing east (90°).
+            var westJunction = new OmsiObjectRecord { AssetPath = Junction, Id = 1, LocalX = 289.99, LocalY = 100, Height = 2, HeadingDegrees = 90 };
+            west.Objects.Add(westJunction);
+            // Port 0 of east junction is at world (0.01, -200), facing west (270°): meets westJunction across x=0 tile border.
+            var eastJunction = new OmsiObjectRecord { AssetPath = Junction, Id = 2, LocalX = 10.01, LocalY = 100, Height = 2, HeadingDegrees = 270 };
+            east.Objects.Add(eastJunction);
+            // Distant junction on tile (3, 0).
+            var farJunction = new OmsiObjectRecord { AssetPath = Junction, Id = 3, LocalX = 50, LocalY = 50, Height = 0, HeadingDegrees = 0 };
+            far.Objects.Add(farJunction);
+
+            var ports = catalog.AllPorts(summary);
+            var checks = OmsiJunctionCatalog.Check(summary, ports);
+
+            Assert.AreEqual(OmsiJunctionPortState.Connected, checks[0].State, checks[0].Message);
+            Assert.AreSame(eastJunction, checks[0].Partner.Object);
+            Assert.AreEqual(OmsiJunctionPortState.Connected, checks[2].State, checks[2].Message);
+            Assert.AreSame(westJunction, checks[2].Partner.Object);
+            Assert.AreEqual(OmsiJunctionPortState.Unconnected, checks[4].State);
+
+            // Incremental update on tile (-1, -1) must preserve the distant tile (3, 0) check instance.
+            var updated = OmsiJunctionCatalog.UpdateChecksForTiles(summary, ports, checks, new[] { west });
+            Assert.AreSame(checks[4], updated[4]);
+            Assert.AreSame(checks[5], updated[5]);
+        }
+
+        [Test]
+        public void CrossingsAndRoadAtSkipGradeSeparatedRoads()
+        {
+            var splinesFolder = Path.Combine(installation, "Splines");
+            Directory.CreateDirectory(splinesFolder);
+            File.WriteAllBytes(Path.Combine(splinesFolder, "road.sli"), Encoding.ASCII.GetBytes(
+                "[texture]\r\nasphalt.bmp\r\n\r\n" +
+                "[profile]\r\n0\r\n[profilepnt]\r\n-4\r\n0\r\n0\r\n1\r\n[profilepnt]\r\n4\r\n0\r\n1\r\n1\r\n\r\n" +
+                "[path]\r\n0\r\n2\r\n0\r\n3\r\n0\r\n"));
+
+            var tile = new OmsiTileSummary { X = 0, Y = 0, IsAvailable = true };
+            // Existing road running east-west at y = 150, height = 2 m.
+            tile.Splines.Add(new OmsiSplineRecord
+            {
+                AssetPath = @"Splines\road.sli", Id = 1, LocalX = 100, LocalY = 150, Height = 2.0, EndHeight = 2.0,
+                HeadingDegrees = 90.0, LengthMeters = 100.0
+            });
+            var summary = new OmsiMapSummary { TileSizeMeters = 300.0 };
+            summary.Tiles.Add(tile);
+            var profiles = new OmsiSplineProfileCatalog(installation);
+
+            // At-grade crossing (height 2 m): detected.
+            var levelPlan = OmsiRoadPlanner.Plan(new OmsiRoadRequest
+            {
+                StartX = 150, StartY = 100, StartHeight = 2.0, EndX = 150, EndY = 200, EndHeight = 2.0,
+                HeightMode = OmsiRoadHeightMode.Manual, MaximumPieceLength = 200
+            }, null);
+            var levelCrossings = OmsiRoadJunctions.Crossings(summary, profiles, levelPlan, 1.0, null);
+            Assert.AreEqual(1, levelCrossings.Count);
+            Assert.AreEqual(0.0, levelCrossings[0].HeightDifference, 1e-6);
+            Assert.IsNotNull(OmsiRoadJunctions.RoadAt(summary, profiles, 150, 150, 2.0));
+
+            // Bridge crossing 5 m above (height 7 m): skipped.
+            var bridgePlan = OmsiRoadPlanner.Plan(new OmsiRoadRequest
+            {
+                StartX = 150, StartY = 100, StartHeight = 7.0, EndX = 150, EndY = 200, EndHeight = 7.0,
+                HeightMode = OmsiRoadHeightMode.Manual, MaximumPieceLength = 200
+            }, null);
+            var bridgeCrossings = OmsiRoadJunctions.Crossings(summary, profiles, bridgePlan, 1.0, null);
+            Assert.AreEqual(0, bridgeCrossings.Count);
+            Assert.IsNull(OmsiRoadJunctions.RoadAt(summary, profiles, 150, 150, 7.0));
+        }
+
+        [Test]
+        public void FitTerrainToSplineOverridesPreexistingNearbySplineAndUndoes()
+        {
+            var splinesFolder = Path.Combine(installation, "Splines");
+            Directory.CreateDirectory(splinesFolder);
+            File.WriteAllBytes(Path.Combine(splinesFolder, "road.sli"), Encoding.ASCII.GetBytes(
+                "[texture]\r\nasphalt.bmp\r\n\r\n" +
+                "[profile]\r\n0\r\n[profilepnt]\r\n-4\r\n0\r\n0\r\n1\r\n[profilepnt]\r\n4\r\n0\r\n1\r\n1\r\n\r\n" +
+                "[path]\r\n0\r\n2\r\n0\r\n3\r\n0\r\n"));
+
+            var mapFolder = Path.Combine(installation, "maps", "TerrainOverride-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(mapFolder);
+            File.WriteAllBytes(Path.Combine(mapFolder, "global.cfg"), Encoding.ASCII.GetBytes(
+                "File created with a test\r\n\r\n[name]\r\nTerrainOverride\r\n\r\n[NextIDCode]\r\n100\r\n\r\n[map]\r\n0\r\n0\r\ntile_0_0.map\r\n"));
+            // Original-map spline #10 at height 6 m (overlapping the same corridor as a newly built aligned road at height 2 m).
+            File.WriteAllBytes(Path.Combine(mapFolder, "tile_0_0.map"), Encoding.ASCII.GetBytes(
+                "[version]\r\n14\r\n\r\n[terrain]\r\n\r\n" +
+                "[spline]\r\n0\r\nSplines\\road.sli\r\n10\r\n0\r\n0\r\n150\r\n6\r\n100\r\n0\r\n100\r\n0\r\n0\r\n0\r\n0\r\n0\r\n0\r\n0\r\n0\r\n\r\n"));
+            var flatHeights = new float[OmsiTerrain.Resolution * OmsiTerrain.Resolution];
+            File.WriteAllBytes(Path.Combine(mapFolder, "tile_0_0.map.terrain"), OmsiTerrain.Encode(flatHeights));
+
+            var projectPath = Path.Combine(installation, "project-" + Guid.NewGuid().ToString("N") + ".omproj");
+            var session = OmsiMapSession.OpenProject(Path.Combine(mapFolder, "global.cfg"), projectPath);
+            var summary = OmsiMapReader.Read(session.Source);
+            var tile = summary.Tiles[0];
+
+            // Build a new terrain-aligned road at height 2 m along the same corridor.
+            var lowPlan = OmsiRoadPlanner.Plan(new OmsiRoadRequest
+            {
+                StartX = 150, StartY = 100, StartHeight = 2.0, EndX = 150, EndY = 200, EndHeight = 2.0,
+                HeightMode = OmsiRoadHeightMode.Manual, MaximumPieceLength = 200
+            }, null);
+            session.CreateRoad(summary, lowPlan, @"Splines\road.sli", null, null, true);
+
+            float SampleCenter()
+            {
+                var terrain = OmsiTerrain.Parse(session.Workspace.ReadAllBytes("tile_0_0.map.terrain"));
+                return terrain.CopyHeights()[30 * OmsiTerrain.Resolution + 30];
+            }
+
+            // Preexisting aligned spline set center ground to ~1.95 m (2.0 - 0.05 BelowEdgeMeters).
+            Assert.AreEqual(1.95f, SampleCenter(), 0.05f);
+
+            // Now run Terrain to spline on the original spline #10 at height 6 m: it must override the 2 m spline.
+            var originalSpline = tile.Splines.Find(s => s.Id == 10);
+            Assert.IsNotNull(originalSpline);
+            var change = session.FitTerrainToSpline(summary, tile, originalSpline);
+            Assert.IsNotNull(change);
+            Assert.IsTrue(change.DirectTerrain);
+            Assert.AreEqual(5.95f, SampleCenter(), 0.05f);
+
+            // Undo must restore the previous ~1.95 m ground, and Redo must restore ~5.95 m without being clobbered.
+            session.Undo(summary, change);
+            Assert.AreEqual(1.95f, SampleCenter(), 0.05f);
+            session.Redo(summary, change);
+            Assert.AreEqual(5.95f, SampleCenter(), 0.05f);
+
+            // Unhooking the priority spline detaches it while preserving the ~5.95 m terrain height.
+            Assert.IsTrue(session.IsTerrainHooked(originalSpline));
+            var unhookOriginal = session.UnhookSplineTerrain(summary, tile, originalSpline, out var unhookedOriginal);
+            Assert.IsTrue(unhookedOriginal);
+            Assert.IsNull(unhookOriginal);
+            Assert.IsFalse(session.IsTerrainHooked(originalSpline));
+            Assert.AreEqual(5.95f, SampleCenter(), 0.05f);
+
+            // Unhooking a built spline with [spline_terrain_align_2] removes the alignment record while keeping current terrain baked.
+            var builtSpline = tile.Splines.Find(s => s.Id != 10);
+            Assert.IsNotNull(builtSpline);
+            Assert.IsTrue(builtSpline.AlignsTerrain);
+            Assert.IsTrue(session.IsTerrainHooked(builtSpline));
+            var unhookBuilt = session.UnhookSplineTerrain(summary, tile, builtSpline, out var unhookedBuilt);
+            Assert.IsTrue(unhookedBuilt);
+            Assert.IsNotNull(unhookBuilt);
+            var refreshedBuilt = tile.Splines.Find(s => s.Id == builtSpline.Id);
+            Assert.IsFalse(refreshedBuilt.AlignsTerrain);
+            Assert.IsFalse(session.IsTerrainHooked(refreshedBuilt));
+            Assert.AreEqual(5.95f, SampleCenter(), 0.05f);
+        }
+
+        [Test]
+        public void HelpersIsThreadSafeUnderConcurrentReads()
+        {
+            var catalog = new OmsiJunctionCatalog(installation);
+            var tasks = Enumerable.Range(0, 16)
+                .Select(i => System.Threading.Tasks.Task.Run(() =>
+                {
+                    var list = catalog.Helpers(Junction);
+                    Assert.AreEqual(2, list.Count);
+                    var missing = catalog.Problem(@"Sceneryobjects\Test\missing-" + (i % 4) + ".sco");
+                    Assert.IsNotNull(missing);
+                }))
+                .ToArray();
+            System.Threading.Tasks.Task.WaitAll(tasks);
+        }
+
+        private string CreateTwoTileJunctionMap()
+        {
+            var mapFolder = Path.Combine(installation, "maps", "TwoTile-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(mapFolder);
+            File.WriteAllBytes(Path.Combine(mapFolder, "global.cfg"), Encoding.ASCII.GetBytes(
+                "File created with a test\r\n\r\n" +
+                "[name]\r\nTwoTile\r\n\r\n" +
+                "[map]\r\n0\r\n0\r\ntile_0_0.map\r\n\r\n" +
+                "[map]\r\n1\r\n0\r\ntile_1_0.map\r\n"));
+            // Tile (0,0): junction at (280, 100) facing east (port 0 at world 290,100), spline leaving east into tile (1,0).
+            File.WriteAllBytes(Path.Combine(mapFolder, "tile_0_0.map"), Encoding.ASCII.GetBytes(
+                "[version]\r\n14\r\n\r\n" +
+                "[object]\r\n0\r\n" + Junction + "\r\n10\r\n280\r\n100\r\n2\r\n90\r\n0\r\n0\r\n0\r\n\r\n" +
+                "[spline]\r\n0\r\nSplines\\road.sli\r\n20\r\n0\r\n0\r\n290\r\n2\r\n100\r\n90\r\n30\r\n0\r\n0\r\n0\r\n0\r\n0\r\n0\r\n0\r\n0\r\n\r\n"));
+            // Tile (1,0): junction at local (30, 100) = world (330, 100) facing west (port 0 at world 320,100), meeting spline #20's end,
+            // plus a second spline leaving its other port.
+            File.WriteAllBytes(Path.Combine(mapFolder, "tile_1_0.map"), Encoding.ASCII.GetBytes(
+                "[version]\r\n14\r\n\r\n" +
+                "[object]\r\n0\r\n" + Junction + "\r\n11\r\n30\r\n100\r\n2\r\n270\r\n0\r\n0\r\n0\r\n\r\n" +
+                "[spline]\r\n0\r\nSplines\\other.sli\r\n21\r\n0\r\n0\r\n30\r\n2.5\r\n90\r\n180\r\n20\r\n0\r\n0\r\n0\r\n0\r\n0\r\n0\r\n0\r\n0\r\n\r\n"));
+            return mapFolder;
+        }
     }
 }
