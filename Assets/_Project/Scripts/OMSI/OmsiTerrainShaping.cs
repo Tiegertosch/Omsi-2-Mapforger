@@ -243,6 +243,30 @@ namespace OmsiMapEditor.OMSI
         private readonly double[] corners;
         private readonly double[] bounds;
 
+        // A grid of cells over the surface, each listing the triangles whose box (widened by CellMargin) reaches into it, in their order:
+        // a point needs only the triangles of its cell, and every triangle whose box holds the point is among them. A road piece with
+        // markings has thousands of triangles, and fitting the terrain asks for the surface at thousands of places.
+        private const double CellMargin = 1e-6;
+
+        // Edges within EdgeTolerance of the nearest so far tie in NearestHeight, and the highest of them counts. Passing over a box
+        // is therefore only safe beyond the nearest distance plus EdgeTolerance; PruneMargin covers the rounding of the box test on
+        // top of that. Changing EdgeTolerance moves the pruning limit with it.
+        private const double EdgeTolerance = 1e-6;
+        private const double PruneMargin = 1e-7;
+        private readonly double gridX;
+        private readonly double gridY;
+        private readonly double cellSize;
+        private readonly int columns;
+        private readonly int rows;
+        private readonly int[] cellStarts;
+        private readonly int[] cellTriangles;
+
+        // The boxes around runs of triangles in their order, BlockSize and BlockSize² at a time: a run whose box lies too far from a place
+        // holds no triangle nearer than the tolerance beyond the nearest so far (NearestHeight).
+        private const int BlockSize = 16;
+        private readonly double[] blockBounds;
+        private readonly double[] superBounds;
+
         /// <param name="corners">Three values per corner (x, y, height), nine per triangle.</param>
         public OmsiObjectSurface(IReadOnlyList<double> corners)
         {
@@ -261,9 +285,123 @@ namespace OmsiMapEditor.OMSI
                 bounds[triangle * 4 + 2] = Math.Max(this.corners[at], Math.Max(this.corners[at + 3], this.corners[at + 6]));
                 bounds[triangle * 4 + 3] = Math.Max(this.corners[at + 1], Math.Max(this.corners[at + 4], this.corners[at + 7]));
             }
+            blockBounds = Unite(bounds, BlockSize);
+            superBounds = Unite(blockBounds, BlockSize);
+
+            Bounds(out var minX, out var minY, out var maxX, out var maxY);
+            if (count == 0 || !IsFinite(minX) || !IsFinite(minY) || !IsFinite(maxX) || !IsFinite(maxY))
+                return;
+            // About as many cells as triangles, at most 256 a side.
+            gridX = minX - CellMargin;
+            gridY = minY - CellMargin;
+            var width = maxX - minX + 2.0 * CellMargin;
+            var height = maxY - minY + 2.0 * CellMargin;
+            cellSize = Math.Max(Math.Sqrt(width * height / Math.Max(1, count)), Math.Max(width, height) / 256.0);
+            if (!(cellSize > 0.0))
+                cellSize = 1.0;
+            columns = Math.Max(1, Math.Min(256, (int)Math.Ceiling(width / cellSize)));
+            rows = Math.Max(1, Math.Min(256, (int)Math.Ceiling(height / cellSize)));
+            // Triangles reaching over many cells each would make the lists too long: then every triangle is looked at, as without cells.
+            var entries = 0L;
+            for (var triangle = 0; triangle < count; triangle++)
+            {
+                var box = triangle * 4;
+                entries += (long)(Column(bounds[box + 2] + CellMargin) - Column(bounds[box] - CellMargin) + 1) *
+                           (Row(bounds[box + 3] + CellMargin) - Row(bounds[box + 1] - CellMargin) + 1);
+            }
+            if (entries > Math.Max(1L << 20, 64L * count))
+                return;
+            var counts = new int[columns * rows + 1];
+            for (var pass = 0; pass < 2; pass++)
+            {
+                if (pass == 1)
+                {
+                    cellStarts = new int[columns * rows + 1];
+                    for (var cell = 0; cell < columns * rows; cell++)
+                        cellStarts[cell + 1] = cellStarts[cell] + counts[cell];
+                    cellTriangles = new int[cellStarts[columns * rows]];
+                    Array.Clear(counts, 0, counts.Length);
+                }
+                for (var triangle = 0; triangle < count; triangle++)
+                {
+                    var box = triangle * 4;
+                    var firstColumn = Column(bounds[box] - CellMargin);
+                    var lastColumn = Column(bounds[box + 2] + CellMargin);
+                    var firstRow = Row(bounds[box + 1] - CellMargin);
+                    var lastRow = Row(bounds[box + 3] + CellMargin);
+                    for (var row = firstRow; row <= lastRow; row++)
+                        for (var column = firstColumn; column <= lastColumn; column++)
+                        {
+                            var cell = row * columns + column;
+                            if (pass == 1)
+                                cellTriangles[cellStarts[cell] + counts[cell]] = triangle;
+                            counts[cell]++;
+                        }
+                }
+            }
+        }
+
+        /// <summary>The boxes (lowest x and y, highest x and y) around each run of <paramref name="run"/> boxes, in their order.</summary>
+        private static double[] Unite(double[] boxes, int run)
+        {
+            var count = boxes.Length / 4;
+            var united = new double[(count + run - 1) / run * 4];
+            for (var box = 0; box < count; box++)
+            {
+                var at = box / run * 4;
+                if (box % run == 0)
+                {
+                    Array.Copy(boxes, box * 4, united, at, 4);
+                    continue;
+                }
+                united[at] = Math.Min(united[at], boxes[box * 4]);
+                united[at + 1] = Math.Min(united[at + 1], boxes[box * 4 + 1]);
+                united[at + 2] = Math.Max(united[at + 2], boxes[box * 4 + 2]);
+                united[at + 3] = Math.Max(united[at + 3], boxes[box * 4 + 3]);
+            }
+            return united;
+        }
+
+        /// <summary>
+        /// True when the box at <paramref name="at"/> lies further than <paramref name="limit"/> from the place; false for a box with a
+        /// coordinate that is not a number, which is then looked into.
+        /// </summary>
+        private static bool Beyond(double[] boxes, int at, double x, double y, double limit)
+        {
+            var outX = boxes[at] - x;
+            var rightOf = x - boxes[at + 2];
+            if (rightOf > outX)
+                outX = rightOf;
+            if (outX < 0.0)
+                outX = 0.0;
+            var outY = boxes[at + 1] - y;
+            var above = y - boxes[at + 3];
+            if (above > outY)
+                outY = above;
+            if (outY < 0.0)
+                outY = 0.0;
+            return outX * outX + outY * outY > limit * limit;
+        }
+
+        private static bool IsFinite(double value)
+        {
+            return !double.IsNaN(value) && !double.IsInfinity(value);
+        }
+
+        private int Column(double x)
+        {
+            return Math.Max(0, Math.Min(columns - 1, (int)Math.Floor((x - gridX) / cellSize)));
+        }
+
+        private int Row(double y)
+        {
+            return Math.Max(0, Math.Min(rows - 1, (int)Math.Floor((y - gridY) / cellSize)));
         }
 
         public int TriangleCount => corners.Length / 9;
+
+        /// <summary>True when <see cref="LowestAt"/> looks only at the triangles of a place's cell, false when it looks at every triangle.</summary>
+        internal bool HasGrid => cellStarts != null;
 
         /// <summary>The area the surface covers in the object frame: lowest x and y, highest x and y.</summary>
         public void Bounds(out double minX, out double minY, out double maxX, out double maxY)
@@ -294,8 +432,24 @@ namespace OmsiMapEditor.OMSI
                 return on;
             }
             double? height = null;
-            for (var triangle = 0; triangle < TriangleCount; triangle++)
+            var count = TriangleCount;
+            for (var triangle = 0; triangle < count; triangle++)
             {
+                // A triangle whose box lies further than the tolerance beyond the nearest edge so far changes nothing below: every edge of
+                // it is further still, and so are those of a run of triangles whose box lies that far. The margin covers rounding; the
+                // triangles are taken in their order, so the result is the same as with every triangle looked at.
+                if (triangle % (BlockSize * BlockSize) == 0 && Beyond(superBounds, triangle / (BlockSize * BlockSize) * 4, x, y, distance + EdgeTolerance + PruneMargin))
+                {
+                    triangle += BlockSize * BlockSize - 1;
+                    continue;
+                }
+                if (triangle % BlockSize == 0 && Beyond(blockBounds, triangle / BlockSize * 4, x, y, distance + EdgeTolerance + PruneMargin))
+                {
+                    triangle += BlockSize - 1;
+                    continue;
+                }
+                if (Beyond(bounds, triangle * 4, x, y, distance + EdgeTolerance + PruneMargin))
+                    continue;
                 var at = triangle * 9;
                 double ax = corners[at], ay = corners[at + 1], bx = corners[at + 3], by = corners[at + 4], cx = corners[at + 6], cy = corners[at + 7];
                 if (Math.Abs((bx - ax) * (cy - ay) - (cx - ax) * (by - ay)) < 1e-9)
@@ -313,12 +467,12 @@ namespace OmsiMapEditor.OMSI
                     var ey = py + dy * t - y;
                     var reach = Math.Sqrt(ex * ex + ey * ey);
                     var value = corners[from + 2] + (corners[to + 2] - corners[from + 2]) * t;
-                    if (reach < distance - 1e-6)
+                    if (reach < distance - EdgeTolerance)
                     {
                         distance = reach;
                         height = value;
                     }
-                    else if (reach <= distance + 1e-6 && (!height.HasValue || value > height.Value))
+                    else if (reach <= distance + EdgeTolerance && (!height.HasValue || value > height.Value))
                     {
                         distance = Math.Min(distance, reach);
                         height = value;
@@ -334,9 +488,22 @@ namespace OmsiMapEditor.OMSI
         /// </summary>
         public double? LowestAt(double x, double y)
         {
+            if (cellStarts == null || !IsFinite(x) || !IsFinite(y))
+                return LowestAmong(x, y, null, 0, TriangleCount);
+            var cell = Row(y) * columns + Column(x);
+            return LowestAmong(x, y, cellTriangles, cellStarts[cell], cellStarts[cell + 1]);
+        }
+
+        /// <summary>
+        /// <see cref="LowestAt"/> over the triangles listed from <paramref name="first"/> up to <paramref name="end"/> in
+        /// <paramref name="list"/>, or over the triangles of those numbers without a list.
+        /// </summary>
+        private double? LowestAmong(double x, double y, int[] list, int first, int end)
+        {
             double? lowest = null;
-            for (var triangle = 0; triangle < TriangleCount; triangle++)
+            for (var entry = first; entry < end; entry++)
             {
+                var triangle = list == null ? entry : list[entry];
                 var box = triangle * 4;
                 if (x < bounds[box] - 1e-9 || y < bounds[box + 1] - 1e-9 || x > bounds[box + 2] + 1e-9 || y > bounds[box + 3] + 1e-9)
                     continue;
@@ -428,6 +595,15 @@ namespace OmsiMapEditor.OMSI
         /// </summary>
         internal bool Locate(double x, double y, out double outside, out double planeHeight, out double? rimHeight)
         {
+            return Locate(x, y, double.PositiveInfinity, out outside, out planeHeight, out rimHeight);
+        }
+
+        /// <summary>
+        /// As <see cref="Locate(double, double, out double, out double, out double?)"/>; further than <paramref name="rimWithin"/> outside
+        /// the footprint the rim is not looked for and stays null, where the fit does not use it.
+        /// </summary>
+        internal bool Locate(double x, double y, double rimWithin, out double outside, out double planeHeight, out double? rimHeight)
+        {
             outside = 0.0;
             planeHeight = 0.0;
             rimHeight = null;
@@ -456,7 +632,7 @@ namespace OmsiMapEditor.OMSI
             var top = surface?.LowestAt(localX, localY);
             if (top.HasValue && sinPitch == 0.0 && sinBank == 0.0)
                 planeHeight = height + top.Value;
-            if (HasSurface && sinPitch == 0.0 && sinBank == 0.0)
+            if (HasSurface && sinPitch == 0.0 && sinBank == 0.0 && !(outside > rimWithin))
             {
                 var rim = surface.NearestHeight(localX, localY, out _);
                 if (rim.HasValue)
@@ -565,7 +741,7 @@ namespace OmsiMapEditor.OMSI
                         var reach = junction.Reach + settings.MaximumReachMeters;
                         if (Math.Abs(x - junction.OriginX) > reach || Math.Abs(y - junction.OriginY) > reach)
                             continue;
-                        if (!junction.Locate(x, y, out var outside, out var planeHeight, out var rim) || outside > settings.MaximumReachMeters)
+                        if (!junction.Locate(x, y, settings.MaximumReachMeters, out var outside, out var planeHeight, out var rim) || outside > settings.MaximumReachMeters)
                             continue;
                         // A road piece's surface follows the road's slope: beside it the ground meets the rim nearest to it, not one height
                         // all round, and its kerbs are part of that surface (ADR 106). Older junctions without a surface keep their plane and kerbs.

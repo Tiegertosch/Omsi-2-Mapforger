@@ -1019,6 +1019,8 @@ namespace OmsiMapEditor.OMSI
             var reach = TerrainShape.MaximumReachMeters + TerrainShape.ShoulderMeters + 30.0;
             var roads = new List<OmsiShapedRoad>();
             var junctions = new List<OmsiShapedJunction>();
+            // The connection points of each tile's objects, found once for every road end looking there.
+            var tilePorts = new Dictionary<OmsiTileSummary, List<OmsiJunctionPort>>();
             foreach (var tile in summary.Tiles)
                 foreach (var spline in tile.Splines)
                 {
@@ -1027,8 +1029,8 @@ namespace OmsiMapEditor.OMSI
                     var profile = ShapeCatalogs().Get(spline.AssetPath);
                     if (profile == null || profile.RightEdge - profile.LeftEdge <= 0.0)
                         continue;
-                    var startPort = PortAt(summary, new OmsiSplineEnd(tile, spline, false));
-                    var endPort = PortAt(summary, new OmsiSplineEnd(tile, spline, true));
+                    var startPort = PortAt(summary, new OmsiSplineEnd(tile, spline, false), tilePorts);
+                    var endPort = PortAt(summary, new OmsiSplineEnd(tile, spline, true), tilePorts);
                     roads.Add(new OmsiShapedRoad(tile, spline, profile, size) { StartsAtObject = startPort != null, EndsAtObject = endPort != null });
                     foreach (var port in new[] { startPort, endPort })
                         if (port != null && port.Object.Id >= FirstNewId() && !junctions.Exists(junction => ReferenceEquals(junction.Object, port.Object)))
@@ -1307,6 +1309,15 @@ namespace OmsiMapEditor.OMSI
         /// <summary>The connection point of a placed object, such as a junction, that a spline end lies on (ADR 024); or null.</summary>
         private OmsiJunctionPort PortAt(OmsiMapSummary summary, OmsiSplineEnd end)
         {
+            return PortAt(summary, end, null);
+        }
+
+        /// <summary>
+        /// <see cref="PortAt(OmsiMapSummary, OmsiSplineEnd)"/> with the points of each tile's objects, in their order, kept in
+        /// <paramref name="tilePorts"/> for the next end; without it they are found anew.
+        /// </summary>
+        private OmsiJunctionPort PortAt(OmsiMapSummary summary, OmsiSplineEnd end, Dictionary<OmsiTileSummary, List<OmsiJunctionPort>> tilePorts)
+        {
             ShapeCatalogs();
             var size = summary.TileSizeMeters;
             var position = end.Position(size);
@@ -1317,16 +1328,31 @@ namespace OmsiMapEditor.OMSI
             {
                 if (Math.Abs(tile.X - tileX) > 1 || Math.Abs(tile.Y - tileY) > 1)
                     continue;
-                foreach (var item in tile.Objects)
-                    foreach (var port in shapeJunctions.Ports(tile, item, size))
-                    {
-                        var dx = port.Position.X - position.X;
-                        var dy = port.Position.Y - position.Y;
-                        if (dx * dx + dy * dy <= tolerance * tolerance)
-                            return port;
-                    }
+                List<OmsiJunctionPort> ports = null;
+                if (tilePorts != null && !tilePorts.TryGetValue(tile, out ports))
+                {
+                    ports = new List<OmsiJunctionPort>();
+                    foreach (var item in tile.Objects)
+                        ports.AddRange(shapeJunctions.Ports(tile, item, size));
+                    tilePorts.Add(tile, ports);
+                }
+                foreach (var port in ports ?? PortsOf(tile, size))
+                {
+                    var dx = port.Position.X - position.X;
+                    var dy = port.Position.Y - position.Y;
+                    if (dx * dx + dy * dy <= tolerance * tolerance)
+                        return port;
+                }
             }
             return null;
+        }
+
+        /// <summary>The connection points of a tile's objects in their order, found one object at a time as they are asked for.</summary>
+        private IEnumerable<OmsiJunctionPort> PortsOf(OmsiTileSummary tile, double size)
+        {
+            foreach (var item in tile.Objects)
+                foreach (var port in shapeJunctions.Ports(tile, item, size))
+                    yield return port;
         }
 
         private static void Link(EditedFiles files, OmsiSplineEnd join, int newId, List<OmsiTileSummary> tiles)

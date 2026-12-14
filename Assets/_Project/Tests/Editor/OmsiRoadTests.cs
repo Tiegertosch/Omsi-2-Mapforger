@@ -1176,6 +1176,314 @@ namespace OmsiMapEditor.Tests
             return files;
         }
 
+        [TestCase(1)]
+        [TestCase(2)]
+        [TestCase(3)]
+        public void ASurfaceWithManyTrianglesAnswersBitForBitAsLookingAtEveryTriangleWould(int seed)
+        {
+            // A road piece's top as the terrain fit sees it (ADR 106): a carriageway in strips, kerbs rising at its rims, and markings laid a
+            // centimetre above, some reaching the very rim; upright faces and slivers that cover no area, and copies of triangles at other
+            // heights, which tie. The surface looks only at the triangles near a place; the answers have to be those of every triangle in turn.
+            var random = new Random(seed);
+            var corners = new List<double>();
+            void Triangle(double ax, double ay, double ah, double bx, double by, double bh, double cx, double cy, double ch)
+            {
+                corners.AddRange(new[] { ax, ay, ah, bx, by, bh, cx, cy, ch });
+            }
+            var length = 40.0 + 20.0 * random.NextDouble();
+            const double half = 6.0;
+            for (var along = 0.0; along < length; along += 2.5)
+            {
+                var next = Math.Min(length, along + 2.5);
+                var fall = -0.03 * along;
+                var fallNext = -0.03 * next;
+                for (var across = -half; across < half; across += 1.5)
+                {
+                    Triangle(across, along, fall, across + 1.5, along, fall, across + 1.5, next, fallNext);
+                    Triangle(across, along, fall, across + 1.5, next, fallNext, across, next, fallNext);
+                }
+                foreach (var side in new[] { -1.0, 1.0 })
+                {
+                    // An upright kerb face, then the kerb's top half a metre wide.
+                    var rim = side * half;
+                    var outer = side * (half + 0.5);
+                    Triangle(rim, along, fall, rim, next, fallNext, rim, next, fallNext + 0.15);
+                    Triangle(rim, along, fall + 0.15, outer, along, fall + 0.15, outer, next, fallNext + 0.15);
+                    Triangle(rim, along, fall + 0.15, outer, next, fallNext + 0.15, rim, next, fallNext + 0.15);
+                }
+            }
+            for (var marking = 0; marking < 300; marking++)
+            {
+                var across = -half - 0.5 + (2.0 * half + 1.0) * random.NextDouble();
+                var along = length * random.NextDouble();
+                var width = 0.12 + 0.3 * random.NextDouble();
+                var lift = 0.01 - 0.03 * along;
+                // Every tenth on the outer rim exactly, every seventh a copy at another height of the triangle before it.
+                if (marking % 10 == 0)
+                    across = half + 0.5 - width;
+                Triangle(across, along, lift, across + width, along, lift, across + width, Math.Min(length, along + 1.0), lift);
+                if (marking % 7 == 0)
+                {
+                    var at = corners.Count - 9;
+                    Triangle(corners[at], corners[at + 1], corners[at + 2] + 0.02, corners[at + 3], corners[at + 4], corners[at + 5] + 0.02,
+                        corners[at + 6], corners[at + 7], corners[at + 8] + 0.02);
+                }
+                if (marking % 13 == 0)
+                    Triangle(across, along, lift, across + width, along, lift, across + 2.0 * width, along, lift);
+            }
+            var surface = new OmsiObjectSurface(corners);
+            Assert.Greater(surface.TriangleCount, 600);
+            Assert.IsTrue(surface.HasGrid, "The triangles are sorted into cells.");
+
+            var places = new List<double[]>();
+            for (var y = -45.0; y <= length + 45.0; y += 0.73)
+                for (var x = -half - 45.0; x <= half + 45.0; x += 0.61)
+                    places.Add(new[] { x, y });
+            // Corners and edges of triangles themselves, and the borders of the surface.
+            for (var index = 0; index + 8 < corners.Count; index += 9 * 7)
+            {
+                places.Add(new[] { corners[index], corners[index + 1] });
+                places.Add(new[] { (corners[index] + corners[index + 3]) / 2.0, (corners[index + 1] + corners[index + 4]) / 2.0 });
+            }
+            foreach (var x in new[] { -half - 0.5, half + 0.5, -half, half })
+                for (var y = -1.0; y <= length + 1.0; y += 0.25)
+                    places.Add(new[] { x, y });
+            places.Add(new[] { double.NaN, 3.0 });
+            places.Add(new[] { 1.0, double.NaN });
+            places.Add(new[] { double.PositiveInfinity, 3.0 });
+            places.Add(new[] { 1.0, double.NegativeInfinity });
+
+            var on = 0;
+            foreach (var place in places)
+            {
+                var where = place[0].ToString("R", CultureInfo.InvariantCulture) + ", " + place[1].ToString("R", CultureInfo.InvariantCulture);
+                var lowest = surface.LowestAt(place[0], place[1]);
+                Assert.AreEqual(Bits(LowestByEveryTriangle(corners, place[0], place[1])), Bits(lowest), "Lowest top at " + where);
+                var nearest = surface.NearestHeight(place[0], place[1], out var distance);
+                var expected = NearestByEveryTriangle(corners, place[0], place[1], out var expectedDistance);
+                Assert.AreEqual(Bits(expected), Bits(nearest), "Nearest height at " + where);
+                Assert.AreEqual(BitConverter.DoubleToInt64Bits(expectedDistance), BitConverter.DoubleToInt64Bits(distance), "Distance at " + where);
+                if (lowest.HasValue)
+                    on++;
+            }
+            Assert.Greater(on, 100, "Places on the surface were asked for.");
+            // The surface's samples, every half metre over it, find the same places and tops as every triangle in turn gives them.
+            var tile = new OmsiTileSummary { X = 0, Y = 0, IsAvailable = true };
+            var item = new OmsiObjectRecord { LocalX = 150, LocalY = 100, Height = 2.0 };
+            var outline = new[] { new OmsiMapPoint(-half - 0.5, 0), new OmsiMapPoint(half + 0.5, 0), new OmsiMapPoint(half + 0.5, length), new OmsiMapPoint(-half - 0.5, length) };
+            var piece = new OmsiShapedJunction(tile, item, new[] { outline }, 0.15, 300.0, surface);
+            var sampled = new List<double>();
+            piece.SampleSurface((x, y, height) => sampled.Add(height));
+            var expectedSamples = new List<double>();
+            surface.Bounds(out var minX, out var minY, out var maxX, out var maxY);
+            var columns = (int)Math.Ceiling((maxX - minX) / 0.5);
+            var rows = (int)Math.Ceiling((maxY - minY) / 0.5);
+            for (var row = 0; row <= rows; row++)
+                for (var column = 0; column <= columns; column++)
+                {
+                    var localX = Math.Min(maxX, minX + column * 0.5);
+                    var localY = Math.Min(maxY, minY + row * 0.5);
+                    var top = LowestByEveryTriangle(corners, localX, localY);
+                    // The piece lies level (no pitch, no bank), so its plane is its height of 2 m everywhere.
+                    if (top.HasValue)
+                        expectedSamples.Add(2.0 + top.Value);
+                }
+            Assert.Greater(expectedSamples.Count, 500);
+            CollectionAssert.AreEqual(expectedSamples.Select(BitConverter.DoubleToInt64Bits).ToList(), sampled.Select(BitConverter.DoubleToInt64Bits).ToList());
+        }
+
+        [Test]
+        public void ASurfaceOfManyLargeTrianglesAnswersAsEveryTriangleToo()
+        {
+            // 2,000 triangles each over nearly all of a 20 m disc: too many cells each to list, so every triangle is looked at.
+            var corners = new List<double>();
+            for (var index = 0; index < 2000; index++)
+            {
+                var angle = index * 2.0 * Math.PI / 2000.0;
+                corners.AddRange(new[] { 10.0 * Math.Cos(angle), 10.0 * Math.Sin(angle), 0.001 * index, -10.0 * Math.Cos(angle + 0.3), -10.0 * Math.Sin(angle + 0.3), 0.5,
+                    -10.0 * Math.Cos(angle - 0.3), -10.0 * Math.Sin(angle - 0.3), -0.5 });
+            }
+            var surface = new OmsiObjectSurface(corners);
+            Assert.IsFalse(surface.HasGrid, "Every triangle is looked at.");
+            for (var y = -14.0; y <= 14.0; y += 1.7)
+                for (var x = -14.0; x <= 14.0; x += 1.3)
+                {
+                    Assert.AreEqual(Bits(LowestByEveryTriangle(corners, x, y)), Bits(surface.LowestAt(x, y)), x + ", " + y);
+                    Assert.AreEqual(Bits(NearestByEveryTriangle(corners, x, y, out var expected)), Bits(surface.NearestHeight(x, y, out var distance)), x + ", " + y);
+                    Assert.AreEqual(BitConverter.DoubleToInt64Bits(expected), BitConverter.DoubleToInt64Bits(distance), x + ", " + y);
+                }
+        }
+
+        [TestCase(0.9e-6, true)]
+        [TestCase(1.2e-6, false)]
+        public void AHigherEdgeJustWithinTheToleranceBeyondTheNearestWinsAlsoAfterFarTrianglesWerePassedOver(double beyond, bool wins)
+        {
+            // A low edge 1 m north of the place, then 600 triangles far away, passed over in runs of 16 and 256, then a higher edge just
+            // over 1 m south. Edges within 1e-6 of the nearest tie and the highest counts, so the higher edge wins at 1 m + 0.9e-6 and
+            // loses at 1 m + 1.2e-6, whatever runs of triangles before it were passed over. The distances are exact: the edge's nearest
+            // point lies straight south of the place, so the root of its square gives the coordinate back.
+            var corners = new List<double> { -1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 3.0, 0.0 };
+            for (var filler = 0; filler < 600; filler++)
+                corners.AddRange(new[] { 1000.0 + filler, 1000.0, 5.0, 1001.0 + filler, 1000.0, 5.0, 1000.0 + filler, 1001.0, 5.0 });
+            var south = 1.0 + beyond;
+            corners.AddRange(new[] { -1.0, -south, 1.0, 1.0, -south, 1.0, 0.0, -3.0, 1.0 });
+            var surface = new OmsiObjectSurface(corners);
+
+            var height = surface.NearestHeight(0.0, 0.0, out var distance);
+            var expected = NearestByEveryTriangle(corners, 0.0, 0.0, out var expectedDistance);
+            Assert.AreEqual(Bits(expected), Bits(height));
+            Assert.AreEqual(BitConverter.DoubleToInt64Bits(expectedDistance), BitConverter.DoubleToInt64Bits(distance));
+            Assert.AreEqual(wins ? 1.0 : 0.0, height);
+            Assert.AreEqual(1.0, distance);
+        }
+
+        [Test]
+        public void LocatingAPieceFurtherOutThanTheFitReachesLeavesItsRimAsideAndTheRestAsBefore()
+        {
+            var surface = new OmsiObjectSurface(new[] { 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 10.0, 10.0, 0.5, 0.0, 0.0, 0.0, 10.0, 10.0, 0.5, 0.0, 10.0, 0.5 });
+            var tile = new OmsiTileSummary { X = 0, Y = 0, IsAvailable = true };
+            var item = new OmsiObjectRecord { LocalX = 100, LocalY = 100, Height = 2.0 };
+            var square = new[] { new OmsiMapPoint(0, 0), new OmsiMapPoint(10, 0), new OmsiMapPoint(10, 10), new OmsiMapPoint(0, 10) };
+            var piece = new OmsiShapedJunction(tile, item, new[] { square }, 0.15, 300.0, surface);
+            for (var x = 40.0; x <= 170.0; x += 2.5)
+            {
+                Assert.IsTrue(piece.Locate(x, 104.0, out var outside, out var plane, out var rim));
+                Assert.IsTrue(piece.Locate(x, 104.0, 40.0, out var outsideWithin, out var planeWithin, out var rimWithin));
+                Assert.AreEqual(outside, outsideWithin);
+                Assert.AreEqual(plane, planeWithin);
+                Assert.IsTrue(rim.HasValue);
+                if (outside > 40.0)
+                    Assert.IsNull(rimWithin, "No rim " + outside + " m out.");
+                else
+                    Assert.AreEqual(rim, rimWithin, "The rim " + outside + " m out.");
+            }
+        }
+
+        [Test]
+        public void APieceMadeAgainWithMarkingsFitsTheTerrainAsAFullFitAndAByteEqualCopyChangesNothing()
+        {
+            // As a marking edit does (ADR 106): the piece is written again into a new folder, with its markings in its model a centimetre above
+            // the carriageway, and the placed piece names the new file.
+            WriteUtf16("global.cfg", "[NextIDCode]", "100", "", "[map]", "0", "0", "tile_0_0.map", "", "[map]", "1", "0", "tile_1_0.map", "");
+            WriteUnevenTerrain("tile_0_0.map.terrain", 0, 0);
+            WriteUnevenTerrain("tile_1_0.map.terrain", 1, 0);
+            var installation = Directory.GetParent(Directory.GetParent(mapFolder).FullName).FullName;
+            const string plain = "    4; -4;0;0;, 4;0;0;, 4;0;20;, -4;0;20;;\n    2; 3;0,1,2;, 3;0,2,3;;\n";
+            const string marked = "    10; -4;0;0;, 4;0;0;, 4;0;20;, -4;0;20;, -0.1;0.01;2;, 0.1;0.01;2;, 0.1;0.01;6;, 3.88;0.01;2;, 4;0.01;2;, 4;0.01;18;;\n" +
+                                  "    4; 3;0,1,2;, 3;0,2,3;, 3;4,5,6;, 3;7,8,9;;\n";
+            string WritePiece(string name, string mesh)
+            {
+                var folder = Path.Combine(installation, "Sceneryobjects", "Mapforge", "Roads", name);
+                Directory.CreateDirectory(Path.Combine(folder, "model"));
+                File.WriteAllText(Path.Combine(folder, "model", "model.x"), "xof 0303txt 0032\nMesh Piece {\n" + mesh + "}\n");
+                File.WriteAllText(Path.Combine(folder, name + ".sco"), "MapWorks road piece: 1\r\n\r\n[mesh]\r\nmodel.x\r\n\r\n" +
+                                                                       "[splinehelper]\r\nSplines\\road.sli\r\n0\r\n0\r\n0\r\n180\r\n");
+                return @"Sceneryobjects\Mapforge\Roads\" + name + @"\" + name + ".sco";
+            }
+            var first = WritePiece("Road piece 500", plain);
+            var session = OpenProject();
+            var summary = session.Read();
+            var piece = new OmsiObjectRecord { AssetPath = first, Id = 500, LocalX = 150, LocalY = 150, Height = 4 };
+            summary.Tiles[0].Objects.Add(piece);
+            session.CreateRoad(summary, OmsiRoadPlanner.Plan(new OmsiRoadRequest
+            {
+                StartX = 150, StartY = 80, StartHeight = 4, EndX = 150, EndY = 150, EndHeight = 4, HeightMode = OmsiRoadHeightMode.Manual
+            }, null), @"Splines\road.sli", null, null, true);
+            session.RefitAllTerrain(summary);
+            Assert.IsNotNull(new OmsiObjectOutlineCatalog(installation).Surface(first), "The piece offers its surface.");
+            var places = session.JunctionTerrainPlaces(summary);
+
+            // Made again with markings: the fit around it gives the bytes of a full fit.
+            piece.AssetPath = WritePiece("Road piece 500_2", marked);
+            var now = session.JunctionTerrainPlaces(summary);
+            AssertLocalFitIsFullFit(session, summary, places, now, "the piece was made again with markings");
+            places = now;
+            var fitted = TerrainFiles(session, summary);
+
+            // Made again with the very same files: nothing changes.
+            var copy = WritePiece("Road piece 500_3", marked);
+            piece.AssetPath = copy;
+            now = session.JunctionTerrainPlaces(summary);
+            CollectionAssert.IsEmpty(session.RefitTerrainAtJunctions(summary, places, now));
+            foreach (var file in TerrainFiles(session, summary))
+                CollectionAssert.AreEqual(fitted[file.Key], file.Value, file.Key);
+            CollectionAssert.IsEmpty(session.RefitAllTerrain(summary));
+        }
+
+        private static long? Bits(double? value)
+        {
+            return value.HasValue ? BitConverter.DoubleToInt64Bits(value.Value) : (long?)null;
+        }
+
+        /// <summary><see cref="OmsiObjectSurface.LowestAt"/> as it was before its triangles were sorted into cells: every triangle in turn.</summary>
+        private static double? LowestByEveryTriangle(IReadOnlyList<double> corners, double x, double y)
+        {
+            double? lowest = null;
+            for (var at = 0; at + 8 < corners.Count; at += 9)
+            {
+                double ax = corners[at], ay = corners[at + 1], bx = corners[at + 3], by = corners[at + 4], cx = corners[at + 6], cy = corners[at + 7];
+                if (x < Math.Min(ax, Math.Min(bx, cx)) - 1e-9 || y < Math.Min(ay, Math.Min(by, cy)) - 1e-9 ||
+                    x > Math.Max(ax, Math.Max(bx, cx)) + 1e-9 || y > Math.Max(ay, Math.Max(by, cy)) + 1e-9)
+                    continue;
+                var area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+                if (Math.Abs(area) < 1e-9)
+                    continue;
+                var u = ((bx - x) * (cy - y) - (cx - x) * (by - y)) / area;
+                var v = ((cx - x) * (ay - y) - (ax - x) * (cy - y)) / area;
+                var w = 1.0 - u - v;
+                if (u < -1e-9 || v < -1e-9 || w < -1e-9)
+                    continue;
+                var height = u * corners[at + 2] + v * corners[at + 5] + w * corners[at + 8];
+                if (!lowest.HasValue || height < lowest.Value)
+                    lowest = height;
+            }
+            return lowest;
+        }
+
+        /// <summary><see cref="OmsiObjectSurface.NearestHeight"/> as it was before far triangles were passed over: every edge in turn.</summary>
+        private static double? NearestByEveryTriangle(IReadOnlyList<double> corners, double x, double y, out double distance)
+        {
+            distance = double.MaxValue;
+            var on = LowestByEveryTriangle(corners, x, y);
+            if (on.HasValue)
+            {
+                distance = 0.0;
+                return on;
+            }
+            double? height = null;
+            for (var at = 0; at + 8 < corners.Count; at += 9)
+            {
+                double ax = corners[at], ay = corners[at + 1], bx = corners[at + 3], by = corners[at + 4], cx = corners[at + 6], cy = corners[at + 7];
+                if (Math.Abs((bx - ax) * (cy - ay) - (cx - ax) * (by - ay)) < 1e-9)
+                    continue;
+                for (var edge = 0; edge < 3; edge++)
+                {
+                    var from = at + edge * 3;
+                    var to = at + (edge + 1) % 3 * 3;
+                    double px = corners[from], py = corners[from + 1], qx = corners[to], qy = corners[to + 1];
+                    var dx = qx - px;
+                    var dy = qy - py;
+                    var lengthSquared = dx * dx + dy * dy;
+                    var t = lengthSquared < 1e-12 ? 0.0 : Math.Max(0.0, Math.Min(1.0, ((x - px) * dx + (y - py) * dy) / lengthSquared));
+                    var ex = px + dx * t - x;
+                    var ey = py + dy * t - y;
+                    var reach = Math.Sqrt(ex * ex + ey * ey);
+                    var value = corners[from + 2] + (corners[to + 2] - corners[from + 2]) * t;
+                    if (reach < distance - 1e-6)
+                    {
+                        distance = reach;
+                        height = value;
+                    }
+                    else if (reach <= distance + 1e-6 && (!height.HasValue || value > height.Value))
+                    {
+                        distance = Math.Min(distance, reach);
+                        height = value;
+                    }
+                }
+            }
+            return height;
+        }
+
         /// <summary>A terrain rising unevenly to the north-east, a little different in every tile, whatever the tile size.</summary>
         private void WriteUnevenTerrain(string relative, int column, int row)
         {

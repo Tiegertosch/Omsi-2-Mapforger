@@ -493,7 +493,7 @@ namespace OmsiMapEditor.OMSI
                             var meshPath = Path.Combine(modelFolder, mesh.FileName.Replace('\\', Path.DirectorySeparatorChar));
                             if (!File.Exists(meshPath))
                                 continue;
-                            var model = OmsiXMesh.Parse(File.ReadAllBytes(meshPath));
+                            var model = ParseXMesh(File.ReadAllBytes(meshPath));
                             foreach (var index in CompleteTriangles(model.TriangleIndices, model.Positions.Count))
                             {
                                 // Plan x = mesh X, plan y = mesh Z, height = mesh Y.
@@ -516,6 +516,32 @@ namespace OmsiMapEditor.OMSI
             }
             surfaces[assetPath] = new KeyValuePair<string, OmsiObjectSurface>(stamp, surface);
             return surface;
+        }
+
+        // The text mesh read last, with its bytes: a road piece made again is read for its outline and then for its surface (ADR 106),
+        // and its model takes several milliseconds to parse. The mesh depends on nothing but the bytes, so the very same bytes give it
+        // back, also from another file such as a byte-equal copy of the piece.
+        private byte[] lastMeshBytes;
+        private OmsiXMesh lastMesh;
+
+        private OmsiXMesh ParseXMesh(byte[] bytes)
+        {
+            if (lastMesh != null && SameBytes(lastMeshBytes, bytes))
+                return lastMesh;
+            var mesh = OmsiXMesh.Parse(bytes);
+            lastMeshBytes = bytes;
+            lastMesh = mesh;
+            return mesh;
+        }
+
+        private static bool SameBytes(byte[] left, byte[] right)
+        {
+            if (left.Length != right.Length)
+                return false;
+            for (var index = 0; index < left.Length; index++)
+                if (left[index] != right[index])
+                    return false;
+            return true;
         }
 
         /// <summary>The OMSI installation that contains a map folder (<c>OMSI 2\maps\Name</c>).</summary>
@@ -623,7 +649,7 @@ namespace OmsiMapEditor.OMSI
                 }
                 else
                 {
-                    var mesh = OmsiXMesh.Parse(bytes);
+                    var mesh = ParseXMesh(bytes);
                     foreach (var index in CompleteTriangles(mesh.TriangleIndices, mesh.Positions.Count))
                         result.Add(new OmsiMapPoint(mesh.Positions[index][0], mesh.Positions[index][2]));
                 }

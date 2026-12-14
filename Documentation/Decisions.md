@@ -618,6 +618,8 @@ Unsere Straßenanpassung (ADR 022) rechnet nach jeder Straßenänderung neu. Ihr
 - **Abbiegen neben geradeaus:** Ein gebogener Ast zweigt etwa auf halber Länge rechts oder links vom Schaft ab, mit kleinerer Spitze (1,34 m hoch, 0,44 m lang).
 - **Umsetzung:** `OmsiJunctionMarkings.ArrowShape` liefert je Art wenige Polygone (Schaft mit Spitze, Äste, Haken), die sich am Ansatz überdecken; jedes wird trianguliert (`OmsiJunctionLayout.Triangulate`), die Überdeckung sieht man auf der deckenden Farbe nicht. Umrisse in der Karte zeigen nur den Rand des ganzen Pfeils (`Border`), die Knöpfe des Menüs füllen dieselben Polygone. Gespeicherte Pfeile bekommen die neue Form beim nächsten Erzeugen der Kreuzung. Am 30. Oktober 2026 vom Nutzer bestätigt.
 
+**Ergänzung vom 14. Dezember 2026 (Mündungsdetails, Schritt 1):** Die Markierungen aus diesem ADR gelten auch am Straßenstück (ADR 106). Dazu kommen freie Markierungspunkte, die auf Kante, Reihe oder Markierungslinie einrasten (ADR 106, Nachträge E2 bis E5), die Stile Haifischzähne (`sharkteeth`) und Radfurt (`cyclecrossing`) sowie die rote Fläche (`red`, ADR 106, Nachtrag E6). Einzelheiten im Nachtrag „Mündungsdetails, Schritt 1“ von ADR 106; an den Festlegungen dieses ADR ändert sich sonst nichts.
+
 ## ADR 045: Markierungsmenü wie das Straßenmenü
 
 **Status:** Angenommen, 27. Oktober 2026, auf Wunsch des Nutzers („das Road Markings Menü komplett überarbeiten, da es super unübersichtlich ist“). Aufbau und Lage nach seiner Wahl. Ersetzt die Angaben zum Panel in ADR 044 (Stile in zwei Spalten, 300 px Breite, Knöpfe für Füllungen und Pfeile).
@@ -3181,6 +3183,38 @@ Ergänzt ADR 044 (Fahrbahnmarkierungen an erzeugten Kreuzungen) und ADR 045 (Mar
 - **Entscheidungen des Projektinhabers:** Eine Klickzeit von etwa 0,5 s je Markierungsänderung ist in Ordnung, `RefitTerrainAtJunctions` bleibt. Die Wartelinie liegt in der Flucht des Hauptfahrbahnrands. Eine Gehwegüberfahrt bekommt keine Wartelinie und keinen Breitstrich, sondern eine durchgehende Randlinie. Die Randlinie am Radweg-Profil läuft ohne Schnitt über die Mündung.
 - **Offen (nicht beantwortet, für später):** Ob am Bordstein bei Park- oder Radstreifen auf Fahrbahnhöhe ohne eigene Randlinie ein Breitstrich gehört. Wunsch des Projektinhabers: Rauschen und Abnutzung in den Markierungstexturen (weiß, gelb, rot), ausdrücklich nach E9.
 - **Nächste Etappe:** E9 (Abschlussprüfung, Doku, Player-Build mit „Record Reviewed Player Assets“ vor dem Release).
+
+**Nachtrag „Mündungsdetails, Schritt 1, E9: Prüfung und Abschluss“** (14. Dezember 2026, Zweig `feature/junction-builder`, Stand `c4fbfc0`, nicht committet):
+
+- **Ergebnis:** Schritt 1 „Markierungen und freie Punkte“ ist abgeschlossen. Der Projektinhaber hat E1 bis E8 am 5. Dezember 2026 im Editor und in openOMSI getestet und abgenommen. E9 ändert am Verhalten nichts; es ist die Abschlussprüfung.
+- **Schlussprüfung:** Unity EditMode **2030/2030** grün. Player-Build ohne Fehler; die Shader-Varianten von `MapObjectSurface` bleiben erhalten (2 von 2), die OMSI-Inhaltsprüfung des Builds findet nichts.
+- **Freigabeliste:** `Assets/_Project/Settings/PlayerAssetReview.txt` neu geschrieben. Geändert sind `MapObjectSurface.shader`, `EditorShell.uss` und `EditorShell.uxml`; die Einträge sind nur die Hashes. Danach ist der Release-Build nicht mehr gesperrt.
+- **Screenshots** (Grundorf 2D und 3D, Spandau, Straßenstück mit Auto-Markierungen: rote Radfurt, Wartelinie, Haifischzähne, geschnittene Randlinie, 2D und 3D): ohne Fehler.
+- **Neuzeichnen der Vektorebene:** Spandau 64 ms, Grundorf 61 bis 66 ms. Beide liegen über der 50-ms-Meldegrenze; Grundorf und Spandau sind der bekannte Bereich (siehe `Architecture.md`, „Leistung und Messung“).
+- **Nicht geprüft:** Das Bremerhaven-Stück #926 im Prüflauf, weil in der Karte und der Arbeitskopie keine Stücke liegen. Es ist durch den Nutzertest vom 5. Dezember 2026 abgedeckt.
+- **Offen, nachgelagert:** Rauschen und Abnutzung in den Markierungstexturen (Wunsch des Projektinhabers); unterbrochene Linie am Bord bei Park- und Radstreifen ohne Randlinie (offene Frage); die Testkreuzung PerfStar2 in der OMSI-Installation (Löschen nach Rückfrage des Projektinhabers).
+- **Nächster Schritt:** Zusammenführen mit `main` nach Freigabe des Projektinhabers, danach das Rauschen der Markierungstexturen.
+
+**Nachtrag „Mündungsdetails, Schritt 1: Geländeanpassung bei Markierungsänderungen“** (14. Dezember 2026, Zweig `feature/junction-builder`, nicht committet; Leistungsziel des E8-Nachtrags):
+
+- **Ursache:** Jede Markierungsänderung am Straßenstück schreibt das Stück in einen neuen Ordner (`Road piece N_k`). Dadurch ändert sich `JunctionTerrainPlaces`, und die Geländeanpassung rechnet über 3×3 Kacheln neu (ADR 022). Ein Weglassen dieser Anpassung ist nicht beweisbar gleich: Die Markierungsdreiecke liegen in derselben `model.x`, und `NearestHeight` nimmt bei Gleichstand das höhere Dreieck.
+- **Änderungen, alle mit bitgleichem Ergebnis:**
+  - `OmsiObjectSurface` (`OmsiTerrainShaping.cs`): ein Zellenraster für `LowestAt` (Dreiecke je Zelle in der Originalreihenfolge). `NearestHeight` überspringt Dreiecke und 16er- und 256er-Blöcke, deren Box weiter weg liegt als der beste Abstand plus Toleranz. Die Reihenfolge bleibt; es fallen nur nachweislich wirkungslose Dreiecke weg. Bei NaN, ∞ oder sehr großen Listen rechnet das Verfahren voll.
+  - `OmsiShapedJunction.Locate` mit `rimWithin`: Der Rand wird nicht dort gesucht, wo die Form ohnehin verwirft.
+  - `OmsiObjectOutlineCatalog` merkt sich die zuletzt geparste `.x` und vergleicht nur den Inhalt; bytegleiche Kopien unter anderem Pfad treffen den Zwischenspeicher ebenfalls. Sie wird damit einmal statt zweimal geparst.
+  - `ReshapeTerrainAround` erzeugt die Verbindungspunkte je Kachel einmal.
+- **Belege:** Golden-Vergleich mit 378.374 Abfragen, bitgleich unter .NET und Mono. Die Terrain-Dateien im Player sind nach Klickfolge, Neubau sowie Anheben und Verschieben bytegleich, die 3D-Screenshots byteidentisch. Neue Tests in `OmsiRoadTests` vergleichen mit der vollen Rechnung, prüfen den Rückfall, `rimWithin` und dass Neubau gleich der vollen Anpassung ist. Zusätzlicher Test für das Toleranzband (Konstante `EdgeTolerance`): Eine höhere Kante knapp innerhalb 1e-6 gewinnt auch nach übersprungenen Blöcken, knapp außerhalb nicht; die Gegenprobe ohne Toleranz in der Sprunggrenze schlägt fehl. Die Tests prüfen ausdrücklich den Raster- bzw. Rückfallweg (`HasGrid`). Unity EditMode **2038/2038** grün.
+- **Messung im Player**, Grundorf, 60-m-Stück (vorher → nachher, Millisekunden; Gelände in Klammern):
+
+  | Vorgang | Vorher | Nachher |
+  |---|---|---|
+  | Punkt setzen | 485 (286) | 343 (130) |
+  | Punkt ziehen | 398 (262) | 272 (99) |
+  | Auto Both | 588 (340) | 393 (130) |
+  | Auto Teeth | 539 (317) | 329 (132) |
+
+- **Ziel:** Das Ziel unter 300 ms aus E8 ist nur teilweise erreicht (zwei von vier Vorgängen liegen darunter, Auto Both und Auto Teeth nicht).
+- **Offene Restposten:** `OmsiRoadPieceEditing.PlanMarkings` 78 bis 160 ms; `RebuildRoadPiece` 55 bis 208 ms (215-KB-`model.x` und Texturen in den neuen Ordner; `OmsiGeneratedObjectStore.Write` prüft jede Nummer mit `Directory.Exists`; Fahrplanzuordnung). Das `.x`-Parsen braucht unter Mono etwa 35 ms; ein schnellerer Parser wäre bei der Rundung riskant und ist nicht umgesetzt.
 
 ## ADR 107: Gelände unter Straßen für openOMSI – anpassen statt ausschneiden
 
