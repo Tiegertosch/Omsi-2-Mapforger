@@ -114,7 +114,8 @@ namespace OmsiMapEditor.OMSI
         /// deletes every piece between, adding the changes to <paramref name="steps"/>. Nothing changes while objects ride
         /// on the part or timetables or chrono changes name it; those references are returned, otherwise null.
         /// </summary>
-        private IReadOnlyList<OmsiReference> CutOut(OmsiMapSummary summary, OmsiSplineChain chain, double from, double to, List<object> steps)
+        /// <param name="rowsMoved">True when the caller already took the rows off the part (road pieces, M1.8b): rows left on the road do not block.</param>
+        private IReadOnlyList<OmsiReference> CutOut(OmsiMapSummary summary, OmsiSplineChain chain, double from, double to, List<object> steps, bool rowsMoved = false)
         {
             var affected = chain.Segments.FindAll(segment => segment.End > from && segment.Start < to);
             var references = BuildReferenceIndex();
@@ -122,7 +123,7 @@ namespace OmsiMapEditor.OMSI
             foreach (var segment in affected)
             {
                 foreach (var reference in references.To(segment.Spline.Id))
-                    if (reference.Kind != SplineNeighbourReference)
+                    if (reference.Kind != SplineNeighbourReference && !(rowsMoved && IsRowReference(reference.Kind)))
                         blockers.Add(reference);
                 if (segment.Spline.AlignsTerrain && !ShapesTerrain(segment.Spline))
                     throw new InvalidOperationException("Roads of the original map with terrain alignment cannot be cut yet: their terrain would change.");
@@ -143,7 +144,7 @@ namespace OmsiMapEditor.OMSI
                 if (local <= OmsiRoadPlanner.MinimumLength || local >= segment.Spline.LengthMeters - OmsiRoadPlanner.MinimumLength)
                     continue;
                 var current = Find(summary, segment.Spline.Id, out var tile);
-                var split = SplitSpline(summary, tile, current, local);
+                var split = SplitSpline(summary, tile, current, local, null, rowsMoved);
                 if (!split.Succeeded)
                     return split.Blockers;
                 steps.Add(split.Change);
@@ -161,7 +162,7 @@ namespace OmsiMapEditor.OMSI
                 var along = chain.Project(world.X, world.Y);
                 if (along <= from || along >= to)
                     continue;
-                var deleted = DeleteSpline(summary, tile, current);
+                var deleted = DeleteSpline(summary, tile, current, null, rowsMoved);
                 if (!deleted.Succeeded)
                     return deleted.Blockers;
                 steps.Add(deleted.Change);

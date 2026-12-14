@@ -209,7 +209,10 @@ namespace OmsiMapEditor.UI
             ClearLaneTarget();
             var item = selection.Count == 1 ? selection[0] : null;
             if (item?.Tile == null || !TargetLaneJunction(item.Tile, item.Record))
-                SetStatusT("lanes.status.start");
+            {
+                if (!SayPieceLocked(item?.Record, "lanes"))
+                    SetStatusT("lanes.status.start");
+            }
             else
                 // The window is laid out in a later frame; then the junction is moved out from under it if it is.
                 KeepLaneJunctionClearWhenLaidOut();
@@ -485,7 +488,7 @@ namespace OmsiMapEditor.UI
             }
             laneSource = -1;
             UpdateLanePreview();
-            if (laneJunction == null)
+            if (laneJunction == null && !(RoadPieceAt(point, out var pieceHere) && SayPieceLocked(pieceHere, "lanes")))
                 SetStatusT("lanes.status.only_made");
         }
 
@@ -543,7 +546,7 @@ namespace OmsiMapEditor.UI
             try
             {
                 assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, made.Name,
-                    WithSignalReport(OmsiJunctionGenerator.Junction(turn.Arms, plain, "Mapforge " + made.Name, made.Markings, made.Areas, made.Arrows, connections, made.Signals)));
+                    WithSignalReport(OmsiJunctionGenerator.Junction(turn.Arms, plain, "Mapforge " + made.Name, made.Markings, made.Areas, made.Arrows, connections, made.Signals, made.Points, made.UnreadPointEntries)));
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException)
             {

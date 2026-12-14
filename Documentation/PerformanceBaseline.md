@@ -243,6 +243,23 @@ Danach acht statt vier Arbeiter, die Umrisse in Ordnerreihenfolge: warm kein Unt
 
 Weiter offen: `ShowMap` blockiert beim Öffnen von Spandau einmal ~425 ms (Ansichten, Projektbrowser, Umriss-Vorbereitung), die Zusammenfassung erzeugt beim Lesen ein Bild von ~460 ms Garbage Collection.
 
+## Markierungen am Straßenstück: Geländeanpassung (14. Dezember 2026)
+
+Gemessen im Player (Release-Build, Mono, Grundorf, Testprojekt im Scratchpad, 60-m-Stück mit Kreuzung #8988, Zweig `feature/junction-builder`, Stand `c4fbfc0` plus Änderungen aus ADR 106). Zeiten in Millisekunden aus dem Player-Log; die Geländeanpassung steht in Klammern.
+
+| Vorgang | Vorher | Nachher |
+|---|---|---|
+| Punkt setzen | 485 (286) | 343 (130) |
+| Punkt ziehen | 398 (262) | 272 (99) |
+| Auto Both | 588 (340) | 393 (130) |
+| Auto Teeth | 539 (317) | 329 (132) |
+
+Ziel aus E8 war unter 300 ms je Vorgang; erreicht bei Punkt setzen und Punkt ziehen, nicht bei den beiden Auto-Vorgängen. Die Ergebnisse sind bitgleich zu vorher (Golden-Vergleich, Terrain-Dateien im Player nach Klickfolge und Neubau, 3D-Screenshots).
+
+Restposten je Vorgang: `OmsiRoadPieceEditing.PlanMarkings` 78 bis 160 ms; `RebuildRoadPiece` 55 bis 208 ms (215-KB-`model.x` und Texturen in den neuen Ordner; `OmsiGeneratedObjectStore.Write` prüft jede Nummer mit `Directory.Exists`; Fahrplanzuordnung). Das `.x`-Parsen braucht unter Mono etwa 35 ms; ein schnellerer Parser wäre bei der Rundung riskant und ist nicht umgesetzt.
+
+Grenzen: ein Rechner, eine Karte, ein Stück. Vorher und nachher mit demselben Testablauf gemessen.
+
 ## Verbleibende Engpässe
 
 1. ~~`UpdatePlacements` baut nach jeder Bearbeitung alle Platzierungen neu~~ – seit Stufe 5 nur die geänderten Kacheln (Bild danach ~8 ms). Das Auffrischen selbst kostet auf Spandau weiter ~85 ms (Kachelliste, Umrisse, Geländelöcher, Auswahl).

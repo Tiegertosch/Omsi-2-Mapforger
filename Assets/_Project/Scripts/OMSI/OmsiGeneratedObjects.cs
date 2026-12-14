@@ -153,6 +153,13 @@ namespace OmsiMapEditor.OMSI
         /// <summary>Texture files to copy next to the object, as paths relative to the installation.</summary>
         public List<string> Textures { get; } = new List<string>();
 
+        /// <summary>
+        /// The file name a texture of <see cref="Textures"/> gets in the object's folder when it differs from its own, because another
+        /// texture of the same name comes from another folder (such as <c>road_2.bmp</c>); the model's materials name it so. Its
+        /// companion .dds, .cfg and .surf files take the same name.
+        /// </summary>
+        public Dictionary<string, string> TextureNames { get; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
         /// <summary>Files the editor makes for the object, such as the plain textures of road markings, by their path in its folder.</summary>
         public Dictionary<string, byte[]> Files { get; } = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
 
@@ -226,17 +233,28 @@ namespace OmsiMapEditor.OMSI
         /// <param name="areas">Marked areas to build in, such as restricted areas; null or empty for none.</param>
         /// <param name="arrows">Direction arrows to build in; null or empty for none.</param>
         /// <param name="connections">The ways through to build as lanes (ADR 048); null for every way through.</param>
+        /// <param name="points">Free marking points the markings may name as anchors; null or empty for none.</param>
+        /// <param name="unreadPointEntries">Entries of a points line read before that could not be read, written again word for word; null for none.</param>
         public static OmsiGeneratedObject Junction(IEnumerable<OmsiJunctionArm> arms, string roadTexture, string friendlyName,
             IList<OmsiMarkingLine> markings = null, IList<OmsiMarkingArea> areas = null, IList<OmsiMarkingArrow> arrows = null,
-            ICollection<string> connections = null, OmsiJunctionSignals signals = null)
+            ICollection<string> connections = null, OmsiJunctionSignals signals = null, IList<OmsiMarkingPoint> points = null,
+            IList<string> unreadPointEntries = null)
         {
             var layout = OmsiJunctionLayout.Build(arms, roadTexture, connections);
             var meshes = new List<OmsiGeneratedMesh>(layout.Meshes);
-            markings = markings ?? new List<OmsiMarkingLine>();
-            areas = areas ?? new List<OmsiMarkingArea>();
-            arrows = arrows ?? new List<OmsiMarkingArrow>();
-            if (markings.Count > 0 || areas.Count > 0 || arrows.Count > 0)
-                OmsiJunctionMarkings.AddMeshes(OmsiJunctionMarkings.Anchors(layout), markings, meshes, areas, arrows);
+            var marks = new OmsiMarkingSet();
+            if (markings != null)
+                marks.Lines.AddRange(markings);
+            if (areas != null)
+                marks.Areas.AddRange(areas);
+            if (arrows != null)
+                marks.Arrows.AddRange(arrows);
+            if (points != null)
+                marks.Points.AddRange(points);
+            if (unreadPointEntries != null)
+                marks.UnreadPointEntries.AddRange(unreadPointEntries);
+            if (marks.Lines.Count > 0 || marks.Areas.Count > 0 || marks.Arrows.Count > 0)
+                OmsiJunctionMarkings.AddMeshes(new OmsiJunctionMarkingFrame(layout), marks, meshes);
             var generated = new OmsiGeneratedObject { Model = OmsiXWriter.Write(meshes) };
             generated.Textures.AddRange(layout.Textures.Values);
             foreach (var mesh in meshes)
@@ -244,6 +262,8 @@ namespace OmsiMapEditor.OMSI
                     generated.Files["texture\\" + OmsiJunctionMarkings.WhiteTexture] = OmsiJunctionMarkings.PlainBitmap(240, 240, 235);
                 else if (string.Equals(mesh.Texture, OmsiJunctionMarkings.YellowTexture, StringComparison.OrdinalIgnoreCase))
                     generated.Files["texture\\" + OmsiJunctionMarkings.YellowTexture] = OmsiJunctionMarkings.PlainBitmap(245, 190, 30);
+                else if (string.Equals(mesh.Texture, OmsiJunctionMarkings.RedTexture, StringComparison.OrdinalIgnoreCase))
+                    generated.Files["texture\\" + OmsiJunctionMarkings.RedTexture] = OmsiJunctionMarkings.MarkingBitmap(OmsiJunctionMarkings.RedTexture);
 
             var sco = new StringBuilder();
             sco.Append("Made by OMSI MapWorks: a junction of ").Append(layout.Arms.Count).Append(" arms.\r\n");
@@ -259,12 +279,9 @@ namespace OmsiMapEditor.OMSI
                     sco.Append(" mirrored");
             }
             sco.Append("\r\n");
-            if (markings.Count > 0)
-                sco.Append(OmsiJunctionMarkings.Write(markings)).Append("\r\n");
-            if (areas.Count > 0)
-                sco.Append(OmsiJunctionMarkings.WriteAreas(areas)).Append("\r\n");
-            if (arrows.Count > 0)
-                sco.Append(OmsiJunctionMarkings.WriteArrows(arrows)).Append("\r\n");
+            // Lines, areas, arrows and free points, each only with something to keep.
+            foreach (var line in marks.WriteLines(OmsiMarkingPrefixes.Junction))
+                sco.Append(line).Append("\r\n");
             if (connections != null)
                 sco.Append(OmsiLaneConnections.Write(connections)).Append("\r\n");
             // The traffic light program goes with the junction (ADR 085); its bindings are written once the paths are there.
@@ -360,10 +377,13 @@ namespace OmsiMapEditor.OMSI
             foreach (var texture in generated.Textures)
             {
                 // OMSI prefers a .dds of the same name; a .cfg sets wetness and puddles, a .surf the kind of surface.
-                foreach (var source in new[] { texture, Path.ChangeExtension(texture, ".dds"), texture + ".cfg", texture + ".surf" })
+                var target = generated.TextureNames.TryGetValue(texture, out var own) ? own : Path.GetFileName(texture);
+                var sources = new[] { texture, Path.ChangeExtension(texture, ".dds"), texture + ".cfg", texture + ".surf" };
+                var targets = new[] { target, Path.ChangeExtension(target, ".dds"), target + ".cfg", target + ".surf" };
+                for (var index = 0; index < sources.Length; index++)
                 {
-                    var from = OmsiRelativePath.Resolve(installationRoot, source);
-                    var to = Path.Combine(folder, "texture", Path.GetFileName(from));
+                    var from = OmsiRelativePath.Resolve(installationRoot, sources[index]);
+                    var to = Path.Combine(folder, "texture", Path.GetFileName(targets[index]));
                     if (File.Exists(from) && !File.Exists(to))
                         File.Copy(from, to);
                 }
@@ -373,6 +393,22 @@ namespace OmsiMapEditor.OMSI
             var scoName = folderName + ".sco";
             File.WriteAllBytes(Path.Combine(folder, scoName), OmsiTextFile.Encode(generated.Sco, OmsiTextEncoding.Windows1252));
             return Folder + "\\" + project + "\\" + folderName + "\\" + scoName;
+        }
+
+        /// <summary>
+        /// Removes the folder of an object <see cref="Write"/> just made (each write makes a new folder), when what it was made for failed.
+        /// Only folders under <see cref="Folder"/> are removed.
+        /// </summary>
+        public static void Remove(string installationRoot, string assetPath)
+        {
+            if (string.IsNullOrWhiteSpace(installationRoot) || string.IsNullOrWhiteSpace(assetPath))
+                return;
+            var store = Path.GetFullPath(Path.Combine(installationRoot, Folder)) + Path.DirectorySeparatorChar;
+            var folder = Path.GetDirectoryName(Path.GetFullPath(OmsiRelativePath.Resolve(installationRoot, assetPath)));
+            if (folder == null || !folder.StartsWith(store, StringComparison.OrdinalIgnoreCase) || folder.Length <= store.Length)
+                throw new ArgumentException("Only objects made by the editor are removed: " + assetPath, nameof(assetPath));
+            if (Directory.Exists(folder))
+                Directory.Delete(folder, true);
         }
 
         /// <summary>A file and folder name from free text: letters, digits, spaces, '-' and '_' only.</summary>

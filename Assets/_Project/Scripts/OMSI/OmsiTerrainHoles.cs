@@ -196,9 +196,14 @@ namespace OmsiMapEditor.OMSI
         /// get no mask.
         /// </summary>
         /// <param name="availableTiles">Tiles that have terrain to cut, by <see cref="TileKey"/>.</param>
+        /// <param name="groundFittedBelow">
+        /// True for splines whose terrain the editor fitted below their surface (ADR 107), such as roads built here with terrain alignment: they
+        /// cut no alignment hole, as openOMSI draws the fitted ground under them uncut, and a hole would show the sky beside them where the ground
+        /// lies lower than the kerb. Null cuts every alignment hole.
+        /// </param>
         public Dictionary<long, OmsiTerrainHoleMask> Build(IEnumerable<OmsiHolePlacement> placements,
             IEnumerable<KeyValuePair<long, OmsiSplineRecord>> splines, OmsiSplineProfileCatalog profiles, ISet<long> availableTiles,
-            double tileSize)
+            double tileSize, Func<OmsiSplineRecord, bool> groundFittedBelow = null)
         {
             var masks = new Dictionary<long, OmsiTerrainHoleMask>();
             foreach (var placement in placements)
@@ -234,7 +239,7 @@ namespace OmsiMapEditor.OMSI
             foreach (var pair in splines)
             {
                 var profile = profiles.Get(pair.Value.AssetPath);
-                if (profile != null && profile.TerrainHoles.Count == 0 && pair.Value.AlignsTerrain)
+                if (profile != null && profile.TerrainHoles.Count == 0 && pair.Value.AlignsTerrain && !(groundFittedBelow?.Invoke(pair.Value) ?? false))
                     AddSplineTriangles(masks, pair.Key, OmsiSplineSurface.BuildAlignmentHole(pair.Value, profile, AlignmentOverlapMeters), availableTiles,
                         tileSize);
             }

@@ -837,7 +837,12 @@ namespace OmsiMapEditor.OMSI
             else if (change.Kind == OmsiObjectChangeKind.Deletion)
                 AddToSummary(summary, change);
             else if (change.Kind == OmsiObjectChangeKind.Replacement)
+            {
                 change.Record.AssetPath = change.AssetBefore;
+                // A road piece made again also renumbers the rules of its paths (ADR 106, M1 step 7).
+                if (change.RulesBefore != null)
+                    SetRules(change.Record, change.RulesBefore);
+            }
             else if (change.Kind == OmsiObjectChangeKind.Rules)
             {
                 // In a chrono variant the base map's record stays and a copy with the other rules takes its place.
@@ -868,7 +873,11 @@ namespace OmsiMapEditor.OMSI
             else if (change.Kind == OmsiObjectChangeKind.Deletion)
                 RemoveFromSummary(summary, change);
             else if (change.Kind == OmsiObjectChangeKind.Replacement)
+            {
                 change.Record.AssetPath = change.AssetAfter;
+                if (change.RulesAfter != null)
+                    SetRules(change.Record, change.RulesAfter);
+            }
             else if (change.Kind == OmsiObjectChangeKind.Rules)
             {
                 if (change.ElementAfter != null)

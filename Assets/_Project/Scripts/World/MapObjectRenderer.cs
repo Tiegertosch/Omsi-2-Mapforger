@@ -754,6 +754,24 @@ namespace OmsiMapEditor.World
             mesh.RecalculateBounds();
             owned.Add(mesh);
             kind.Mesh = mesh;
+            if (OmsiGeneratedJunction.IsMadeHere(kind.AssetPath))
+            {
+                // Road pieces and junctions made here join unlit splines, so they are drawn without sun shading; a material
+                // property rather than a keyword keeps the shader variant the player build keeps.
+                SetFlat(kind.Materials);
+                SetFlat(kind.BlendedMaterials);
+            }
+        }
+
+        private static void SetFlat(Material[] materials)
+        {
+            if (materials == null)
+                return;
+            foreach (var material in materials)
+            {
+                if (material != null)
+                    material.SetFloat("_SunShading", 0f);
+            }
         }
 
         /// <summary>With [matl_transmap] the opacity comes from that texture's alpha.</summary>
