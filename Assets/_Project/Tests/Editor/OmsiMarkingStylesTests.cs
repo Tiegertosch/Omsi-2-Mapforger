@@ -563,7 +563,7 @@ namespace OmsiMapEditor.Tests
         [Test]
         public void TheRedTextureIsAPlainBitmapOfEightPixels()
         {
-            var bytes = OmsiJunctionMarkings.MarkingBitmap(OmsiJunctionMarkings.RedTexture);
+            var bytes = OmsiJunctionMarkings.PlainMarkingBitmap(OmsiJunctionMarkings.RedTexture);
 
             Assert.AreEqual(54 + 8 * 8 * 3, bytes.Length);
             Assert.AreEqual((byte)'B', bytes[0]);
@@ -584,8 +584,8 @@ namespace OmsiMapEditor.Tests
             Assert.IsTrue(OmsiImageReader.TryDecode(bytes, out var image));
             Assert.AreEqual(8, image.Width);
             // The white and yellow pictures are as they were.
-            CollectionAssert.AreEqual(OmsiJunctionMarkings.PlainBitmap(240, 240, 235), OmsiJunctionMarkings.MarkingBitmap(OmsiJunctionMarkings.WhiteTexture));
-            CollectionAssert.AreEqual(OmsiJunctionMarkings.PlainBitmap(245, 190, 30), OmsiJunctionMarkings.MarkingBitmap(OmsiJunctionMarkings.YellowTexture));
+            CollectionAssert.AreEqual(OmsiJunctionMarkings.PlainBitmap(240, 240, 235), OmsiJunctionMarkings.PlainMarkingBitmap(OmsiJunctionMarkings.WhiteTexture));
+            CollectionAssert.AreEqual(OmsiJunctionMarkings.PlainBitmap(245, 190, 30), OmsiJunctionMarkings.PlainMarkingBitmap(OmsiJunctionMarkings.YellowTexture));
         }
 
         [Test]
@@ -603,7 +603,10 @@ namespace OmsiMapEditor.Tests
             StringAssert.Contains("MapWorks marking areas: red -30 2.0.0,2.0.2,2.1.2,2.1.0", made.Sco);
             StringAssert.Contains(OmsiJunctionMarkings.RedTexture, made.Model);
             Assert.IsTrue(made.Files.ContainsKey(@"texture\" + OmsiJunctionMarkings.RedTexture));
-            CollectionAssert.AreEqual(OmsiJunctionMarkings.MarkingBitmap(OmsiJunctionMarkings.RedTexture), made.Files[@"texture\" + OmsiJunctionMarkings.RedTexture]);
+            // The red texture is worn after the junction's seed (OmsiMarkingWear); it was the plain picture (PlainMarkingBitmap) before.
+            var seed = OmsiMarkingWear.ReadLine(made.Sco);
+            Assert.IsTrue(seed.HasValue);
+            CollectionAssert.AreEqual(OmsiJunctionMarkings.MarkingBitmap(OmsiJunctionMarkings.RedTexture, seed.Value), made.Files[@"texture\" + OmsiJunctionMarkings.RedTexture]);
 
             var assetPath = OmsiGeneratedObjectStore.Write(installation, "Test", "Styles", made);
             Assert.IsTrue(File.Exists(Path.Combine(installation, Path.GetDirectoryName(assetPath), "texture", OmsiJunctionMarkings.RedTexture)));
@@ -759,7 +762,9 @@ namespace OmsiMapEditor.Tests
             var red = model.Meshes.Single(mesh => mesh.Texture == OmsiJunctionMarkings.RedTexture);
             Assert.AreSame(red, model.Meshes.Last(), "red after the white markings");
             Assert.IsTrue(model.Generated.Files.ContainsKey("texture\\" + OmsiJunctionMarkings.RedTexture));
-            CollectionAssert.AreEqual(OmsiJunctionMarkings.MarkingBitmap(OmsiJunctionMarkings.RedTexture), model.Generated.Files["texture\\" + OmsiJunctionMarkings.RedTexture]);
+            // Worn after the piece's seed (OmsiMarkingWear.SeedOf); it was the plain picture (PlainMarkingBitmap) before.
+            CollectionAssert.AreEqual(OmsiJunctionMarkings.MarkingBitmap(OmsiJunctionMarkings.RedTexture, OmsiMarkingWear.SeedOf(definition)),
+                model.Generated.Files["texture\\" + OmsiJunctionMarkings.RedTexture]);
             StringAssert.Contains(OmsiJunctionMarkings.RedTexture, model.Generated.Model);
             AssertOnTheSurface(frame, red, OmsiJunctionMarkings.SolidLift);
             // The area as the frame outlines it, filled once: 5 m by 8 m along the bend, near enough.

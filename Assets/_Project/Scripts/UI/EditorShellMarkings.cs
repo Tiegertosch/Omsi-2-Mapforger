@@ -1387,7 +1387,7 @@ namespace OmsiMapEditor.UI
             string assetPath;
             try
             {
-                assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, made.Name, WithSignalReport(OmsiJunctionGenerator.Junction(turn.Arms, plain, "Mapforge " + made.Name, set.Lines, set.Areas, set.Arrows, made.Connections, made.Signals, set.Points, set.UnreadPointEntries)));
+                assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, made.Name, WithSignalReport(OmsiJunctionGenerator.Junction(turn.Arms, plain, "Mapforge " + made.Name, set.Lines, set.Areas, set.Arrows, made.Connections, made.Signals, set.Points, set.UnreadPointEntries, made.Wear)));
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException)
             {

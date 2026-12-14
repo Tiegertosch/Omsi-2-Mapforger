@@ -260,6 +260,12 @@ Restposten je Vorgang: `OmsiRoadPieceEditing.PlanMarkings` 78 bis 160 ms; `Rebui
 
 Grenzen: ein Rechner, eine Karte, ein Stück. Vorher und nachher mit demselben Testablauf gemessen.
 
+## Abgenutzte Markierungen: Texturerzeugung (14. Dezember 2026)
+
+Gemessen mit .NET (Angabe aus dem Testlauf), nicht im Player. Eine neue Textur (128 × 128 px, je Startwert und Farbe) kostet etwa 14 ms. Die Muster eines Startwerts werden einmal gerechnet und für alle Farben desselben Objekts weiterverwendet. Die letzten 12 fertigen Texturen liegen im Cache (`OmsiMarkingWear.Bitmap`); ein Neubau mit demselben Startwert holt sie ohne Rechnung. Eine Textur ist 49.206 Byte groß; jede Markierungsänderung baut in einen neuen Ordner mit bis zu drei davon (ADR 108).
+
+Offen: Messung im Player-Log bei einer Markierungsänderung am Straßenstück, um den Anteil am Vorgang zu bestimmen.
+
 ## Verbleibende Engpässe
 
 1. ~~`UpdatePlacements` baut nach jeder Bearbeitung alle Platzierungen neu~~ – seit Stufe 5 nur die geänderten Kacheln (Bild danach ~8 ms). Das Auffrischen selbst kostet auf Spandau weiter ~85 ms (Kachelliste, Umrisse, Geländelöcher, Auswahl).

@@ -61,6 +61,7 @@ Paint the ground textures of a map with the terrain brush: choose one of the map
 - **Signal routes stay consistent:** Deleting a track piece or signal a route uses is refused with the route's number. Deleting, retyping or moving an element into another tile updates the tile and path numbers of the routes in the same undo step; moving within a tile leaves `signalroutes.cfg` alone. The map check has a "Signal routes" topic.
 - **Switches and rail paths:** Selecting a switch shows its branches on the map (in 2D and 3D) with their positions, and a route marks the switches it passes; the map check has a "Rail paths" section for switches and open track ends. (Owner-tested.)
 - **Simpler Help menu:** It offers Check for updates, Report a bug and the wiki.
+- **Worn road markings:** The markings MapWorks makes at junctions and road pieces (lines, areas, arrows, sharks' teeth, cycle crossings, red areas) get a worn texture: patches and fine grain towards asphalt grey, with their edges kept straight. Road-type profile lines stay plain.
 
 ## Current limitations
 

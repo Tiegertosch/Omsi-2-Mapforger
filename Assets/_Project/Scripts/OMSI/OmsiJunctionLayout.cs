@@ -1324,7 +1324,7 @@ namespace OmsiMapEditor.OMSI
         {
             const double barWidth = 0.5;
             const double barGap = 0.5;
-            var mesh = new OmsiGeneratedMesh { Texture = OmsiJunctionMarkings.WhiteTexture };
+            var mesh = new OmsiGeneratedMesh { Texture = OmsiJunctionMarkings.WhiteTexture, IsMarking = true };
             var height = section.RoadHeight + OmsiJunctionMarkings.Lift;
             var span = section.RoadLeft + section.RoadRight;
             var count = (int)Math.Floor((span + barGap) / (barWidth + barGap));
@@ -1374,7 +1374,7 @@ namespace OmsiMapEditor.OMSI
             const double broadWidth = 0.25;
             const double broadStroke = 3.0;
             const double broadGap = 1.5;
-            var mesh = new OmsiGeneratedMesh { Texture = OmsiJunctionMarkings.WhiteTexture };
+            var mesh = new OmsiGeneratedMesh { Texture = OmsiJunctionMarkings.WhiteTexture, IsMarking = true };
             var height = section.RoadHeight + OmsiJunctionMarkings.Lift;
             // Beside the turn lane, so the line lies on the carriageway the lane leaves.
             var line = plan.OnLeft ? section.MedianLeft : section.MedianRight;

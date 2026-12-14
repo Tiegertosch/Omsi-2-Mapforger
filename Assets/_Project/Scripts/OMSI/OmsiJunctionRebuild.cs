@@ -52,6 +52,12 @@ namespace OmsiMapEditor.OMSI
         /// <summary>Its traffic light program (ADR 085), or null without one.</summary>
         public OmsiJunctionSignals Signals { get; private set; }
 
+        /// <summary>
+        /// The seed its markings wear after (<see cref="OmsiMarkingWear"/>), to make it again with; null for a junction made before
+        /// markings wore, which then gets one from its name and arms.
+        /// </summary>
+        public uint? Wear { get; private set; }
+
         /// <summary>A copy of its lines, areas, arrows and points as one set, to change and make the junction again with.</summary>
         public OmsiMarkingSet MarkingSet()
         {
@@ -116,6 +122,7 @@ namespace OmsiMapEditor.OMSI
             junction.UnreadPointEntries.AddRange(markings.UnreadPointEntries);
             junction.Connections = OmsiLaneConnections.Read(text);
             junction.Signals = OmsiJunctionSignals.Read(bytes);
+            junction.Wear = OmsiMarkingWear.ReadLine(text);
             foreach (var pair in OmsiTurnLane.Read(text))
                 if (pair.Key >= 0 && pair.Key < junction.Arms.Count)
                     junction.Arms[pair.Key].TurnLane = pair.Value;

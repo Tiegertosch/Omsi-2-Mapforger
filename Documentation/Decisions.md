@@ -3216,6 +3216,8 @@ Ergänzt ADR 044 (Fahrbahnmarkierungen an erzeugten Kreuzungen) und ADR 045 (Mar
 - **Ziel:** Das Ziel unter 300 ms aus E8 ist nur teilweise erreicht (zwei von vier Vorgängen liegen darunter, Auto Both und Auto Teeth nicht).
 - **Offene Restposten:** `OmsiRoadPieceEditing.PlanMarkings` 78 bis 160 ms; `RebuildRoadPiece` 55 bis 208 ms (215-KB-`model.x` und Texturen in den neuen Ordner; `OmsiGeneratedObjectStore.Write` prüft jede Nummer mit `Directory.Exists`; Fahrplanzuordnung). Das `.x`-Parsen braucht unter Mono etwa 35 ms; ein schnellerer Parser wäre bei der Rundung riskant und ist nicht umgesetzt.
 
+**Nachtrag „Abgenutzte Markierungen“ (14. Dezember 2026, Zweig `feature/marking-wear`, nicht committet):** Die Texturen der erzeugten Markierungen an Sternkreuzungen und Straßenstücken sind nicht mehr einfarbig, sondern zeigen Flecken Richtung Asphaltgrau und feine Körnung; die Profillinien bleiben einfarbig. Regeln, Format der `.sco`-Zeile `MapWorks marking wear:` und Grenzen stehen in ADR 108.
+
 ## ADR 107: Gelände unter Straßen für openOMSI – anpassen statt ausschneiden
 
 **Datum:** 29. November 2026 · **Status:** Angenommen vom Projektinhaber (29. November 2026), auch die Abweichung von ADR 022/040. Nicht committet, Spieltest in openOMSI offen.
@@ -3254,3 +3256,50 @@ Grundorf und Berlin-Spandau: „Fit terrain to built roads again“ auf frischen
 - **Spalt in der Editoransicht:** An der Dammkante zeigte die 3D-Ansicht einen hellblauen Streifen (Himmelsfarbe) mit Stufen der Lochmaske. Ursache: Die Ausrichtung schnitt das Gelände wie bei Omsi.exe aus (Kontur 0,3 m innerhalb der Profilkante); da der Boden neben der Straße jetzt tiefer liegt als der Gehweg, sieht man schräg unter der Kante hindurch bis in dieses Loch. Die Lochkontur selbst reichte nicht über die Kante hinaus. Entscheidung: Straßen, deren Gelände der Editor anpasst (`OmsiMapSession.ShapesTerrain`), schneiden in der Editoransicht kein Ausrichtungsloch mehr (`OmsiTerrainHoleCatalog.Build(..., groundFittedBelow)`, `MapGroundRenderer.GroundFittedBelow`). Das Gelände liegt dort nach dieser ADR überall mindestens 15 cm unter der Oberfläche, wie openOMSI es ungeschnitten zeichnet. Originalstraßen mit Ausrichtung und Lochprofile (`[terrainholeprofile]`) schneiden weiter. Nur Ansicht, Kartendaten unverändert.
 
 **Nachtrag vom 29. November 2026 (schräge Bordsteine):** openOMSI (0.3.52, `terrain_fit_surface.rs`) baut aus dem Querschnitt eines Splines ein Höhenfeld in der Draufsicht. Eine senkrechte Bordsteinkante (zwei `[profilepnt]` mit gleichem x, etwa (−3,000|0,10)/(−3,000|0,25)) ist dort entartet; Ober- und Unterkante fallen zusammen, Dreiecke von Gehweghöhe ragen bis 13 cm über den Asphalt (Gras-Spitzen am Bordstein, Bremenhaven_Cuxland Kachel 0,0: 17.730 Proben). Der Straßentyp-Schreiber (`OmsiRoadTypeWriter`, ADR 101) neigt die Bordsteinstirn deshalb um `KerbBatterMeters` = 1,5 cm zum Gehweg hin: Fuß auf der Fahrbahnkante wie bisher, Oberkante 1,5 cm weiter außen, die erhöhte Ebene beginnt dort. Breiten, Pfade, `[heightprofile]` und Texturwiederholung bleiben gleich; nur die x-Werte der Gehweg-Innenkante ändern sich. 1,5 statt der vom Debugger erprobten 3 cm: openOMSI verbindet Streifen, deren Enden weniger als 1 cm auseinanderliegen; unter `OmsiSplineSurface.MinimumWidth` (2 cm) bleibt die Stirn für den Editor ein Bordstein (`OmsiProfileSections`, `OmsiCrossSectionLayers`, Straßenstücke, Kreuzungen, `OmsiMarkingFreeRange`, Geländeformung lesen ihn unverändert). Mit 3 cm wurde die Stirn zur ebenen Fläche, vier Tests zu Bordstein, Mittelstreifen und Ecken der Straßenstücke schlugen fehl. Probe in openOMSI mit dem neu geschriebenen `Road 1_1 12m.sli`: POKE in Kachel 0,0 17.730 → 0. Straßenstücke und Kreuzungen sind Objekte; openOMSI baut das Höhenfeld nur für Splines (`SplineTerrainProfile`), sie bleiben unverändert. Vorhandene Straßentypen ändern sich erst, wenn sie neu geschrieben werden. Das Straßentyp-Fenster speichert nur geänderte Typen des eigenen Projekts (`PrimaryBlock` verlangt `IsDirty`); dafür gibt es „Rewrite road types“ (ADR 101, Nachtrag vom 29. November 2026).
+
+## ADR 108: Abgenutzte Markierungen (Rauschen in den Markierungstexturen)
+
+**Datum:** 14. Dezember 2026 · **Status:** Umgesetzt im Zweig `feature/marking-wear` (Basis `9d7a4e8`), nicht committet, nicht gepusht. Prüfung in Unity und Player-Build bestanden; Handtest des Projektinhabers in openOMSI offen (Wiederholmodus der Textur, Aussehen, Übergang zu den Splines).
+
+**Anlass:** Der Projektinhaber wünschte am 5. Dezember 2026, dass erzeugte Markierungen nicht wie frisch gemalt aussehen. Die Markierungstexturen waren einfarbig; offen geblieben ist das als „Rauschen und Abnutzung in den Markierungstexturen“ (ADR 106, Nachtrag „Mündungsdetails, Schritt 1, E9“; Planungsnotiz `.omc/handoffs/junctions/M2-markings/DESIGN.md` §6).
+
+**Entscheidungen (14. Dezember 2026):**
+1. **Nur die Helligkeit wechselt, kein Alpha.** Die abgenutzten Stellen sind Teil der Textur, die Markierungsnetze laufen wie bisher ohne `[matl_alpha]`. Das vermeidet Flimmern und Sortierprobleme in openOMSI.
+2. **Ziel ist der Asphalt.** Die Farbe geht zu `AsphaltGrey` = (90, 90, 90), jeder Kanal gleich. `Strength` = 0,5 (vom Projektinhaber bestätigt): Flecken gehen höchstens halb in Richtung Asphalt. Die feine Körnung kommt mit `GrainStrength` = 0,14 dazu.
+3. **Kanten bleiben gerade.** Es gibt keine zusätzliche Geometrie, keine Randverwischung und keine Löcher in den Netzen. Nur die Textur trägt die Abnutzung.
+4. **Profillinien bleiben einfarbig.** Die Profillinien der Straßentypen aus dem Straßenbau (`MapWorks_marking_white.bmp` aus `OmsiRoadTypes`) bleiben einfarbig und bytegleich zu vorher, auch in Sternkreuzungen. Die Kennzeichnung der Markierungen läuft über `OmsiGeneratedMesh.IsMarking`; nur diese bekommen die abgenutzte Textur.
+5. **Namensgleichheit:** Haben Kreuzung und Straßenstück dieselbe Markierungstextur, heißt die Textur der Kreuzung `_2` (wie schon im Straßenstück).
+6. **Feste Startwerte je Objekt:** Jedes Objekt bekommt ein eigenes Muster aus einem festen Startwert. Ein Neubau mit demselben Startwert ergibt dieselben Bytes (Golden-Vergleich, Abschnitt „Prüfung“).
+7. **Welt-UVs:** Die Markierungsnetze bekommen Texturkoordinaten im Weltmaßstab: `u = x / 8 m`, `v = z / 8 m` im Objekt-Frame (`OmsiMarkingWear.MapUvs`). Vorher waren die UVs konstant. Die Positionen und Höhen bleiben unverändert, deshalb ändert die Geländeanpassung (ADR 107) nichts.
+
+**Verfahren (`OmsiMarkingWear`, `Editor.OMSI`, ohne Unity):**
+- **Muster:** Value-Noise aus fünf Oktaven mit 4, 8, 16, 32 und 64 Zellen je Textur. Das entspricht Flecken von 2 m (32 px) bis zu Punkten von 12,5 cm (2 px). Gewichte 1,0 / 0,55 / 0,3 / 0,16 / 0,08. Die Summe wird über die Quantile der Textur geschnitten: 30 % der Fläche (`PatchCoverage`) berühren die Abnutzung, 1,5 % (`FullyWorn`) sind voll abgenutzt; dazwischen weicher Übergang (Smoothstep). Die Textur wiederholt sich nahtlos, weil die Gitter umbrechen.
+- **Körnung:** ein Hash je Pixel, quadriert und mit `GrainStrength` gewichtet.
+- **Hashes:** eigene Integer-Funktionen (lowbias32 als Mischung, FNV-1a für Text), kein `System.Random`, kein `GetHashCode`. Das Ergebnis hängt nur am Startwert und ist auf jeder Laufzeit gleich.
+- **Cache:** die Muster des letzten Startwerts; die letzten 12 fertigen Texturen (Startwert und Farbe). Eine neue Textur kostet etwa 14 ms (.NET), ein Wiederholen aus dem Cache nichts.
+- **Textur:** 128 × 128 px, 24 Bit, ohne Alpha, eine Wiederholung je 8 m (6,25 cm je Pixel). Eine Datei hat 49.206 Byte. 128 statt 256 px ist eine Inhaberentscheidung: jede Markierungsänderung baut in einen neuen Ordner (Undo), und pro Ordner sind bis zu drei Texturen (je 49 KB) üblich, mit 256 px wären es vier mal so viel.
+
+**Format-Vertrag der `.sco` (Sternkreuzung):** Eine Zeile `MapWorks marking wear: <NoiseVersion> <seed>` (beide Zahlen ganz, ohne Vorzeichen, mit einem Leerzeichen getrennt, z. B. `MapWorks marking wear: 1 1234567`). Sie steht außerhalb der `[...]`-Blöcke wie `MapWorks markings:`; OMSI und openOMSI lesen sie als Kommentar. Schreiben: `OmsiMarkingWear.WriteLine`, Lesen: `TryReadLine` (`OmsiJunctionRebuild` für den Neubau).
+- `NoiseVersion` = 1. Die Version steigt nur, wenn derselbe Startwert andere Flecken ergäbe. Eine reine Änderung der Auflösung (wie 256 → 128 px) hebt sie nicht.
+- Eine Zeile mit fremder Version (größer als 0) behält ihren Startwert; die Kreuzung wird mit der aktuellen Version neu geschrieben.
+- Eine unlesbare Zeile (fehlende Zahl, Vorzeichen, Bruch, Version 0) ergibt keinen Startwert: die Kreuzung bekommt einen neuen Startwert aus Name und Armen.
+
+**Startwerte (Regeln):**
+- Sternkreuzung beim Straßenbau: `SeedAt(Kachel, Spline, Abstand)`.
+- Übergangsstück (Anschluss am Anfang oder Ende eines Splines): `SeedAt(Kachel, Spline, Ende 0 oder Länge)`.
+- Testkreuzung und alte Kreuzungen ohne Zeile: aus Name und Armen; danach in der Zeile gespeichert.
+- Neubau einer Kreuzung mit Zeile: der gespeicherte Wert.
+- Straßenstück: nur `SplineId`, Anfangs- und Endstation (`OmsiMarkingWear.SeedOf(OmsiRoadPieceDefinition)`). Das Stück bekommt keine neue Zeile in seiner Datei; das Format des Straßenstücks bleibt unverändert.
+- Je Textur: `SeedOf(Objekt-Startwert, Grundname der Textur)`, damit Weiß und Gelb nicht an denselben Stellen abgenutzt aussehen.
+
+**Prüfung:**
+- Unity EditMode **2055 von 2055** grün (neu u. a. `OmsiMarkingWearTests`: Determinismus, verschiedene Startwerte, Kachelbarkeit, Farbmittel, Schreiben und Lesen der Versionszeile, Startwert des Stücks nur aus Spline und Stationen, Profillinien bytegleich zu `main`, nur Markierungen mit Welt-UVs). Der zusätzliche Test baut eine Sternkreuzung wie in `main` 9d7a4e8 (ohne Abnutzungszeile, mit Straßenbau-Linien): Der Startwert aus Name und Armen wird mit Version 1 gespeichert, die Markierungen landen in `MapWorks_marking_white_2.bmp`, die Profillinien bleiben einfarbig, ein zweiter Neubau ist bytegleich. Die Vergleichs-Hashes des Tests sind unabhängig aus einem Build von 9d7a4e8 erzeugt.
+- Golden-Tests: Die `.x` der Kreuzungen und Straßenstücke sind bis vor `MeshTextureCoords` bytegleich zur alten SHA; die `.sco` ist ohne die neue Zeile gleich. Geändert sind nur die UVs und die neue Zeile.
+- Player-Build ohne Fehler; keine neuen Player-Assets und keine neuen Shader-Varianten.
+- Screenshots Grundorf (Straßenstück und Sternkreuzung, Draufsicht und 3D nah) ohne Befund.
+
+**Grenzen:**
+- Die Flecken sind reine Helligkeit zum Asphaltgrau hin, keine Verschleißkarte; Farben, die dem Asphalt nahekommen, wirken kaum abgenutzt.
+- Startwert und Version bestimmen das Muster; eine höhere `NoiseVersion` ändert das Muster beim Neubau aller Kreuzungen mit Zeile, der Startwert bleibt.
+- Die Wiederholung (8 m) ist nur geprüft in der Draufsicht und in 3D nah; der Übergang zwischen zwei benachbarten Markierungsnetzen an Splines ist im Handtest offen.
+- Die Erzeugungszeit ist mit .NET gemessen (etwa 14 ms je neue Textur); eine Messung im Player fehlt.

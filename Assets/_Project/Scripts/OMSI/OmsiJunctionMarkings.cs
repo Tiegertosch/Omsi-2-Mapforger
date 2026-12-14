@@ -1478,8 +1478,8 @@ namespace OmsiMapEditor.OMSI
                 all.AddRange(CrossingAnchorsIn(frame, anchors, list));
             OmsiGeneratedMesh white = null, yellow = null, red = null;
             OmsiGeneratedMesh MeshFor(bool isYellow) => isYellow
-                ? yellow = yellow ?? new OmsiGeneratedMesh { Texture = YellowTexture }
-                : white = white ?? new OmsiGeneratedMesh { Texture = WhiteTexture };
+                ? yellow = yellow ?? new OmsiGeneratedMesh { Texture = YellowTexture, IsMarking = true }
+                : white = white ?? new OmsiGeneratedMesh { Texture = WhiteTexture, IsMarking = true };
             foreach (var piece in PiecesIn(frame, all, list))
             {
                 if (piece.Hidden)
@@ -1522,7 +1522,7 @@ namespace OmsiMapEditor.OMSI
                     var info = OmsiMarkingFillInfo.Of(area.Fill);
                     // A red area has no stripes to turn: its bands run along its longest side, the fewest there are.
                     if (info.Solid)
-                        Solid(frame, red = red ?? new OmsiGeneratedMesh { Texture = info.Texture }, outline, StripeDegrees(all, area) - area.Angle);
+                        Solid(frame, red = red ?? new OmsiGeneratedMesh { Texture = info.Texture, IsMarking = true }, outline, StripeDegrees(all, area) - area.Angle);
                     else
                         Hatch(frame, MeshFor(info.Yellow), outline, StripeDegrees(all, area), info.Stroke, info.Gap);
                 }
@@ -2958,16 +2958,57 @@ namespace OmsiMapEditor.OMSI
         }
 
         /// <summary>
-        /// The plain picture (<see cref="PlainBitmap"/>) of a texture of the markings by its name: <see cref="YellowTexture"/> in
-        /// yellow, <see cref="RedTexture"/> in red (RGB 170, 60, 50) and any other in white.
+        /// The worn picture (<see cref="OmsiMarkingWear.Bitmap"/>) of a texture of the markings by its name, in its colour
+        /// (<see cref="PaintOf"/>), worn after the object's seed mixed with the name.
         /// </summary>
-        public static byte[] MarkingBitmap(string texture)
+        public static byte[] MarkingBitmap(string texture, uint objectSeed)
+        {
+            PaintOf(texture, out var red, out var green, out var blue);
+            return OmsiMarkingWear.Bitmap(red, green, blue, OmsiMarkingWear.SeedOf(objectSeed, texture));
+        }
+
+        /// <summary>
+        /// The plain picture (<see cref="PlainBitmap"/>) of a texture of the markings by its name, in its colour (<see cref="PaintOf"/>): what
+        /// a star junction writes for a profile's strip in a texture of that name, such as the road builder's lines, which do not wear.
+        /// </summary>
+        public static byte[] PlainMarkingBitmap(string texture)
+        {
+            PaintOf(texture, out var red, out var green, out var blue);
+            return PlainBitmap(red, green, blue);
+        }
+
+        /// <summary>
+        /// The colour of a texture of the markings by its name, the one place it is set: <see cref="YellowTexture"/> yellow (RGB 245, 190, 30),
+        /// <see cref="RedTexture"/> red (170, 60, 50) and any other white (240, 240, 235).
+        /// </summary>
+        private static void PaintOf(string texture, out byte red, out byte green, out byte blue)
         {
             if (string.Equals(texture, YellowTexture, StringComparison.OrdinalIgnoreCase))
-                return PlainBitmap(245, 190, 30);
-            if (string.Equals(texture, RedTexture, StringComparison.OrdinalIgnoreCase))
-                return PlainBitmap(170, 60, 50);
-            return PlainBitmap(240, 240, 235);
+            {
+                red = 245;
+                green = 190;
+                blue = 30;
+            }
+            else if (string.Equals(texture, RedTexture, StringComparison.OrdinalIgnoreCase))
+            {
+                red = 170;
+                green = 60;
+                blue = 50;
+            }
+            else
+            {
+                red = 240;
+                green = 240;
+                blue = 235;
+            }
+        }
+
+        /// <summary>True for the name of a texture of the markings: <see cref="WhiteTexture"/>, <see cref="YellowTexture"/> or <see cref="RedTexture"/>.</summary>
+        public static bool IsMarkingTexture(string texture)
+        {
+            return string.Equals(texture, WhiteTexture, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(texture, YellowTexture, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(texture, RedTexture, StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>
@@ -2977,8 +3018,28 @@ namespace OmsiMapEditor.OMSI
         public static byte[] PlainBitmap(byte red, byte green, byte blue)
         {
             const int size = 8;
-            const int rowBytes = size * 3;
-            const int pixelBytes = rowBytes * size;
+            var pixels = new byte[size * size * 3];
+            for (var pixel = 0; pixel < size * size; pixel++)
+            {
+                pixels[pixel * 3] = blue;
+                pixels[pixel * 3 + 1] = green;
+                pixels[pixel * 3 + 2] = red;
+            }
+            return Bitmap24(size, size, pixels);
+        }
+
+        /// <summary>
+        /// A 24-bit BMP of pixels in blue, green, red order, rows from the bottom; each row is padded to whole 4 bytes.
+        /// </summary>
+        internal static byte[] Bitmap24(int width, int height, byte[] pixels)
+        {
+            if (pixels == null)
+                throw new ArgumentNullException(nameof(pixels));
+            if (width < 1 || height < 1 || pixels.Length != width * height * 3)
+                throw new ArgumentException("The pixels do not fill a picture of " + width + " by " + height + ".", nameof(pixels));
+            var rowBytes = width * 3;
+            var padding = (4 - rowBytes % 4) % 4;
+            var pixelBytes = (rowBytes + padding) * height;
             using (var stream = new MemoryStream())
             using (var writer = new BinaryWriter(stream))
             {
@@ -2988,8 +3049,8 @@ namespace OmsiMapEditor.OMSI
                 writer.Write(0);
                 writer.Write(54);
                 writer.Write(40);
-                writer.Write(size);
-                writer.Write(size);
+                writer.Write(width);
+                writer.Write(height);
                 writer.Write((short)1);
                 writer.Write((short)24);
                 writer.Write(0);
@@ -2998,11 +3059,11 @@ namespace OmsiMapEditor.OMSI
                 writer.Write(2835);
                 writer.Write(0);
                 writer.Write(0);
-                for (var pixel = 0; pixel < size * size; pixel++)
+                for (var row = 0; row < height; row++)
                 {
-                    writer.Write(blue);
-                    writer.Write(green);
-                    writer.Write(red);
+                    writer.Write(pixels, row * rowBytes, rowBytes);
+                    for (var pad = 0; pad < padding; pad++)
+                        writer.Write((byte)0);
                 }
                 writer.Flush();
                 return stream.ToArray();
