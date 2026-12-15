@@ -113,7 +113,8 @@ namespace OmsiMapEditor.OMSI
         /// user's kinds of the definition) and builds the piece.
         /// </summary>
         public static OmsiRoadPieceModel Build(OmsiRoadPieceDefinition definition, byte[] mainSli, byte[] sideSli, OmsiSplineRecord mainSpline,
-            OmsiSplineRecord sideSpline = null, string friendlyName = null, ICollection<string> connections = null, Func<string, byte[]> readTexture = null)
+            OmsiSplineRecord sideSpline = null, string friendlyName = null, ICollection<string> connections = null, Func<string, byte[]> readTexture = null,
+            uint? wearSeed = null)
         {
             if (definition == null)
                 throw new ArgumentNullException(nameof(definition));
@@ -130,7 +131,7 @@ namespace OmsiMapEditor.OMSI
             var sideProfile = OmsiSplineProfile.Parse(sideSli, mouth.ProfilePath ?? string.Empty);
             var mainLayers = OmsiCrossSectionLayers.Classify(mainProfile, OmsiRoadTypeStore.Read(mainSli), mainSpline.IsMirrored, definition.MainKinds);
             var sideLayers = OmsiCrossSectionLayers.Classify(sideProfile, OmsiRoadTypeStore.Read(sideSli), mouth.Mirrored, definition.SideKinds);
-            return Build(definition, mainProfile, mainLayers, sideProfile, sideLayers, mainSpline, sideSpline, friendlyName, connections, readTexture);
+            return Build(definition, mainProfile, mainLayers, sideProfile, sideLayers, mainSpline, sideSpline, friendlyName, connections, readTexture, wearSeed);
         }
 
         /// <summary>
@@ -143,7 +144,7 @@ namespace OmsiMapEditor.OMSI
         /// </summary>
         public static OmsiRoadPieceModel Build(OmsiRoadPieceDefinition definition, OmsiSplineProfile mainProfile, OmsiCrossSectionLayers mainLayers,
             OmsiSplineProfile sideProfile, OmsiCrossSectionLayers sideLayers, OmsiSplineRecord mainSpline, OmsiSplineRecord sideSpline = null,
-            string friendlyName = null, ICollection<string> connections = null, Func<string, byte[]> readTexture = null)
+            string friendlyName = null, ICollection<string> connections = null, Func<string, byte[]> readTexture = null, uint? wearSeed = null)
         {
             if (definition == null)
                 throw new ArgumentNullException(nameof(definition));
@@ -198,7 +199,8 @@ namespace OmsiMapEditor.OMSI
                 var markingFrame = new OmsiRoadPieceMarkingFrame(model);
                 // The anchors on the carriageway's edges take the computed height; only the markings' own places are counted.
                 markingFrame.ForgetComputedHeights();
-                builder.AddMarkings(markingFrame, markings);
+                // They wear after the piece's seed (OmsiMarkingWear.SeedOf), the same each time the piece is made again.
+                builder.AddMarkings(markingFrame, markings, wearSeed ?? OmsiMarkingWear.SeedOf(definition));
                 if (markingFrame.ComputedHeightPlaces > 0)
                     model.MarkingFindings.Add(markingFrame.ComputedHeightPlaces.ToString(CultureInfo.InvariantCulture) +
                                               " places of the markings have no surface built under them below a kerb's top; they lie on the carriageway's computed height.");
@@ -1955,17 +1957,19 @@ namespace OmsiMapEditor.OMSI
             }
 
             /// <summary>
-            /// Adds the markings of a set as meshes after the piece's own, on the surface of the frame, with plain textures of their own
-            /// written into the object's folder (as a star junction has them). A profile texture of the same name, such as the road
+            /// Adds the markings of a set as meshes after the piece's own, on the surface of the frame, with worn textures of their own
+            /// after <paramref name="wearSeed"/> written into the object's folder (as a star junction has them), laid on the ground
+            /// (<see cref="OmsiMarkingWear.MapUvs"/>). A profile texture of the same name, such as the road
             /// builder's own marking texture, keeps its name; the markings' file then takes the next free one (<c>_2</c>, ...).
             /// </summary>
-            public void AddMarkings(IOmsiMarkingFrame markingFrame, OmsiMarkingSet set)
+            public void AddMarkings(IOmsiMarkingFrame markingFrame, OmsiMarkingSet set, uint wearSeed)
             {
                 var added = new List<OmsiGeneratedMesh>();
                 OmsiJunctionMarkings.AddMeshes(markingFrame, set, added);
                 foreach (var mesh in added)
                 {
                     var name = mesh.Texture;
+                    OmsiMarkingWear.MapUvs(mesh);
                     if (!ownFiles.TryGetValue(name, out var file))
                     {
                         var stem = Path.GetFileNameWithoutExtension(name);
@@ -1975,7 +1979,7 @@ namespace OmsiMapEditor.OMSI
                             file = stem + "_" + number.ToString(CultureInfo.InvariantCulture) + extension;
                         usedStems.Add(Path.GetFileNameWithoutExtension(file));
                         ownFiles.Add(name, file);
-                        ownFileBytes.Add(file, OmsiJunctionMarkings.MarkingBitmap(name));
+                        ownFileBytes.Add(file, OmsiJunctionMarkings.MarkingBitmap(name, wearSeed));
                     }
                     mesh.Texture = file;
                     meshes.Add(mesh);

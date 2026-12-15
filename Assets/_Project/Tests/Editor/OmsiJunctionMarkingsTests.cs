@@ -114,7 +114,8 @@ namespace OmsiMapEditor.Tests
             StringAssert.Contains(OmsiJunctionMarkings.YellowTexture, made.Model);
             Assert.IsTrue(made.Files.ContainsKey(@"texture\" + OmsiJunctionMarkings.WhiteTexture));
             Assert.IsTrue(OmsiImageReader.TryDecode(made.Files[@"texture\" + OmsiJunctionMarkings.WhiteTexture], out var white));
-            Assert.AreEqual(8, white.Width);
+            // Since the markings wear (OmsiMarkingWear) the texture is worn and as large as the wear's; it was 8 pixels of plain white before.
+            Assert.AreEqual(OmsiMarkingWear.Size, white.Width);
 
             var assetPath = OmsiGeneratedObjectStore.Write(installation, "Test", "Marked", made);
             Assert.IsTrue(File.Exists(Path.Combine(installation, Path.GetDirectoryName(assetPath), "texture", OmsiJunctionMarkings.YellowTexture)));
@@ -125,6 +126,10 @@ namespace OmsiMapEditor.Tests
             Assert.IsNull(back.Markings[0].Curvature);
             Assert.AreEqual(0.25, back.Markings[2].Curvature);
             Assert.AreEqual(3, back.Arms.Count);
+            // The seed of the wear comes back, and the textures are worn after it.
+            Assert.IsTrue(back.Wear.HasValue);
+            CollectionAssert.AreEqual(OmsiJunctionMarkings.MarkingBitmap(OmsiJunctionMarkings.WhiteTexture, back.Wear.Value),
+                made.Files[@"texture\" + OmsiJunctionMarkings.WhiteTexture]);
         }
 
         [Test]
@@ -877,12 +882,25 @@ namespace OmsiMapEditor.Tests
         [Test]
         public void StarJunctionsWithMarkingsAreBuiltAsBeforeTheMarkingFrame()
         {
-            // The SHA-256 of model.x and of the .sco as revision 0616144 wrote them, before the markings went through a frame.
+            // The SHA-256 of model.x up to its texture coordinates and of the .sco without its wear line, as revision 0616144 wrote them, before
+            // the markings went through a frame: the same since. Since the markings wear (OmsiMarkingWear) their texture coordinates follow the
+            // ground and the .sco keeps the wear's seed; nothing else changed. Revision 0616144 wrote these whole files:
+            // model.x ff792ff5..., 62300f9e..., fc26c898...; .sco d963dd8f..., dc3790bf..., 7c07a557... (tee, median, crossing).
+            // The values were checked against revision 9d7a4e8 (which writes the same files): its sources compiled from "git archive 9d7a4e8",
+            // GoldenJunctions() built there, and the SHA-256 taken of model.x cut before "MeshTextureCoords {" and of the whole .sco (it
+            // has no wear line there).
             var expected = new Dictionary<string, string[]>
             {
-                ["tee"] = new[] { "ff792ff52263a5900ca4aa215ae6ba217cb97b3cd7c1146da397de4067d59473", "d963dd8ff8214d0bf4eb3bc8f57ef17b42bd4622dff0d78297e2ae6987a30b55" },
-                ["median"] = new[] { "62300f9e8737d62be94419ede890b06562541076a852efdfc0ba2fc3f7cfb396", "dc3790bfeb9b0018fc83bf60971961fc418817c2a6ffe2ca9e954c922f9e1f24" },
-                ["crossing"] = new[] { "fc26c89812f41aeb391a407e958e310d384838137f95ae1624701a80cc8c0d6d", "7c07a5572491b0cd641e9b25c063514bbfbb6bdaacfbdd483f9aebbac5024b8d" }
+                ["tee"] = new[] { "a1530d29ed5d14f4766c8960679c9bf185a56298d7d95c38b224e19ce1da6510", "d963dd8ff8214d0bf4eb3bc8f57ef17b42bd4622dff0d78297e2ae6987a30b55" },
+                ["median"] = new[] { "61a497705f304c15021dc112c291748dbe77099dc6b1ab5d9532fc163d5ec636", "dc3790bfeb9b0018fc83bf60971961fc418817c2a6ffe2ca9e954c922f9e1f24" },
+                ["crossing"] = new[] { "6c3927ca96fa652dac02180dd8552baa2febb90e2139a637c5d37b25935bbccd", "7c07a5572491b0cd641e9b25c063514bbfbb6bdaacfbdd483f9aebbac5024b8d" }
+            };
+            // The whole files as they are written with worn markings (the .sco with its wear line: version and seed).
+            var whole = new Dictionary<string, string[]>
+            {
+                ["tee"] = new[] { "5d95ebe7ae0da00905e36dd15ce5093bc145d487707df2fd0382dec0ed72c39d", "6648984ea6f26aca29ecfa85111b93cd81f8d37016a55ec6804770ec69d2c65e" },
+                ["median"] = new[] { "ea9bd02c71607dc728ae92bc635cc5458081dd89168fcb75fc45e71c2fe9c23e", "a9312888e7406662224497e9cb00aafadc274820d149a7ad306c4dee970d5f4f" },
+                ["crossing"] = new[] { "cfb8859eb816de11a08cf2fd809769d2727fc2341e5b40ef5c574733a74a7e1d", "77368011a80affc567e8e8c11c483b464f261d98a99aaf1d97517770d939df0a" }
             };
 
             var made = GoldenJunctions();
@@ -891,8 +909,14 @@ namespace OmsiMapEditor.Tests
             foreach (var each in made)
             {
                 StringAssert.Contains(OmsiJunctionMarkings.WhiteTexture, each.Value.Model, each.Key);
-                Assert.AreEqual(expected[each.Key][0], Sha256(each.Value.Model), each.Key + ": model.x");
-                Assert.AreEqual(expected[each.Key][1], Sha256(each.Value.Sco), each.Key + ": .sco");
+                var model = each.Value.Model;
+                var coordinates = model.IndexOf("MeshTextureCoords {", StringComparison.Ordinal);
+                Assert.Greater(coordinates, 0, each.Key);
+                var sco = string.Join("\n", each.Value.Sco.Split('\n').Where(line => !line.StartsWith(OmsiMarkingWear.LinePrefix, StringComparison.Ordinal)));
+                Assert.AreEqual(expected[each.Key][0], Sha256(model.Substring(0, coordinates)), each.Key + ": model.x up to its texture coordinates");
+                Assert.AreEqual(expected[each.Key][1], Sha256(sco), each.Key + ": .sco without its wear line");
+                Assert.AreEqual(whole[each.Key][0], Sha256(model), each.Key + ": model.x");
+                Assert.AreEqual(whole[each.Key][1], Sha256(each.Value.Sco), each.Key + ": .sco");
             }
         }
 

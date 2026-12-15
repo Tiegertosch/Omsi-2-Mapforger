@@ -18,6 +18,13 @@ namespace OmsiMapEditor.OMSI
         /// <summary>True when the texture's alpha channel cuts it, as for broken lines of a road profile ([matl_alpha] 1).</summary>
         public bool UsesAlpha { get; set; }
 
+        /// <summary>
+        /// True for a road marking the editor paints itself (lines, areas, arrows, zebra crossings, turn lanes): it is worn
+        /// (<see cref="OmsiMarkingWear"/>), with texture coordinates from the ground. False for the strips of a road profile, even when
+        /// their texture has the same name, such as the road builder's lines in <see cref="OmsiRoadTypeWriter.WhiteTexture"/>.
+        /// </summary>
+        public bool IsMarking { get; set; }
+
         public List<double> Positions { get; } = new List<double>();
         public List<double> Uvs { get; } = new List<double>();
         public List<int> Triangles { get; } = new List<int>();
@@ -238,7 +245,7 @@ namespace OmsiMapEditor.OMSI
         public static OmsiGeneratedObject Junction(IEnumerable<OmsiJunctionArm> arms, string roadTexture, string friendlyName,
             IList<OmsiMarkingLine> markings = null, IList<OmsiMarkingArea> areas = null, IList<OmsiMarkingArrow> arrows = null,
             ICollection<string> connections = null, OmsiJunctionSignals signals = null, IList<OmsiMarkingPoint> points = null,
-            IList<string> unreadPointEntries = null)
+            IList<string> unreadPointEntries = null, uint? wearSeed = null)
         {
             var layout = OmsiJunctionLayout.Build(arms, roadTexture, connections);
             var meshes = new List<OmsiGeneratedMesh>(layout.Meshes);
@@ -255,15 +262,16 @@ namespace OmsiMapEditor.OMSI
                 marks.UnreadPointEntries.AddRange(unreadPointEntries);
             if (marks.Lines.Count > 0 || marks.Areas.Count > 0 || marks.Arrows.Count > 0)
                 OmsiJunctionMarkings.AddMeshes(new OmsiJunctionMarkingFrame(layout), marks, meshes);
-            var generated = new OmsiGeneratedObject { Model = OmsiXWriter.Write(meshes) };
+            // The markings wear after the junction's own seed: the one it was made with, or, made anew, one from its name and arms.
+            var wear = wearSeed ?? OmsiMarkingWear.Seed("junction", friendlyName ?? string.Empty, ArmsLine(layout.Arms));
+            var generated = new OmsiGeneratedObject();
+            WearMarkings(meshes, layout.Textures.Keys, wear, generated.Files);
+            generated.Model = OmsiXWriter.Write(meshes);
             generated.Textures.AddRange(layout.Textures.Values);
+            // A profile strip in a texture named as the markings' (the road builder's lines) keeps the plain picture it always had here.
             foreach (var mesh in meshes)
-                if (string.Equals(mesh.Texture, OmsiJunctionMarkings.WhiteTexture, StringComparison.OrdinalIgnoreCase))
-                    generated.Files["texture\\" + OmsiJunctionMarkings.WhiteTexture] = OmsiJunctionMarkings.PlainBitmap(240, 240, 235);
-                else if (string.Equals(mesh.Texture, OmsiJunctionMarkings.YellowTexture, StringComparison.OrdinalIgnoreCase))
-                    generated.Files["texture\\" + OmsiJunctionMarkings.YellowTexture] = OmsiJunctionMarkings.PlainBitmap(245, 190, 30);
-                else if (string.Equals(mesh.Texture, OmsiJunctionMarkings.RedTexture, StringComparison.OrdinalIgnoreCase))
-                    generated.Files["texture\\" + OmsiJunctionMarkings.RedTexture] = OmsiJunctionMarkings.MarkingBitmap(OmsiJunctionMarkings.RedTexture);
+                if (!mesh.IsMarking && OmsiJunctionMarkings.IsMarkingTexture(mesh.Texture))
+                    generated.Files["texture\\" + mesh.Texture] = OmsiJunctionMarkings.PlainMarkingBitmap(mesh.Texture);
 
             var sco = new StringBuilder();
             sco.Append("Made by OMSI MapWorks: a junction of ").Append(layout.Arms.Count).Append(" arms.\r\n");
@@ -293,6 +301,7 @@ namespace OmsiMapEditor.OMSI
             var crossings = OmsiCrossing.Write(layout.Arms);
             if (crossings != null)
                 sco.Append(crossings).Append("\r\n");
+            sco.Append(OmsiMarkingWear.WriteLine(wear)).Append("\r\n");
             sco.Append("\r\n");
             Section(sco, "friendlyname", friendlyName);
             Section(sco, "groups", "1", "Mapforge");
@@ -344,6 +353,50 @@ namespace OmsiMapEditor.OMSI
             foreach (var line in lines)
                 text.Append(line).Append("\r\n");
             text.Append("\r\n");
+        }
+
+        /// <summary>
+        /// Wears the junction's own markings (<see cref="OmsiGeneratedMesh.IsMarking"/>): texture coordinates from the ground and a worn
+        /// texture of each colour after <paramref name="wear"/>, added to <paramref name="files"/>. A texture of the profiles with the same
+        /// name, such as the road builder's lines, keeps its name and its strips; the markings' file then takes the next free name
+        /// (<c>_2</c>, ...), as on a road piece. The other meshes stay as they are.
+        /// </summary>
+        private static void WearMarkings(List<OmsiGeneratedMesh> meshes, IEnumerable<string> profileTextures, uint wear, Dictionary<string, byte[]> files)
+        {
+            var usedStems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var name in profileTextures)
+                usedStems.Add(Path.GetFileNameWithoutExtension(name));
+            var ownFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var mesh in meshes)
+            {
+                if (!mesh.IsMarking)
+                    continue;
+                OmsiMarkingWear.MapUvs(mesh);
+                var name = mesh.Texture;
+                if (!ownFiles.TryGetValue(name, out var file))
+                {
+                    var stem = Path.GetFileNameWithoutExtension(name);
+                    var extension = Path.GetExtension(name);
+                    file = name;
+                    for (var number = 2; usedStems.Contains(Path.GetFileNameWithoutExtension(file)); number++)
+                        file = stem + "_" + number.ToString(CultureInfo.InvariantCulture) + extension;
+                    usedStems.Add(Path.GetFileNameWithoutExtension(file));
+                    ownFiles.Add(name, file);
+                    // The seed goes by the markings' own name, so a junction keeps its wear whether or not a profile took the name.
+                    files["texture\\" + file] = OmsiJunctionMarkings.MarkingBitmap(name, wear);
+                }
+                mesh.Texture = file;
+            }
+        }
+
+        /// <summary>The arms' profiles, headings and sides as text, for the seed of a junction made anew.</summary>
+        private static string ArmsLine(IEnumerable<OmsiJunctionArm> arms)
+        {
+            var text = new StringBuilder();
+            foreach (var arm in arms)
+                text.Append((arm.ProfilePath ?? string.Empty).Trim().ToLowerInvariant()).Append(' ').Append(OmsiXWriter.Number(arm.HeadingDegrees))
+                    .Append(arm.Main ? " main" : string.Empty).Append(arm.Mirrored ? " mirrored" : string.Empty).Append(';');
+            return text.ToString();
         }
     }
 

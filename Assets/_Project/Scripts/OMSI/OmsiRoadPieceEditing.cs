@@ -171,7 +171,7 @@ namespace OmsiMapEditor.OMSI
                 return result;
 
             // The unchanged piece: its arm and port are what the side road is joined to.
-            var reference = Build(Local(Copy(stored)), mainSli, sideSli, readFile, friendlyName);
+            var reference = Build(Local(Copy(stored)), mainSli, sideSli, readFile, friendlyName, stored);
             result.Reference = reference;
             if (!reference.IsBuilt)
             {
@@ -204,7 +204,7 @@ namespace OmsiMapEditor.OMSI
             var local = Local(Copy(edited));
             if (!local.Mouths[0].ArmLength.HasValue)
                 local.Mouths[0].ArmLength = reference.Layout.Arm.Length;
-            var model = Build(local, mainSli, sideSli, readFile, friendlyName);
+            var model = Build(local, mainSli, sideSli, readFile, friendlyName, AsKept(edited, stored));
             result.Model = model;
             if (!model.IsBuilt)
             {
@@ -258,7 +258,7 @@ namespace OmsiMapEditor.OMSI
             if (cutEdgeLine.HasValue)
                 edited.Mouths[0].CutsEdgeLine = cutEdgeLine;
             result.Edited = edited;
-            var model = Build(Local(Copy(edited)), mainSli, sideSli, readFile, friendlyName);
+            var model = Build(Local(Copy(edited)), mainSli, sideSli, readFile, friendlyName, AsKept(edited, stored));
             result.Model = model;
             if (!model.IsBuilt)
             {
@@ -330,7 +330,16 @@ namespace OmsiMapEditor.OMSI
                 return null;
             var mainSli = readFile(stored.ProfilePath);
             var sideSli = readFile(stored.Mouths[0].ProfilePath);
-            return mainSli == null || sideSli == null ? null : Build(Local(Copy(stored)), mainSli, sideSli, readFile, null);
+            return mainSli == null || sideSli == null ? null : Build(Local(Copy(stored)), mainSli, sideSli, readFile, null, stored);
+        }
+
+        /// <summary>A copy of an edited definition with the stations of the stored one, as the edited piece's file keeps them.</summary>
+        private static OmsiRoadPieceDefinition AsKept(OmsiRoadPieceDefinition edited, OmsiRoadPieceDefinition stored)
+        {
+            var kept = Copy(edited);
+            kept.StartStation = stored.StartStation;
+            kept.EndStation = stored.EndStation;
+            return kept;
         }
 
         /// <summary>The definition for a section of its own: stations from 0 to the piece's length, the mouth's station unchanged (it counts from the start).</summary>
@@ -342,9 +351,12 @@ namespace OmsiMapEditor.OMSI
             return definition;
         }
 
-        private static OmsiRoadPieceModel Build(OmsiRoadPieceDefinition local, byte[] mainSli, byte[] sideSli, Func<string, byte[]> readFile, string friendlyName)
+        /// <param name="placed">The definition as the placed piece keeps it, before <see cref="Local"/>: its markings wear after its stations
+        /// on the spline it was cut from (<see cref="OmsiMarkingWear.SeedOf(OmsiRoadPieceDefinition)"/>), as when it was made.</param>
+        private static OmsiRoadPieceModel Build(OmsiRoadPieceDefinition local, byte[] mainSli, byte[] sideSli, Func<string, byte[]> readFile, string friendlyName,
+            OmsiRoadPieceDefinition placed)
         {
-            return OmsiRoadPieceGenerator.Build(local, mainSli, sideSli, MainSpline(local), null, friendlyName, null, readFile);
+            return OmsiRoadPieceGenerator.Build(local, mainSli, sideSli, MainSpline(local), null, friendlyName, null, readFile, OmsiMarkingWear.SeedOf(placed));
         }
 
         /// <summary>

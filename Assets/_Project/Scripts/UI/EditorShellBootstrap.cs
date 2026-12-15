@@ -3306,7 +3306,7 @@ namespace OmsiMapEditor.UI
                 // The markings, areas and arrows go along; their anchors are named by arm, so they follow the turned arm.
                 var made = OmsiJunctionGenerator.Junction(turn.Arms, plain, "Mapforge " + rebuild.Made.Name, rebuild.Made.Markings, rebuild.Made.Areas,
                     rebuild.Made.Arrows, rebuild.Made.Connections, rebuild.Made.Signals,
-                    points: rebuild.Made.Points, unreadPointEntries: rebuild.Made.UnreadPointEntries);
+                    points: rebuild.Made.Points, unreadPointEntries: rebuild.Made.UnreadPointEntries, wearSeed: rebuild.Made.Wear);
                 WithSignalReport(made);
                 assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, rebuild.Made.Name, made);
             }
@@ -3489,6 +3489,8 @@ namespace OmsiMapEditor.UI
                     var layoutArms = new List<OmsiJunctionArm>();
                     foreach (var heading in headings)
                         layoutArms.Add(new OmsiJunctionArm { HeadingDegrees = heading, ProfilePath = profilePath, Profile = profile });
+                    // It is placed only after it is made, so there is no place for a seed of its wear yet (OmsiMarkingWear.SeedAt): it
+                    // takes one from its name and arms and keeps it in its file. A test junction has no markings of its own to wear yet.
                     generated = OmsiJunctionGenerator.Junction(layoutArms, plain, "Mapforge " + name);
                 }
                 else
@@ -4148,7 +4150,9 @@ namespace OmsiMapEditor.UI
             {
                 var plain = File.Exists(Path.Combine(root, PlainAsphalt)) ? PlainAsphalt : null;
                 var name = friendlyName ?? "Junction " + Path.GetFileNameWithoutExtension(arms[0].ProfilePath) + " x " + Path.GetFileNameWithoutExtension(arms[arms.Count - 1].ProfilePath);
-                assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, name, OmsiJunctionGenerator.Junction(arms, plain, "Mapforge " + name));
+                // Its markings wear after where it was made, so junctions side by side differ (OmsiMarkingWear).
+                var wear = OmsiMarkingWear.SeedAt(at.Tile.X, at.Tile.Y, at.Spline.Id, at.Distance);
+                assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, name, OmsiJunctionGenerator.Junction(arms, plain, "Mapforge " + name, wearSeed: wear));
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException)
             {
@@ -4356,7 +4360,9 @@ namespace OmsiMapEditor.UI
             {
                 var plain = File.Exists(Path.Combine(root, PlainAsphalt)) ? PlainAsphalt : null;
                 var name = "Transition " + Path.GetFileNameWithoutExtension(arms[0].ProfilePath) + " x " + Path.GetFileNameWithoutExtension(arms[1].ProfilePath);
-                assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, name, OmsiJunctionGenerator.Junction(arms, plain, "Mapforge " + name));
+                // Its markings wear after where it was made, so transitions side by side differ (OmsiMarkingWear).
+                var wear = OmsiMarkingWear.SeedAt(join.Tile.X, join.Tile.Y, join.Spline.Id, join.AtEnd ? join.Spline.LengthMeters : 0.0);
+                assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, name, OmsiJunctionGenerator.Junction(arms, plain, "Mapforge " + name, wearSeed: wear));
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException)
             {
