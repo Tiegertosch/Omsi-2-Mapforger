@@ -3259,7 +3259,7 @@ Grundorf und Berlin-Spandau: „Fit terrain to built roads again“ auf frischen
 
 ## ADR 108: Abgenutzte Markierungen (Rauschen in den Markierungstexturen)
 
-**Datum:** 14. Dezember 2026 · **Status:** Umgesetzt im Zweig `feature/marking-wear` (Basis `9d7a4e8`), nicht committet, nicht gepusht. Prüfung in Unity und Player-Build bestanden; Handtest des Projektinhabers in openOMSI offen (Wiederholmodus der Textur, Aussehen, Übergang zu den Splines).
+**Datum:** 14. Dezember 2026 · **Status:** Umgesetzt im Zweig `feature/marking-wear` (Basis `9d7a4e8`), committet (`f922594`) und gepusht. Prüfung in Unity und Player-Build bestanden. Vom Projektinhaber am 15. Dezember 2026 in openOMSI getestet und abgenommen („Sieht alles gut aus“): Sternkreuzung neu gebaut mit Markierungen, Straßenstück mit „Auto → Both“ (Wartelinie, Haifischzähne, rote Radfurt), Export, Vorbeifahrt – Textur wiederholt sich, Flecken ohne Flimmern oder Nähte, Randlinien der Straßentypen sauber, Übergang zur Spline unauffällig, rote Radfurt stimmig. Am 15. Dezember 2026 mit `main` zusammengeführt.
 
 **Anlass:** Der Projektinhaber wünschte am 5. Dezember 2026, dass erzeugte Markierungen nicht wie frisch gemalt aussehen. Die Markierungstexturen waren einfarbig; offen geblieben ist das als „Rauschen und Abnutzung in den Markierungstexturen“ (ADR 106, Nachtrag „Mündungsdetails, Schritt 1, E9“; Planungsnotiz `.omc/handoffs/junctions/M2-markings/DESIGN.md` §6).
 
