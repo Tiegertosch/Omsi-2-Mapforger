@@ -49,6 +49,34 @@ namespace OmsiMapEditor.OMSI
             public string RelativePath;
             public byte[] Before;
             public byte[] After;
+
+            /// <summary>
+            /// The text of every tile file (<c>.map</c>, chrono change lists included) among the states, before and after. The bytes are
+            /// taken now; they are decoded only while the result is read, so that can happen on another thread.
+            /// </summary>
+            internal static IEnumerable<string> MapTexts(IEnumerable<FileState> files)
+            {
+                var states = new List<byte[]>();
+                foreach (var file in files)
+                {
+                    if (file.RelativePath == null || !file.RelativePath.EndsWith(".map", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (file.Before != null)
+                        states.Add(file.Before);
+                    if (file.After != null)
+                        states.Add(file.After);
+                }
+                return DecodeLater(states);
+            }
+
+            /// <summary>
+            /// The texts of <paramref name="states"/>, decoded while read. <see cref="OmsiStateTexts.NamingMadeObjects"/> reads each array
+            /// once and leaves out those that cannot name a made object.
+            /// </summary>
+            internal static IEnumerable<string> DecodeLater(List<byte[]> states)
+            {
+                return new OmsiStateTexts(states);
+            }
         }
 
         internal OmsiObjectChange(OmsiObjectChangeKind kind, OmsiTileSummary tile, OmsiObjectRecord record, int listIndex)
@@ -169,6 +197,46 @@ namespace OmsiMapEditor.OMSI
 
         /// <summary>True when the change also writes timetable files, as deleting an unused bus stop does with its entries (ADR 096, addendum).</summary>
         public bool ChangesTimetable => Files.Exists(file => file.RelativePath != null && file.RelativePath.StartsWith("TTData\\", StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>The text of every tile file the change wrote, before and after, such as to see what undoing or redoing it brings back.</summary>
+        public IEnumerable<string> TileTexts()
+        {
+            return FileState.MapTexts(Files);
+        }
+
+        /// <summary>
+        /// The object files of every record the change holds, on either side: the object, its file before and after, the object a copy
+        /// replaced, attached objects moved, taken off or added, and the element of a new type or new labels.
+        /// </summary>
+        public List<string> AssetPaths()
+        {
+            var paths = new List<string>();
+            void Add(string path)
+            {
+                if (!string.IsNullOrEmpty(path))
+                    paths.Add(path);
+            }
+            void AddElement(object element)
+            {
+                if (element is OmsiObjectRecord item)
+                    Add(item.AssetPath);
+                else if (element is OmsiAttachedObjectRecord attached)
+                    Add(attached.AssetPath);
+            }
+            Add(Record?.AssetPath);
+            Add(AssetBefore);
+            Add(AssetAfter);
+            Add(ReplacedRecord?.AssetPath);
+            foreach (var attached in MovedAttachedObjects)
+                Add(attached.AssetPath);
+            foreach (var attached in RemovedAttachedObjects)
+                Add(attached.AssetPath);
+            foreach (var attached in AddedAttachedObjects)
+                Add(attached.AssetPath);
+            AddElement(ElementBefore);
+            AddElement(ElementAfter);
+            return paths;
+        }
     }
 
     /// <summary>A place and orientation to give an object of a tile summary, for <see cref="OmsiMapSession.UpdateObjects"/>.</summary>

@@ -399,6 +399,69 @@ namespace OmsiMapEditor.Tests
             Assert.AreEqual(inserted.AssetPath, piece.AssetPath);
         }
 
+        [Test]
+        public void APieceMadeAgainLinksItsUnchangedTexturesKeepsItsScoBytesAndLeavesNoFolderWhenWritingTheMapFails()
+        {
+            var session = OpenProject();
+            var summary = session.Read();
+            var plan = PlanEast(summary, 2.0);
+            var random = new Random(7);
+            foreach (var texture in plan.Model.Generated.Textures)
+            {
+                var bytes = new byte[9000 + random.Next(1000)];
+                random.NextBytes(bytes);
+                var path = OmsiRelativePath.Resolve(installation, texture);
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                File.WriteAllBytes(path, bytes);
+            }
+            Assert.Greater(plan.Model.Generated.Textures.Count, 0);
+            var inserted = session.InsertRoadPiece(summary, plan, "Test", SideRoadEast(2.0));
+            Assert.IsTrue(inserted.Succeeded, inserted.Problem);
+            var tile = summary.Tiles[0];
+            var piece = inserted.Piece;
+            var again = OmsiRoadPieceGenerator.Build(OmsiRoadPieceDefinition.Parse(plan.Model.Generated.Sco), ReadInstalled(MainPath), ReadInstalled(SidePath),
+                plan.Spline, null, "Test piece", new HashSet<string>());
+            Assert.IsTrue(again.IsBuilt, string.Join("; ", again.Errors));
+
+            // Writing the tile fails (a folder stands where its temporary file goes): the files stay, and so does no folder for the piece.
+            var before = Snapshot(session);
+            var folders = Directory.GetDirectories(Path.Combine(installation, OmsiGeneratedObjectStore.Folder), "*", SearchOption.AllDirectories).Length;
+            var blocking = Path.Combine(session.Workspace.WorkspacePath, "tile_0_0.map.mapforge-tmp");
+            Directory.CreateDirectory(blocking);
+            Assert.Catch<Exception>(() => session.RebuildRoadPiece(summary, tile, piece, again, "Test"));
+            AssertSame(before, session);
+            Assert.AreEqual(inserted.AssetPath, piece.AssetPath);
+            Assert.AreEqual(folders, Directory.GetDirectories(Path.Combine(installation, OmsiGeneratedObjectStore.Folder), "*", SearchOption.AllDirectories).Length,
+                "the folder written for the failed step is removed");
+            Directory.Delete(blocking);
+
+            // Made again: the .sco kept in memory is the one on the disk, the textures are those of the installation byte for byte, and on
+            // Windows they are links of the former folder's files, never of the installation's.
+            var rebuilt = session.RebuildRoadPiece(summary, tile, piece, again, "Test");
+            Assert.IsTrue(rebuilt.Succeeded, string.Join("; ", rebuilt.Blockers));
+            CollectionAssert.AreEqual(ReadInstalled(rebuilt.AssetPath), rebuilt.Written.ScoBytes);
+            Assert.AreEqual(OmsiRoadPieceEditing.Read(ReadInstalled(rebuilt.AssetPath)).Markings.Lines.Count,
+                OmsiRoadPieceEditing.Read(rebuilt.Written.ScoBytes).Markings.Lines.Count);
+            var formerTextures = Path.Combine(Path.GetDirectoryName(OmsiRelativePath.Resolve(installation, inserted.AssetPath)), "texture");
+            var newTextures = Path.Combine(Path.GetDirectoryName(OmsiRelativePath.Resolve(installation, rebuilt.AssetPath)), "texture");
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var texture in plan.Model.Generated.Textures)
+            {
+                var name = plan.Model.Generated.TextureNames.TryGetValue(texture, out var own) ? own : Path.GetFileName(texture);
+                if (!names.Add(name))
+                    continue;
+                var source = OmsiRelativePath.Resolve(installation, texture);
+                var made = Path.Combine(newTextures, name);
+                CollectionAssert.AreEqual(File.ReadAllBytes(source), File.ReadAllBytes(made), texture);
+                Assert.IsFalse(OmsiHardLinks.SameFile(source, made), texture + " is no link of the installation's file");
+                if (Environment.OSVersion.Platform == PlatformID.Win32NT)
+                    Assert.IsTrue(OmsiHardLinks.SameFile(Path.Combine(formerTextures, name), made), texture + " is linked");
+            }
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT)
+                Assert.AreEqual(names.Count, rebuilt.Written.LinkedFiles);
+            Assert.AreEqual(names.Count, rebuilt.Written.LinkedFiles + rebuilt.Written.CopiedFiles);
+        }
+
         private int PieceFiles()
         {
             var store = Path.Combine(installation, OmsiGeneratedObjectStore.Folder);

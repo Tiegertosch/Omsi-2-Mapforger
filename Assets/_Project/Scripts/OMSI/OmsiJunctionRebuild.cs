@@ -85,7 +85,22 @@ namespace OmsiMapEditor.OMSI
             try
             {
                 var path = OmsiRelativePath.Resolve(installationRoot, assetPath);
-                return File.Exists(path) ? Parse(assetPath, File.ReadAllBytes(path), profiles) : null;
+                return File.Exists(path) ? Read(assetPath, File.ReadAllBytes(path), profiles) : null;
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>As <see cref="Read(string, string, Func{string, OmsiSplineProfile})"/>, from the bytes of the .sco, such as those just written.</summary>
+        public static OmsiGeneratedJunction Read(string assetPath, byte[] bytes, Func<string, OmsiSplineProfile> profiles)
+        {
+            if (!IsMadeHere(assetPath) || bytes == null)
+                return null;
+            try
+            {
+                return Parse(assetPath, bytes, profiles);
             }
             catch (Exception exception) when (exception is IOException || exception is InvalidDataException || exception is UnauthorizedAccessException ||
                                               exception is ArgumentException)

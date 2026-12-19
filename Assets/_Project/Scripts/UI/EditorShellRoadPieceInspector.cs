@@ -170,6 +170,7 @@ namespace OmsiMapEditor.UI
                 return;
             }
             ForgetPiecePlans();
+            RememberMadeObject(OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath), result.Written);
             PushSteps(new List<object> { result.Change }, description);
             var notes = new List<string>(result.Warnings);
             notes.AddRange(edit.Warnings);

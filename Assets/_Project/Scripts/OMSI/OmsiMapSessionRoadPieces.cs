@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 
 namespace OmsiMapEditor.OMSI
 {
@@ -79,6 +80,9 @@ namespace OmsiMapEditor.OMSI
         public OmsiObjectChange Change { get; internal set; }
 
         public string AssetPath { get; internal set; }
+
+        /// <summary>What was written for the piece made again (its .sco's bytes, how long each part took); null when stopped before.</summary>
+        public OmsiGeneratedObjectWrite Written { get; internal set; }
 
         /// <summary>Why nothing changed: rules, tracks or station links on paths the piece no longer has, or a chrono variant.</summary>
         public List<string> Blockers { get; } = new List<string>();
@@ -590,10 +594,44 @@ namespace OmsiMapEditor.OMSI
                 result.Blockers.Add("The OMSI installation that holds the map was not found; the piece cannot be written.");
                 return result;
             }
-            var assetPath = OmsiGeneratedObjectStore.Write(installation, projectName, "Road piece " + Int(piece.Id), model.Generated);
+            // The textures the piece's former folder holds unchanged are linked, not copied (ADR 106, 15 December 2026).
+            var written = OmsiGeneratedObjectStore.WriteObject(installation, projectName, "Road piece " + Int(piece.Id), model.Generated, piece.AssetPath);
+            var assetPath = written.AssetPath;
+            OmsiObjectChange change;
+            try
+            {
+                change = ReplacePieceFiles(tile, piece, assetPath, rules.Bytes ?? tileBefore, tileBefore, tilePath, mapping, timetables);
+            }
+            catch (Exception failure)
+            {
+                // Nothing names the new folder once the files are back as they were; when putting them back failed too, the workspace may name it.
+                if (HoldsRollBackFailure(failure))
+                    throw;
+                try
+                {
+                    OmsiGeneratedObjectStore.Remove(installation, assetPath);
+                }
+                catch (Exception removeFailure) when (removeFailure is IOException || removeFailure is UnauthorizedAccessException)
+                {
+                    throw new InvalidOperationException(failure.Message + " The folder made for the piece could not be removed: " + removeFailure.Message,
+                        new AggregateException(failure, removeFailure));
+                }
+                throw;
+            }
             result.AssetPath = assetPath;
+            result.Written = written;
+            piece.AssetPath = assetPath;
+            SetRules(piece, change.RulesAfter);
+            result.Change = change;
+            return result;
+        }
 
-            var after = OmsiRecordFile.Parse(rules.Bytes ?? tileBefore, OmsiTileRecordLayouts.Instance);
+        /// <summary>Gives the piece its new object file in the tile and the remapped timetables, as one step written to the workspace.</summary>
+        private OmsiObjectChange ReplacePieceFiles(OmsiTileSummary tile, OmsiObjectRecord piece, string assetPath, byte[] tileBytes, byte[] tileBefore, string tilePath,
+            OmsiPathKeyMapping mapping, List<KeyValuePair<string, OmsiPathRemapResult>> timetables)
+        {
+            var workspace = RequireWorkspace();
+            var after = OmsiRecordFile.Parse(tileBytes, OmsiTileRecordLayouts.Instance);
             FindObject(after, piece.Id, tile.FileName).AssetPath = assetPath;
             var listIndex = tile.Objects.IndexOf(piece);
             var change = new OmsiObjectChange(OmsiObjectChangeKind.Replacement, tile, piece, listIndex < 0 ? tile.Objects.Count : listIndex)
@@ -610,10 +648,7 @@ namespace OmsiMapEditor.OMSI
             foreach (var pair in timetables)
                 AddFile(change, pair.Key, workspace.ReadAllBytes(pair.Key), pair.Value.Bytes);
             WriteFiles(change, false);
-            piece.AssetPath = assetPath;
-            SetRules(piece, change.RulesAfter);
-            result.Change = change;
-            return result;
+            return change;
         }
     }
 }

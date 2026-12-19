@@ -137,6 +137,7 @@ namespace OmsiMapEditor.UI
                     parts.Add(new ObjectEditStep { AttachmentChange = change });
                 if (busRules != null)
                     parts.Add(new ObjectEditStep { SplineChange = busRules });
+                historyVersion++;
                 undoSteps[undoSteps.Count - 1] = new ObjectEditStep
                 {
                     Group = parts, Description = Loc.T(changes.Count > 0 ? "roadbuilder.step.with_rows" : "roadbuilder.step.with_bus", ("step", DescribeStep(step))) // i18n:keys
@@ -798,8 +799,9 @@ namespace OmsiMapEditor.UI
             string assetPath;
             try
             {
-                assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, made.Name,
-                    WithSignalReport(OmsiJunctionGenerator.Junction(turn.Arms, plain, "Mapforge " + made.Name, made.Markings, made.Areas, made.Arrows, keepConnections ? made.Connections : null, made.Signals, made.Points, made.UnreadPointEntries, made.Wear)));
+                assetPath = WriteMadeObject(root, made.Name,
+                    WithSignalReport(OmsiJunctionGenerator.Junction(turn.Arms, plain, "Mapforge " + made.Name, made.Markings, made.Areas, made.Arrows, keepConnections ? made.Connections : null, made.Signals, made.Points, made.UnreadPointEntries, made.Wear)),
+                    record.AssetPath);
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException)
             {
@@ -815,11 +817,13 @@ namespace OmsiMapEditor.UI
             catch (Exception exception) when (exception is InvalidOperationException || exception is IOException || exception is ArgumentException)
             {
                 Debug.LogException(exception);
+                RemoveUnplacedObject(root, assetPath, exception);
                 problem = exception.Message;
                 return null;
             }
             if (!result.Succeeded)
             {
+                RemoveUnplacedObject(root, assetPath);
                 problem = Loc.T("roadbuilder.problem.references", ("references", DescribeReferences(result.Blockers)));
                 return null;
             }

@@ -545,8 +545,9 @@ namespace OmsiMapEditor.UI
             string assetPath;
             try
             {
-                assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, made.Name,
-                    WithSignalReport(OmsiJunctionGenerator.Junction(turn.Arms, plain, "Mapforge " + made.Name, made.Markings, made.Areas, made.Arrows, connections, made.Signals, made.Points, made.UnreadPointEntries, made.Wear)));
+                assetPath = WriteMadeObject(root, made.Name,
+                    WithSignalReport(OmsiJunctionGenerator.Junction(turn.Arms, plain, "Mapforge " + made.Name, made.Markings, made.Areas, made.Arrows, connections, made.Signals, made.Points, made.UnreadPointEntries, made.Wear)),
+                    record.AssetPath);
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException)
             {
@@ -562,12 +563,14 @@ namespace OmsiMapEditor.UI
             catch (Exception exception) when (exception is InvalidOperationException || exception is IOException || exception is ArgumentException)
             {
                 Debug.LogException(exception);
+                RemoveUnplacedObject(root, assetPath, exception);
                 RefreshAfterChange(null);
                 SetStatusT("lanes.status.rebuild_failed_id", ("id", record.Id), ("reason", exception.Message));
                 return false;
             }
             if (!result.Succeeded)
             {
+                RemoveUnplacedObject(root, assetPath);
                 RefreshAfterChange(null);
                 SetStatus(Loc.T("lanes.status.stays_refs", ("id", record.Id), ("references", DescribeReferences(result.Blockers))));
                 return false;
