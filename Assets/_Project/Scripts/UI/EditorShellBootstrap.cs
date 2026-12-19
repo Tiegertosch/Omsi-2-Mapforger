@@ -1465,6 +1465,11 @@ namespace OmsiMapEditor.UI
             }
 
             // -exportMap exports the map as the export dialog suggests (ADR 052); the status goes to the log as "Export:".
+            // -exportCleanup show|delete|keep: what happens with the offer to delete old made objects after the export: show leaves the dialog
+            // open (screenshots), delete and keep press its button as a click would; without it the person decides. Logs "Cleanup:".
+            var cleanupAt = Array.IndexOf(args, "-exportCleanup");
+            if (cleanupAt >= 0 && cleanupAt + 1 < args.Length)
+                exportCleanupAnswer = args[cleanupAt + 1];
             if (Array.IndexOf(args, "-exportMap") >= 0)
             {
                 OpenExportDialog();
@@ -2191,7 +2196,7 @@ namespace OmsiMapEditor.UI
             {
                 var started = Time.realtimeSinceStartup;
                 // Paths read again after an edit come in after the 300 ms the rebuild waits.
-                while ((groundRenderer.IsLoading || objectRenderer.IsLoading || objectRenderer.PreviewsPending && Array.IndexOf(args, "-noPreviewWait") < 0 || outlinesBuilding || checkTask != null ||
+                while ((groundRenderer.IsLoading || objectRenderer.IsLoading || objectRenderer.PreviewsPending && Array.IndexOf(args, "-noPreviewWait") < 0 || outlinesBuilding || checkTask != null || madeCleanupTask != null ||
                         (installationScan != null && !installationScan.IsCompleted) || pathsShown && (routesRebuild != null || pathsTask != null) || updateCancellation != null) &&
                        Time.realtimeSinceStartup - started < 300f)
                     yield return null;
@@ -2441,6 +2446,7 @@ namespace OmsiMapEditor.UI
             currentProjectName = projectName ?? string.Empty;
             undoSteps.Clear();
             redoSteps.Clear();
+            historyVersion++;
             StopPlacement();
             ShowObjectsPanel(false);
             routes = null;
@@ -2663,6 +2669,7 @@ namespace OmsiMapEditor.UI
             junctionTerrainPlaces = null;
             undoSteps.Clear();
             redoSteps.Clear();
+            historyVersion++;
             if (session != null)
                 chronoVariants = ReadChronoVariants(session.Source);
         }
@@ -2753,6 +2760,7 @@ namespace OmsiMapEditor.UI
                     // Steps of the view before refer to other records; they cannot be undone here.
                     undoSteps.Clear();
                     redoSteps.Clear();
+                    historyVersion++;
                     PresentChrono(task.Result, active);
                     SetStatusT("chrono.status.editing", ("title", edit.Title), ("date", dateText), ("earlier", active.Count - 1));
                     return;
@@ -3177,8 +3185,9 @@ namespace OmsiMapEditor.UI
             var key = root + "|" + assetPath;
             if (!madeJunctions.TryGetValue(key, out var junction))
             {
-                // Made objects are never overwritten (ADR 026), so what was read stays true.
-                junction = OmsiGeneratedJunction.Read(root, assetPath, RoadProfiles().Get);
+                // Made objects are never overwritten (ADR 026), so what was read stays true; one just written is read from its bytes in memory.
+                var written = WrittenMadeObject(root, assetPath);
+                junction = written != null ? OmsiGeneratedJunction.Read(assetPath, written, RoadProfiles().Get) : OmsiGeneratedJunction.Read(root, assetPath, RoadProfiles().Get);
                 madeJunctions[key] = junction;
             }
             return junction;
@@ -3308,7 +3317,7 @@ namespace OmsiMapEditor.UI
                     rebuild.Made.Arrows, rebuild.Made.Connections, rebuild.Made.Signals,
                     points: rebuild.Made.Points, unreadPointEntries: rebuild.Made.UnreadPointEntries, wearSeed: rebuild.Made.Wear);
                 WithSignalReport(made);
-                assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, rebuild.Made.Name, made);
+                assetPath = WriteMadeObject(root, rebuild.Made.Name, made, junction.AssetPath);
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException)
             {
@@ -3324,12 +3333,14 @@ namespace OmsiMapEditor.UI
             catch (Exception exception) when (exception is InvalidOperationException || exception is IOException || exception is ArgumentException)
             {
                 Debug.LogException(exception);
+                RemoveUnplacedObject(root, assetPath, exception);
                 RefreshAfterChange(null);
                 SetStatusT("lanes.status.rebuild_failed_id", ("id", junction.Id), ("reason", exception.Message));
                 return;
             }
             if (!result.Succeeded)
             {
+                RemoveUnplacedObject(root, assetPath);
                 RefreshAfterChange(null);
                 SetStatus(Loc.T("junction.status.stays_roads", ("id", junction.Id), ("references", DescribeReferences(result.Blockers))));
                 return;
@@ -3495,7 +3506,7 @@ namespace OmsiMapEditor.UI
                 }
                 else
                     generated = OmsiJunctionGenerator.StraightPiece(profilePath, profile, 12.0, "Mapforge " + name);
-                assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, name, generated);
+                assetPath = WriteMadeObject(root, name, generated, null);
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException)
             {
@@ -4152,7 +4163,7 @@ namespace OmsiMapEditor.UI
                 var name = friendlyName ?? "Junction " + Path.GetFileNameWithoutExtension(arms[0].ProfilePath) + " x " + Path.GetFileNameWithoutExtension(arms[arms.Count - 1].ProfilePath);
                 // Its markings wear after where it was made, so junctions side by side differ (OmsiMarkingWear).
                 var wear = OmsiMarkingWear.SeedAt(at.Tile.X, at.Tile.Y, at.Spline.Id, at.Distance);
-                assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, name, OmsiJunctionGenerator.Junction(arms, plain, "Mapforge " + name, wearSeed: wear));
+                assetPath = WriteMadeObject(root, name, OmsiJunctionGenerator.Junction(arms, plain, "Mapforge " + name, wearSeed: wear), null);
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException)
             {
@@ -4165,6 +4176,7 @@ namespace OmsiMapEditor.UI
                 OmsiRoadJunctions.MainPair(catalog.Helpers(assetPath)));
             if (plan == null || plan.Problem != null)
             {
+                RemoveUnplacedObject(root, assetPath);
                 SetStatusT("roadbuild.status.no_junction", ("reason", plan?.Problem ?? Loc.T("roadbuild.status.no_points")));
                 return null;
             }
@@ -4176,11 +4188,13 @@ namespace OmsiMapEditor.UI
             catch (Exception exception) when (exception is InvalidOperationException || exception is IOException || exception is ArgumentException)
             {
                 Debug.LogException(exception);
+                RemoveUnplacedObject(root, assetPath, exception);
                 SetStatusT("roadbuild.status.insert_failed", ("reason", exception.Message));
                 return null;
             }
             if (!result.Succeeded)
             {
+                RemoveUnplacedObject(root, assetPath);
                 SetStatus(Loc.T("roadbuild.status.cut_blocked", ("references", DescribeReferences(result.Blockers))));
                 return null;
             }
@@ -4362,7 +4376,7 @@ namespace OmsiMapEditor.UI
                 var name = "Transition " + Path.GetFileNameWithoutExtension(arms[0].ProfilePath) + " x " + Path.GetFileNameWithoutExtension(arms[1].ProfilePath);
                 // Its markings wear after where it was made, so transitions side by side differ (OmsiMarkingWear).
                 var wear = OmsiMarkingWear.SeedAt(join.Tile.X, join.Tile.Y, join.Spline.Id, join.AtEnd ? join.Spline.LengthMeters : 0.0);
-                assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, name, OmsiJunctionGenerator.Junction(arms, plain, "Mapforge " + name, wearSeed: wear));
+                assetPath = WriteMadeObject(root, name, OmsiJunctionGenerator.Junction(arms, plain, "Mapforge " + name, wearSeed: wear), null);
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException)
             {
@@ -4389,6 +4403,7 @@ namespace OmsiMapEditor.UI
             catch (Exception exception) when (exception is InvalidOperationException || exception is IOException || exception is ArgumentException)
             {
                 Debug.LogException(exception);
+                RemoveUnplacedObject(root, assetPath, exception);
                 SetStatusT("roadbuild.status.transition_place_failed", ("reason", exception.Message));
                 return null;
             }
@@ -7336,6 +7351,7 @@ namespace OmsiMapEditor.UI
 
             var step = from[from.Count - 1];
             from.RemoveAt(from.Count - 1);
+            historyVersion++;
             ForgetPiecePlans();
             if (step.TileChange != null)
             {
@@ -7654,6 +7670,7 @@ namespace OmsiMapEditor.UI
                 Debug.LogException(exception);
                 undoSteps.Clear();
                 redoSteps.Clear();
+                historyVersion++;
                 UpdateToolbar();
                 SetStatusT("history.rollback_failed_reload_failed", ("reason", exception.Message));
                 return;
@@ -7732,6 +7749,7 @@ namespace OmsiMapEditor.UI
                 Debug.LogException(exception);
                 undoSteps.Clear();
                 redoSteps.Clear();
+                historyVersion++;
                 UpdateToolbar();
                 return false;
             }
@@ -7943,6 +7961,7 @@ namespace OmsiMapEditor.UI
 
         private void PushHistory(ObjectEditStep step)
         {
+            historyVersion++;
             undoSteps.Add(step);
             if (undoSteps.Count > HistoryLimit)
                 undoSteps.RemoveAt(0);
@@ -8174,18 +8193,23 @@ namespace OmsiMapEditor.UI
         /// and kinds, and reads from Steam's file lists which of them belong to the base game, a DLC or
         /// neither.
         /// </summary>
-        /// <param name="again">Reads the installation again, such as after the editor made an object.</param>
+        /// <param name="again">
+        /// Reads the installation again, such as after the editor made an object: only its own folders (Sceneryobjects\Mapforge,
+        /// Splines\Mapforge) are listed again, the rest comes from the listing before (<see cref="OmsiInstallationCatalog.Refresh"/>), unless
+        /// there is none for this installation or other folders are left out now.
+        /// </param>
         private void StartInstallationScan(bool again = false)
         {
             var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath);
             if (!again && installationScan != null && string.Equals(root, installationScanRoot, StringComparison.OrdinalIgnoreCase))
                 return;
 
+            var before = again && string.Equals(root, installationScanRoot, StringComparison.OrdinalIgnoreCase) ? installationScan : null;
             installationScanRoot = root;
             installationCatalog = null;
             contentOrigins = null;
             var excludedFolders = ExcludedContentFolders(root);
-            var scan = Task.Run(() => OmsiInstallationCatalog.Scan(root, OmsiContentOrigins.LikelySteamRoots(), excludedFolders));
+            var scan = Task.Run(() => OmsiInstallationCatalog.Refresh(CompletedListing(before), root, OmsiContentOrigins.LikelySteamRoots(), excludedFolders));
             installationScan = scan;
 
             IVisualElementScheduledItem poll = null;
@@ -8208,7 +8232,8 @@ namespace OmsiMapEditor.UI
                     installationCatalog = scan.Result;
                     contentOrigins = installationCatalog.Origins;
                     Debug.Log("Object origins: " + contentOrigins.Description + " Groups in " + installationCatalog.Groups.Count + " of " +
-                              installationCatalog.Objects.Count + " objects.");
+                              installationCatalog.Objects.Count + " objects. " + (installationCatalog.IsRefresh ? "Editor's folders read again" : "Installation listed") +
+                              " in " + installationCatalog.Milliseconds.ToString("0", CultureInfo.InvariantCulture) + " ms, " + installationCatalog.FilesRead + " object files read.");
                 }
                 OnObjectOriginsKnown();
                 objectsPanel.SetCatalog(installationCatalog, usedAssetCounts);
@@ -8217,6 +8242,24 @@ namespace OmsiMapEditor.UI
                 if (activeTool == EditorTool.Road)
                     UpdateRoadProfiles();
             }).Every(150);
+        }
+
+        /// <summary>
+        /// The listing a scan before gave, waited for on the worker thread; null when there was none or it failed, so the installation is
+        /// listed whole.
+        /// </summary>
+        private static OmsiInstallationCatalog CompletedListing(Task<OmsiInstallationCatalog> scan)
+        {
+            if (scan == null)
+                return null;
+            try
+            {
+                return scan.Result;
+            }
+            catch (AggregateException)
+            {
+                return null;
+            }
         }
 
         /// <summary>Starts placement mode with an object file relative to the OMSI installation.</summary>
@@ -8756,24 +8799,31 @@ namespace OmsiMapEditor.UI
                 return;
             }
 
+            OmsiMapExportReport exported;
             try
             {
                 var report = OmsiMapExporter.Export(session.Workspace, target, exportNameField.value);
                 exportDialog.Hide();
+                exported = report;
                 if (report.InPlace)
                 {
                     // The map holds the edits now and the workspace is empty again; what the view shows stays the same.
                     RefreshAfterChange(null);
                     SetStatusT("export.status.wrote", ("count", report.EditedFiles.Count), ("folder", report.TargetFolder), ("name", exportNameField.value.Trim()));
-                    return;
                 }
-                SetStatusT("export.status.exported", ("folder", report.TargetFolder), ("files", report.CopiedFileCount), ("edited", report.EditedFiles.Count), ("name", exportNameField.value.Trim()));
+                else
+                {
+                    SetStatusT("export.status.exported", ("folder", report.TargetFolder), ("files", report.CopiedFileCount), ("edited", report.EditedFiles.Count), ("name", exportNameField.value.Trim()));
+                }
             }
             catch (Exception exception)
             {
                 Debug.LogException(exception);
                 SetStatusT("export.status.failed", ("reason", exception.Message));
+                return;
             }
+            // The export worked: old versions of made objects that nothing names any more are offered for deletion (ADR 036).
+            StartMadeObjectCleanupOffer(exported.TargetFolder);
         }
 
         private void UpdateMapStateLabel()
@@ -9173,12 +9223,18 @@ namespace OmsiMapEditor.UI
             return store;
         }
 
-        /// <summary>The objects made here that the open project could still bring back: by undo or redo, or while placing one.</summary>
-        private List<string> MadeObjectsStillNeeded()
+        /// <summary>
+        /// The objects made here that the open project could still bring back: by undo or redo, or while placing one. Every kind of step
+        /// counts with the object files of the records it holds and the tile files it would write back; road types with their profile.
+        /// Signal routes name no object files. The steps are read now, on the main thread; the tile files' texts are decoded only while
+        /// the result is read, which may be on another thread.
+        /// </summary>
+        private IEnumerable<string> MadeObjectsStillNeeded()
         {
-            var keep = new List<string>();
+            var paths = new List<string>();
+            var parts = new List<IEnumerable<string>> { paths };
             if (placementAsset != null)
-                keep.Add(placementAsset);
+                paths.Add(placementAsset);
             void Collect(ObjectEditStep step)
             {
                 if (step.Group != null)
@@ -9186,22 +9242,47 @@ namespace OmsiMapEditor.UI
                         Collect(part);
                 if (step.Change != null)
                 {
-                    keep.Add(step.Change.Record.AssetPath);
-                    if (step.Change.AssetBefore != null)
-                        keep.Add(step.Change.AssetBefore);
-                    if (step.Change.AssetAfter != null)
-                        keep.Add(step.Change.AssetAfter);
+                    paths.AddRange(step.Change.AssetPaths());
+                    parts.Add(step.Change.TileTexts());
                 }
+                if (step.SplineChange != null)
+                {
+                    paths.AddRange(step.SplineChange.AssetPaths());
+                    parts.Add(step.SplineChange.TileTexts());
+                }
+                if (step.AttachmentChange != null)
+                {
+                    paths.AddRange(step.AttachmentChange.AssetPaths());
+                    parts.Add(step.AttachmentChange.TileTexts());
+                }
+                if (step.AttachedChange != null)
+                {
+                    paths.AddRange(step.AttachedChange.AssetPaths());
+                    parts.Add(step.AttachedChange.TileTexts());
+                }
+                if (step.TerrainChange != null)
+                    parts.Add(step.TerrainChange.TileTexts());
+                if (step.RoadTypeChange != null)
+                    parts.Add(step.RoadTypeChange.Texts());
                 if (step.TileChange != null)
-                    keep.AddRange(step.TileChange.TileTexts());
+                    parts.Add(step.TileChange.TileTexts());
                 if (step.TileRevert != null)
-                    keep.AddRange(step.TileRevert.TileTexts());
+                    parts.Add(step.TileRevert.TileTexts());
             }
             foreach (var step in undoSteps)
                 Collect(step);
             foreach (var step in redoSteps)
                 Collect(step);
-            return keep;
+            return FlattenKept(parts);
+        }
+
+        /// <summary>
+        /// The parts one after another. Tile files held by several steps are read once, and those that cannot name a made object are
+        /// never decoded (<see cref="OmsiStateTexts.NamingMadeObjects"/>).
+        /// </summary>
+        private static IEnumerable<string> FlattenKept(List<IEnumerable<string>> parts)
+        {
+            return OmsiStateTexts.NamingMadeObjects(parts);
         }
 
         /// <summary>Deletes the unused made objects on a second click, as it cannot be taken back.</summary>
@@ -9222,11 +9303,28 @@ namespace OmsiMapEditor.UI
                     }).StartingIn(4000);
                     return;
                 }
+                // The list was taken when the check started; what the session holds now is checked once more, as after an export.
+                var scan = madeObjects;
+                var keptNow = KeepMadeObjectsNamedAgain(keep => OmsiMadeObjects.MarkUsed(scan, keep,
+                    "the open project's undo history, placement or map when Delete unused was pressed in the map check"));
+                if (keptNow == null)
+                    return;
+                if (keptNow.Count > 0 && scan.Unused.Count == 0)
+                {
+                    // Everything listed is named again: nothing is deleted and the topic says so.
+                    var index = lastCheck?.Sections.IndexOf(madeObjectsSection) ?? -1;
+                    madeObjectsSection = MadeObjectsSection(scan);
+                    if (index >= 0)
+                        lastCheck.Sections[index] = madeObjectsSection;
+                    if (lastCheck != null)
+                        ShowCheckReport(lastCheck);
+                    return;
+                }
                 var problems = new List<string>();
                 List<string> deleted;
                 try
                 {
-                    deleted = OmsiMadeObjects.DeleteUnused(madeObjects, problems);
+                    deleted = OmsiMadeObjects.DeleteUnused(scan, problems);
                 }
                 catch (InvalidOperationException exception)
                 {
@@ -9235,6 +9333,8 @@ namespace OmsiMapEditor.UI
                     return;
                 }
                 madeObjects.Objects.RemoveAll(item => deleted.Contains(item.Name));
+                if (deleted.Count > 0)
+                    ForgetMadeObjectCaches();
                 madeObjectsSection.Status = problems.Count == 0 ? OmsiCheckStatus.Passed : OmsiCheckStatus.Note;
                 madeObjectsSection.Summary = Loc.T("mapcheck.made.deleted", ("count", deleted.Count),
                     ("folder", OmsiGeneratedObjectStore.Folder + "\\" + Path.GetFileName(madeObjects.ProjectFolder)), ("problems", problems.Count));

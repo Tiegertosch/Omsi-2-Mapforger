@@ -163,6 +163,32 @@ namespace OmsiMapEditor.OMSI
 
         /// <summary>Things to tell the user after the change, such as rules that name paths of the old profile.</summary>
         public List<string> Notes { get; } = new List<string>();
+
+        /// <summary>The text of every tile file the change wrote, before and after, such as to see what undoing or redoing it brings back.</summary>
+        public IEnumerable<string> TileTexts()
+        {
+            return OmsiObjectChange.FileState.MapTexts(Files);
+        }
+
+        /// <summary>The object files of the rows along roads that the change swaps in and out of tiles of an edited chrono variant.</summary>
+        public List<string> AssetPaths()
+        {
+            var paths = new List<string>();
+            void AddRows(List<OmsiSplineAttachmentRecord> rows)
+            {
+                if (rows == null)
+                    return;
+                foreach (var row in rows)
+                    if (!string.IsNullOrEmpty(row?.AssetPath))
+                        paths.Add(row.AssetPath);
+            }
+            foreach (var swap in ListSwaps)
+            {
+                AddRows(swap.RowsBefore);
+                AddRows(swap.RowsAfter);
+            }
+            return paths;
+        }
     }
 
     /// <summary>Outcome of deleting a spline: the change, or the references that prevented it.</summary>

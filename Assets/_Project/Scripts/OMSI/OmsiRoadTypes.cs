@@ -1310,6 +1310,17 @@ namespace OmsiMapEditor.OMSI
 
         public bool Deleted => After == null;
 
+        /// <summary>The profile's text before and after, decoded while it is read, such as to see which files undoing or redoing it names.</summary>
+        public IEnumerable<string> Texts()
+        {
+            var states = new List<byte[]>();
+            if (Before != null)
+                states.Add(Before);
+            if (After != null)
+                states.Add(After);
+            return OmsiObjectChange.FileState.DecodeLater(states);
+        }
+
         public void Undo()
         {
             Put(Before);

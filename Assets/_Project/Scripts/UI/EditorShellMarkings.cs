@@ -40,6 +40,9 @@ namespace OmsiMapEditor.UI
         private double markingPlanMilliseconds;
         private double markingSessionMilliseconds;
         private double markingPushMilliseconds;
+        // Reading the piece's definition again after it was made anew, and what writing its folder took.
+        private double markingDefinitionMilliseconds;
+        private OmsiGeneratedObjectWrite markingWritten;
         // What the shell last spent fitting the terrain again in RefreshAfterChange (ADR 022), for the same log line.
         private double lastTerrainRefitMilliseconds;
 
@@ -1289,8 +1292,10 @@ namespace OmsiMapEditor.UI
             OmsiRoadPieceModel builtPiece = null;
             if (markingIsPiece && !cutEdgeLine.HasValue)
                 cutEdgeLine = markingOptions.CutEdgeLineChosen;
-            markingPlanMilliseconds = markingSessionMilliseconds = markingPushMilliseconds = 0.0;
+            markingPlanMilliseconds = markingSessionMilliseconds = markingPushMilliseconds = markingDefinitionMilliseconds = 0.0;
+            markingWritten = null;
             lastTerrainRefitMilliseconds = 0.0;
+            var collections = GC.CollectionCount(0);
             var assetPath = markingIsPiece ? RebuildMarkedPiece(set, record, cutEdgeLine, out builtPiece) : RebuildMarkedJunction(set, record);
             if (assetPath == null)
                 return;
@@ -1360,7 +1365,10 @@ namespace OmsiMapEditor.UI
                           " ms, undo step and refresh " + markingPushMilliseconds.ToString("0", CultureInfo.InvariantCulture) + " ms of which terrain fitted again " +
                           lastTerrainRefitMilliseconds.ToString("0", CultureInfo.InvariantCulture) + " ms), target read again in " +
                           targetMilliseconds.ToString("0", CultureInfo.InvariantCulture) + " ms, ready in " +
-                          watch.Elapsed.TotalMilliseconds.ToString("0", CultureInfo.InvariantCulture) + " ms (piece #" + record.Id + ")");
+                          watch.Elapsed.TotalMilliseconds.ToString("0", CultureInfo.InvariantCulture) + " ms (piece #" + record.Id + "); " +
+                          (markingWritten != null ? markingWritten.Describe() : "nothing written") + ", definition read again in " +
+                          markingDefinitionMilliseconds.ToString("0.0", CultureInfo.InvariantCulture) + " ms, garbage collections " +
+                          (GC.CollectionCount(0) - collections).ToString(CultureInfo.InvariantCulture));
         }
 
         /// <summary>
@@ -1387,7 +1395,7 @@ namespace OmsiMapEditor.UI
             string assetPath;
             try
             {
-                assetPath = OmsiGeneratedObjectStore.Write(root, currentProjectName, made.Name, WithSignalReport(OmsiJunctionGenerator.Junction(turn.Arms, plain, "Mapforge " + made.Name, set.Lines, set.Areas, set.Arrows, made.Connections, made.Signals, set.Points, set.UnreadPointEntries, made.Wear)));
+                assetPath = WriteMadeObject(root, made.Name, WithSignalReport(OmsiJunctionGenerator.Junction(turn.Arms, plain, "Mapforge " + made.Name, set.Lines, set.Areas, set.Arrows, made.Connections, made.Signals, set.Points, set.UnreadPointEntries, made.Wear)), record.AssetPath);
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException)
             {
@@ -1403,12 +1411,14 @@ namespace OmsiMapEditor.UI
             catch (Exception exception) when (exception is InvalidOperationException || exception is IOException || exception is ArgumentException)
             {
                 Debug.LogException(exception);
+                RemoveUnplacedObject(root, assetPath, exception);
                 RefreshAfterChange(null);
                 SetStatusT("lanes.status.rebuild_failed_id", ("id", record.Id), ("reason", exception.Message));
                 return null;
             }
             if (!result.Succeeded)
             {
+                RemoveUnplacedObject(root, assetPath);
                 RefreshAfterChange(null);
                 SetStatus(Loc.T("lanes.status.stays_refs", ("id", record.Id), ("references", DescribeReferences(result.Blockers))));
                 return null;
@@ -1475,7 +1485,11 @@ namespace OmsiMapEditor.UI
             // The piece as built now is the target: the refresh in PushSteps finds its file the one worked on and does not build it again;
             // the caller lays out the anchors from the model built here.
             markingTargetAsset = result.AssetPath;
+            markingWritten = result.Written;
+            RememberMadeObject(OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath), result.Written);
+            stage.Restart();
             markingPieceDefinition = PieceDefinition(result.AssetPath) ?? markingPieceDefinition;
+            markingDefinitionMilliseconds = stage.Elapsed.TotalMilliseconds;
             markingPieceModel = edit.Model;
             stage.Restart();
             PushSteps(new List<object> { result.Change }, Loc.T("markings.step.piece", ("id", record.Id)));

@@ -1682,52 +1682,16 @@ namespace OmsiMapEditor.OMSI
             /// </summary>
             private void Refine(List<OmsiPiecePoint> points, List<int[]> triangles, Func<double, double, double, double, double> height)
             {
-                var limit = MaximumEdge * MaximumEdge;
-                for (var guard = 0; guard < 200000; guard++)
+                OmsiPiecePoint Middle(OmsiPiecePoint pa, OmsiPiecePoint pb)
                 {
-                    var bestLength = limit;
-                    int bestA = -1, bestB = -1;
-                    foreach (var triangle in triangles)
-                        for (var corner = 0; corner < 3; corner++)
-                        {
-                            var a = triangle[corner];
-                            var b = triangle[(corner + 1) % 3];
-                            var dx = points[a].X - points[b].X;
-                            var dy = points[a].Y - points[b].Y;
-                            var square = dx * dx + dy * dy;
-                            if (square > bestLength + 1e-12)
-                            {
-                                bestLength = square;
-                                bestA = a;
-                                bestB = b;
-                            }
-                        }
-                    if (bestA < 0)
-                        return;
-                    var pa = points[bestA];
-                    var pb = points[bestB];
                     double x = (pa.X + pb.X) * 0.5, y = (pa.Y + pb.Y) * 0.5;
                     frame.ToCurve(x, y, out var s, out var t);
                     var h = height != null ? height(x, y, s, t) : (pa.H + pb.H) * 0.5;
-                    points.Add(new OmsiPiecePoint(s, t, x, y, h));
-                    var middle = points.Count - 1;
-                    for (var index = triangles.Count - 1; index >= 0; index--)
-                    {
-                        var triangle = triangles[index];
-                        for (var corner = 0; corner < 3; corner++)
-                        {
-                            var a = triangle[corner];
-                            var b = triangle[(corner + 1) % 3];
-                            if (!(a == bestA && b == bestB || a == bestB && b == bestA))
-                                continue;
-                            var c = triangle[(corner + 2) % 3];
-                            triangles[index] = new[] { a, middle, c };
-                            triangles.Add(new[] { middle, b, c });
-                            break;
-                        }
-                    }
+                    return new OmsiPiecePoint(s, t, x, y, h);
                 }
-                throw new InvalidOperationException("A surface of the road piece could not be refined.");
+
+                if (!OmsiEdgeRefinement.Refine(points, triangles, MaximumEdge * MaximumEdge, Middle, 200000))
+                    throw new InvalidOperationException("A surface of the road piece could not be refined.");
             }
 
             /// <summary>

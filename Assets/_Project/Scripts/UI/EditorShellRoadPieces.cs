@@ -311,11 +311,12 @@ namespace OmsiMapEditor.UI
         {
             if (currentSummary == null || !OmsiGeneratedJunction.IsMadeHere(assetPath))
                 return null;
-            var key = OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath) + "|" + assetPath;
+            var root = OmsiObjectOutlineCatalog.InstallationRootOfMap(currentSummary.RootPath);
+            var key = root + "|" + assetPath;
             if (!pieceDefinitions.TryGetValue(key, out var definition))
             {
-                // Made objects are never overwritten (ADR 026), so what was read stays true.
-                definition = OmsiRoadPieceEditing.Read(ReadInstalledFile(assetPath));
+                // Made objects are never overwritten (ADR 026), so what was read stays true; one just written is read from its bytes in memory.
+                definition = OmsiRoadPieceEditing.Read(WrittenMadeObject(root, assetPath) ?? ReadInstalledFile(assetPath));
                 pieceDefinitions[key] = definition;
             }
             return definition;

@@ -139,20 +139,41 @@ namespace OmsiMapEditor.OMSI
                 var name = Path.GetFileName(directory);
                 if (string.Equals(name, EditorFolder, StringComparison.OrdinalIgnoreCase))
                 {
-                    foreach (var file in Directory.EnumerateFiles(directory, pattern, SearchOption.TopDirectoryOnly))
+                    foreach (var file in EnumerateEditorFolder(directory, top, pattern, excludedFolders))
                         yield return file;
-                    foreach (var project in Directory.EnumerateDirectories(directory, "*", SearchOption.TopDirectoryOnly))
-                    {
-                        if (IsExcluded(top + "\\" + EditorFolder + "\\" + Path.GetFileName(project), excludedFolders))
-                            continue;
-                        foreach (var file in Directory.EnumerateFiles(project, pattern, SearchOption.AllDirectories))
-                            yield return file;
-                    }
                     continue;
                 }
                 if (IsExcluded(top + "\\" + name, excludedFolders))
                     continue;
                 foreach (var file in Directory.EnumerateFiles(directory, pattern, SearchOption.AllDirectories))
+                    yield return file;
+            }
+        }
+
+        /// <summary>
+        /// The files of the editor's own folder below <c>Sceneryobjects</c> or <c>Splines</c> that match a pattern, as
+        /// <see cref="EnumerateFiles"/> lists them: those right in it, then each project folder that is not left out. Nothing when it is missing.
+        /// </summary>
+        public static IEnumerable<string> EnumerateEditorFiles(string installationRoot, string top, string pattern, ICollection<string> excludedFolders)
+        {
+            var folder = Path.Combine(installationRoot, top);
+            if (!Directory.Exists(folder))
+                yield break;
+            foreach (var directory in Directory.EnumerateDirectories(folder, "*", SearchOption.TopDirectoryOnly))
+                if (string.Equals(Path.GetFileName(directory), EditorFolder, StringComparison.OrdinalIgnoreCase))
+                    foreach (var file in EnumerateEditorFolder(directory, top, pattern, excludedFolders))
+                        yield return file;
+        }
+
+        private static IEnumerable<string> EnumerateEditorFolder(string directory, string top, string pattern, ICollection<string> excludedFolders)
+        {
+            foreach (var file in Directory.EnumerateFiles(directory, pattern, SearchOption.TopDirectoryOnly))
+                yield return file;
+            foreach (var project in Directory.EnumerateDirectories(directory, "*", SearchOption.TopDirectoryOnly))
+            {
+                if (IsExcluded(top + "\\" + EditorFolder + "\\" + Path.GetFileName(project), excludedFolders))
+                    continue;
+                foreach (var file in Directory.EnumerateFiles(project, pattern, SearchOption.AllDirectories))
                     yield return file;
             }
         }
